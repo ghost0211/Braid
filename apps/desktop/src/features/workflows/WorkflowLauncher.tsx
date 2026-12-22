@@ -1,15 +1,29 @@
 import type {
   ApprovalPolicy,
+  CustomWorkflowTemplate,
   Effort,
   ProviderInfo,
+  SaveCustomWorkflowTemplateInput,
   WorkflowStageSpec,
-  WorkflowTemplateKind,
 } from "@braid/protocol-ts";
-import { ArrowRight, Layers, Play, ShieldCheck, Workflow } from "lucide-react";
+import {
+  ArrowRight,
+  Copy,
+  Layers,
+  Pencil,
+  Play,
+  Plus,
+  ShieldCheck,
+  Trash2,
+  Workflow,
+} from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
 import { reportError } from "../../app/actions";
 import {
   Button,
+  Dialog,
+  DialogFooter,
+  IconButton,
   Input,
   ProviderDot,
   ScrollArea,
@@ -37,18 +51,29 @@ import {
 } from "../composer/options";
 import { parseRemoteProviderId } from "../settings/provider-meta";
 import {
+  type BuiltinWorkflowTemplateKind,
   buildDefaultStageSpecs,
+  buildStageSpecsFromCustomTemplate,
+  cloneBuiltinToCustomTemplateDraft,
+  createBlankCustomTemplateDraft,
+  getWorkflowRoleLabel,
   getWorkflowTemplate,
   WORKFLOW_TEMPLATES,
 } from "./templates";
+import { WorkflowTemplateEditorDialog } from "./WorkflowTemplateEditorDialog";
 import "./workflows.css";
 
 const DEFAULT_MODEL_VALUE = "__default__";
 const DEFAULT_EFFORT_VALUE = "__default__";
 
+type SelectedTemplateRef =
+  | { kind: BuiltinWorkflowTemplateKind }
+  | { kind: "custom"; id: string };
+
 interface StageAssignmentRowProps {
   index: number;
   stage: WorkflowStageSpec;
+  allStages: readonly WorkflowStageSpec[];
   roleLabel: string;
   readOnly: boolean;
   readyProviders: readonly ProviderInfo[];
@@ -59,6 +84,7 @@ interface StageAssignmentRowProps {
 function StageAssignmentRow({
   index,
   stage,
+  allStages,
   roleLabel,
   readOnly,
   readyProviders,
@@ -77,6 +103,14 @@ function StageAssignmentRow({
   }, [models, stage.model]);
 
   const alignedEffort = alignEffortForModel(stage.effort, resolvedModel);
+
+  const depLabels = useMemo(
+    () =>
+      stage.dependsOn.map(
+        (depId) => allStages.find((item) => item.id === depId)?.title ?? depId,
+      ),
+    [allStages, stage.dependsOn],
+  );
 
   const providerOptions = useMemo(
     () =>
@@ -140,10 +174,10 @@ function StageAssignmentRow({
               </span>
             )}
           </div>
-          {stage.dependsOn.length > 0 && (
+          {depLabels.length > 0 && (
             <span className="workflow-stage-assign-deps">
               {t("workflows.detail.dependsOn", {
-                deps: stage.dependsOn.join(", "),
+                deps: depLabels.join(" + "),
               })}
             </span>
           )}
@@ -211,7 +245,7 @@ function StageAssignmentRow({
   );
 }
 
-/** Launcher surface for choosing one of the 4 workflow templates and assigning per-stage agents. */
+/** Launcher surface for choosing a built-in or custom workflow template and assigning per-stage agents. */
 export function WorkflowLauncher() {
   const t = useT();
   const providers = useProvidersStore((state) => state.providers);
@@ -222,6 +256,10 @@ export function WorkflowLauncher() {
   const defaultApprovalPolicy = useSettingsStore(
     (state) => state.settings.defaultApprovalPolicy,
   );
+  const customTemplates = useWorkflowsStore((state) => state.templates);
+  const templatesReady = useWorkflowsStore((state) => state.templatesReady);
+  const loadTemplates = useWorkflowsStore((state) => state.loadTemplates);
+  const removeTemplate = useWorkflowsStore((state) => state.removeTemplate);
   const createWorkflow = useWorkflowsStore((state) => state.create);
   const selectWorkflow = useUiStore((state) => state.selectWorkflow);
 
@@ -230,8 +268,9 @@ export function WorkflowLauncher() {
     [workspaces],
   );
 
-  const [template, setTemplate] =
-    useState<WorkflowTemplateKind>("implementReviewFix");
+  const [selectedRef, setSelectedRef] = useState<SelectedTemplateRef>({
+    kind: "implementReviewFix",
+  });
   const [workspaceId, setWorkspaceId] = useState<string>(() => {
     if (
       activeWorkspaceId &&
@@ -247,6 +286,20 @@ export function WorkflowLauncher() {
     defaultApprovalPolicy,
   );
   const [submitting, setSubmitting] = useState(false);
+
+  const [editorOpen, setEditorOpen] = useState(false);
+  const [editorDraft, setEditorDraft] =
+    useState<SaveCustomWorkflowTemplateInput | null>(null);
+  const [editorIsEditing, setEditorIsEditing] = useState(false);
+  const [deleteTarget, setDeleteTarget] =
+    useState<CustomWorkflowTemplate | null>(null);
+  const [deletingTemplate, setDeletingTemplate] = useState(false);
+
+  useEffect(() => {
+    if (!templatesReady) {
+      void loadTemplates().catch(() => undefined);
+    }
+  }, [templatesReady, loadTemplates]);
 
   const selectedWorkspace = useMemo(
     () => visibleWorkspaces.find((ws) => ws.id === workspaceId) ?? null,
@@ -271,22 +324,101 @@ export function WorkflowLauncher() {
     [readyProviders],
   );
 
-  const [stages, setStages] = useState<WorkflowStageSpec[]>(() =>
-    buildDefaultStageSpecs(template, readyProviderIds, t),
+  const activeCustomTemplate = useMemo(
+    () =>
+      selectedRef.kind === "custom"
+        ? (customTemplates.find((tpl) => tpl.id === selectedRef.id) ?? null)
+        : null,
+    [selectedRef, customTemplates],
   );
 
-  function handleSelectTemplate(nextTemplate: WorkflowTemplateKind) {
-    setTemplate(nextTemplate);
-    setStages(buildDefaultStageSpecs(nextTemplate, readyProviderIds, t));
+  // If the selected custom template was deleted, fall back cleanly to the default preset.
+  useEffect(() => {
+    if (selectedRef.kind === "custom" && !activeCustomTemplate) {
+      setSelectedRef({ kind: "implementReviewFix" });
+    }
+  }, [selectedRef, activeCustomTemplate]);
+
+  const [stages, setStages] = useState<WorkflowStageSpec[]>(() =>
+    buildDefaultStageSpecs("implementReviewFix", readyProviderIds, t),
+  );
+
+  function handleSelectBuiltin(kind: BuiltinWorkflowTemplateKind) {
+    setSelectedRef({ kind });
+    setStages(buildDefaultStageSpecs(kind, readyProviderIds, t));
   }
 
-  // Keep stage labels localized and provider assignments valid when locale or available providers change.
+  function handleSelectCustom(template: CustomWorkflowTemplate) {
+    setSelectedRef({ kind: "custom", id: template.id });
+    setStages(buildStageSpecsFromCustomTemplate(template, readyProviderIds));
+  }
+
+  function handleOpenCreateTemplate() {
+    setEditorIsEditing(false);
+    setEditorDraft(createBlankCustomTemplateDraft(t));
+    setEditorOpen(true);
+  }
+
+  function handleCloneBuiltin(kind: BuiltinWorkflowTemplateKind) {
+    setEditorIsEditing(false);
+    setEditorDraft(cloneBuiltinToCustomTemplateDraft(kind, t));
+    setEditorOpen(true);
+  }
+
+  function handleEditCustom(template: CustomWorkflowTemplate) {
+    setEditorIsEditing(true);
+    setEditorDraft({
+      id: template.id,
+      name: template.name,
+      description: template.description,
+      badge: template.badge ?? null,
+      stages: structuredClone(template.stages),
+    });
+    setEditorOpen(true);
+  }
+
+  async function handleConfirmDeleteTemplate() {
+    if (!deleteTarget || deletingTemplate) return;
+    setDeletingTemplate(true);
+    try {
+      const removedId = deleteTarget.id;
+      await removeTemplate(removedId);
+      if (selectedRef.kind === "custom" && selectedRef.id === removedId) {
+        handleSelectBuiltin("implementReviewFix");
+      }
+      toast(t("workflows.customTemplate.deletedToast"));
+      setDeleteTarget(null);
+    } catch (error) {
+      reportError(error);
+    } finally {
+      setDeletingTemplate(false);
+    }
+  }
+
+  // Keep stage labels localized, custom template edits reflected, and provider assignments valid.
   useEffect(() => {
-    const defaults = buildDefaultStageSpecs(template, readyProviderIds, t);
+    const defaults =
+      selectedRef.kind === "custom" && activeCustomTemplate
+        ? buildStageSpecsFromCustomTemplate(
+            activeCustomTemplate,
+            readyProviderIds,
+          )
+        : buildDefaultStageSpecs(
+            selectedRef.kind === "custom"
+              ? "implementReviewFix"
+              : selectedRef.kind,
+            readyProviderIds,
+            t,
+          );
     const defaultsById = new Map(defaults.map((item) => [item.id, item]));
     const validSet = new Set(readyProviderIds);
     setStages((prev) => {
-      if (prev.length !== defaults.length) return defaults;
+      if (
+        prev.length !== defaults.length ||
+        prev.some((stage, idx) => stage.id !== defaults[idx]?.id)
+      ) {
+        return defaults;
+      }
       let changed = false;
       const next = prev.map((stage, idx) => {
         const def = defaultsById.get(stage.id) ?? defaults[idx];
@@ -296,11 +428,22 @@ export function WorkflowLauncher() {
           ? stage.provider
           : (def?.provider ?? "");
         const nextTitle = def?.title ?? stage.title;
+        const nextRole = def?.role ?? stage.role;
         const nextPrompt = def?.promptTemplate ?? stage.promptTemplate;
+        const nextReadOnly = def?.readOnly ?? stage.readOnly ?? null;
+        const nextParallel = def?.parallelGroup ?? null;
+        const nextDeps = def?.dependsOn ?? stage.dependsOn;
+        const depsChanged =
+          nextDeps.length !== stage.dependsOn.length ||
+          nextDeps.some((dep, depIdx) => dep !== stage.dependsOn[depIdx]);
         if (
           nextProvider === stage.provider &&
           nextTitle === stage.title &&
-          nextPrompt === stage.promptTemplate
+          nextRole === stage.role &&
+          nextPrompt === stage.promptTemplate &&
+          nextReadOnly === (stage.readOnly ?? null) &&
+          nextParallel === (stage.parallelGroup ?? null) &&
+          !depsChanged
         ) {
           return stage;
         }
@@ -308,7 +451,11 @@ export function WorkflowLauncher() {
         return {
           ...stage,
           title: nextTitle,
+          role: nextRole,
           promptTemplate: nextPrompt,
+          readOnly: nextReadOnly,
+          parallelGroup: nextParallel,
+          dependsOn: [...nextDeps],
           provider: nextProvider,
           model: providerValid ? stage.model : null,
           effort: providerValid ? stage.effort : null,
@@ -316,9 +463,12 @@ export function WorkflowLauncher() {
       });
       return changed ? next : prev;
     });
-  }, [readyProviderIds, template, t]);
+  }, [readyProviderIds, selectedRef, activeCustomTemplate, t]);
 
-  const templateDef = getWorkflowTemplate(template);
+  const builtinTemplateDef =
+    selectedRef.kind === "custom"
+      ? null
+      : getWorkflowTemplate(selectedRef.kind);
 
   const workspaceOptions = useMemo(
     () => [
@@ -354,8 +504,16 @@ export function WorkflowLauncher() {
     if (!canSubmit) return;
     setSubmitting(true);
     try {
+      const isCustom =
+        selectedRef.kind === "custom" && Boolean(activeCustomTemplate);
       const created = await createWorkflow({
-        template,
+        template: isCustom
+          ? "custom"
+          : selectedRef.kind === "custom"
+            ? "implementReviewFix"
+            : selectedRef.kind,
+        templateId: isCustom ? (activeCustomTemplate?.id ?? null) : null,
+        templateName: isCustom ? (activeCustomTemplate?.name ?? null) : null,
         title: title.trim() || null,
         workspaceId,
         goal: goal.trim(),
@@ -392,55 +550,165 @@ export function WorkflowLauncher() {
             className="workflow-section"
             aria-labelledby="workflow-choose-template-heading"
           >
-            <h2
-              id="workflow-choose-template-heading"
-              className="workflow-section-title"
-            >
-              {t("workflows.launcher.chooseTemplate")}
-            </h2>
+            <div className="workflow-section-head">
+              <h2
+                id="workflow-choose-template-heading"
+                className="workflow-section-title"
+              >
+                {t("workflows.launcher.chooseTemplate")}
+              </h2>
+              <Button
+                variant="ghost"
+                disabled={submitting}
+                onClick={handleOpenCreateTemplate}
+              >
+                <Plus size={14} aria-hidden="true" />
+                <span>{t("workflows.customTemplate.newBtn")}</span>
+              </Button>
+            </div>
             <div className="workflow-template-grid">
-              {WORKFLOW_TEMPLATES.map((item) => {
-                const selected = item.kind === template;
+              {WORKFLOW_TEMPLATES.map((item, itemIdx) => {
+                const selected = selectedRef.kind === item.kind;
                 return (
-                  <button
+                  <div
                     key={item.kind}
-                    type="button"
-                    className="workflow-template-card"
+                    className="workflow-template-card-shell"
                     data-selected={selected || undefined}
-                    aria-pressed={selected}
-                    onClick={() => handleSelectTemplate(item.kind)}
                   >
-                    <div className="workflow-template-card-top">
-                      <span className="workflow-template-card-name">
-                        {t(item.nameKey)}
-                      </span>
-                      <span className="workflow-chip workflow-chip--accent">
-                        {t(item.badgeKey)}
-                      </span>
+                    <button
+                      type="button"
+                      className="workflow-template-card"
+                      aria-pressed={selected}
+                      onClick={() => handleSelectBuiltin(item.kind)}
+                    >
+                      <div className="workflow-template-card-top">
+                        <span className="workflow-template-card-name">
+                          {t(item.nameKey)}
+                        </span>
+                        <span className="workflow-chip workflow-chip--accent">
+                          {t(item.badgeKey)}
+                        </span>
+                      </div>
+                      <p className="workflow-template-card-desc">
+                        {t(item.taglineKey)}
+                      </p>
+                      <div className="workflow-template-card-flow">
+                        {item.stages.map((st, stIdx) => (
+                          <span
+                            key={st.id}
+                            className="workflow-template-flow-item"
+                          >
+                            {stIdx > 0 && (
+                              <ArrowRight
+                                size={11}
+                                className="workflow-flow-arrow"
+                                aria-hidden="true"
+                              />
+                            )}
+                            <span className="workflow-template-flow-pill">
+                              {t(st.titleKey)}
+                            </span>
+                          </span>
+                        ))}
+                      </div>
+                    </button>
+                    <div className="workflow-template-card-actions">
+                      <IconButton
+                        label={t("workflows.customTemplate.cloneAria", {
+                          index: itemIdx + 1,
+                        })}
+                        title={t("workflows.customTemplate.cloneTitle", {
+                          name: t(item.nameKey),
+                        })}
+                        data-testid={`workflow-template-clone-${item.kind}`}
+                        disabled={submitting}
+                        onClick={() => handleCloneBuiltin(item.kind)}
+                      >
+                        <Copy size={13} aria-hidden="true" />
+                      </IconButton>
                     </div>
-                    <p className="workflow-template-card-desc">
-                      {t(item.taglineKey)}
-                    </p>
-                    <div className="workflow-template-card-flow">
-                      {item.stages.map((st, stIdx) => (
-                        <span
-                          key={st.id}
-                          className="workflow-template-flow-item"
-                        >
-                          {stIdx > 0 && (
-                            <ArrowRight
-                              size={11}
-                              className="workflow-flow-arrow"
-                              aria-hidden="true"
-                            />
-                          )}
-                          <span className="workflow-template-flow-pill">
-                            {t(st.titleKey)}
+                  </div>
+                );
+              })}
+
+              {customTemplates.map((tpl) => {
+                const selected =
+                  selectedRef.kind === "custom" && selectedRef.id === tpl.id;
+                return (
+                  <div
+                    key={tpl.id}
+                    className="workflow-template-card-shell"
+                    data-selected={selected || undefined}
+                    data-testid={`workflow-custom-template-card-${tpl.id}`}
+                  >
+                    <button
+                      type="button"
+                      className="workflow-template-card"
+                      aria-pressed={selected}
+                      onClick={() => handleSelectCustom(tpl)}
+                    >
+                      <div className="workflow-template-card-top">
+                        <span className="workflow-template-card-name">
+                          {tpl.name}
+                        </span>
+                        <span className="workflow-template-card-badges">
+                          <span className="workflow-chip workflow-chip--accent">
+                            {tpl.badge?.trim() ||
+                              t("workflows.template.custom.badge")}
+                          </span>
+                          <span className="workflow-chip">
+                            {t("workflows.customTemplate.stagesCount", {
+                              count: tpl.stages.length,
+                            })}
                           </span>
                         </span>
-                      ))}
+                      </div>
+                      {tpl.description.trim() && (
+                        <p className="workflow-template-card-desc">
+                          {tpl.description}
+                        </p>
+                      )}
+                      <div className="workflow-template-card-flow">
+                        {tpl.stages.map((st, stIdx) => (
+                          <span
+                            key={st.id}
+                            className="workflow-template-flow-item"
+                          >
+                            {stIdx > 0 && (
+                              <ArrowRight
+                                size={11}
+                                className="workflow-flow-arrow"
+                                aria-hidden="true"
+                              />
+                            )}
+                            <span className="workflow-template-flow-pill">
+                              {st.title}
+                            </span>
+                          </span>
+                        ))}
+                      </div>
+                    </button>
+                    <div className="workflow-template-card-actions">
+                      <IconButton
+                        label={t("workflows.customTemplate.editAria", {
+                          name: tpl.name,
+                        })}
+                        disabled={submitting}
+                        onClick={() => handleEditCustom(tpl)}
+                      >
+                        <Pencil size={13} aria-hidden="true" />
+                      </IconButton>
+                      <IconButton
+                        label={t("workflows.customTemplate.deleteAria", {
+                          name: tpl.name,
+                        })}
+                        disabled={submitting}
+                        onClick={() => setDeleteTarget(tpl)}
+                      >
+                        <Trash2 size={13} aria-hidden="true" />
+                      </IconButton>
                     </div>
-                  </button>
+                  </div>
                 );
               })}
             </div>
@@ -530,19 +798,22 @@ export function WorkflowLauncher() {
             ) : (
               <div className="workflow-stage-assign-list">
                 {stages.map((stage, idx) => {
-                  const defStage = templateDef.stages.find(
+                  const defStage = builtinTemplateDef?.stages.find(
                     (item) => item.id === stage.id,
                   );
                   const roleLabel = defStage
                     ? t(defStage.roleLabelKey)
-                    : stage.role;
+                    : getWorkflowRoleLabel(stage.role, t);
+                  const readOnly =
+                    stage.readOnly ?? defStage?.readOnly ?? false;
                   return (
                     <StageAssignmentRow
                       key={stage.id}
                       index={idx}
                       stage={stage}
+                      allStages={stages}
                       roleLabel={roleLabel}
-                      readOnly={defStage?.readOnly ?? false}
+                      readOnly={readOnly}
                       readyProviders={readyProviders}
                       disabled={submitting}
                       onChange={(next) =>
@@ -573,6 +844,51 @@ export function WorkflowLauncher() {
           </footer>
         </div>
       </ScrollArea>
+
+      <WorkflowTemplateEditorDialog
+        open={editorOpen}
+        initialDraft={editorDraft}
+        isEditing={editorIsEditing}
+        readyProviders={readyProviders}
+        onOpenChange={setEditorOpen}
+        onSaved={(saved) => handleSelectCustom(saved)}
+      />
+
+      <Dialog.Root
+        open={Boolean(deleteTarget)}
+        onOpenChange={(open) => {
+          if (!open && !deletingTemplate) setDeleteTarget(null);
+        }}
+      >
+        <Dialog.Content size="sm">
+          <Dialog.Title className="ui-dialog-title">
+            {t("workflows.customTemplate.deleteDialogTitle")}
+          </Dialog.Title>
+          <Dialog.Description className="ui-dialog-description">
+            {deleteTarget
+              ? t("workflows.customTemplate.deleteDialogBody", {
+                  name: deleteTarget.name,
+                })
+              : ""}
+          </Dialog.Description>
+          <DialogFooter>
+            <Button
+              variant="ghost"
+              disabled={deletingTemplate}
+              onClick={() => setDeleteTarget(null)}
+            >
+              {t("common.cancel")}
+            </Button>
+            <Button
+              variant="danger"
+              disabled={deletingTemplate}
+              onClick={() => void handleConfirmDeleteTemplate()}
+            >
+              {t("workflows.customTemplate.deleteConfirm")}
+            </Button>
+          </DialogFooter>
+        </Dialog.Content>
+      </Dialog.Root>
     </div>
   );
 }

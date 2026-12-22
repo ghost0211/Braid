@@ -68,15 +68,21 @@ describe("Cross-Agent Collaboration Workflows (WP-118)", () => {
       theme: "dark",
       onboarded: true,
     });
-    // Clean any workflows persisted in the singleton mockApi from previous tests.
+    // Clean any workflows & custom templates persisted in the singleton mockApi from previous tests.
     const existing = await api.workflowList();
     for (const item of existing) {
       await api.workflowDelete(item.id);
     }
+    const existingTemplates = await api.workflowTemplateList();
+    for (const tpl of existingTemplates) {
+      await api.workflowTemplateDelete(tpl.id);
+    }
     useWorkflowsStore.setState({
       workflows: [],
+      templates: [],
       loading: false,
       ready: true,
+      templatesReady: true,
     });
     useUiStore.setState({
       view: "workflows",
@@ -93,10 +99,16 @@ describe("Cross-Agent Collaboration Workflows (WP-118)", () => {
     for (const item of existing) {
       await api.workflowDelete(item.id);
     }
+    const existingTemplates = await api.workflowTemplateList();
+    for (const tpl of existingTemplates) {
+      await api.workflowTemplateDelete(tpl.id);
+    }
     useWorkflowsStore.setState({
       workflows: [],
+      templates: [],
       loading: false,
       ready: false,
+      templatesReady: false,
     });
     useUiStore.setState({
       view: "main",
@@ -408,6 +420,166 @@ describe("Cross-Agent Collaboration Workflows (WP-118)", () => {
         screen.getByRole("heading", { name: "发起跨 Agent 协作" }),
       ).toBeTruthy();
     });
+  });
+
+  test("creates, edits, launches, and deletes a custom workflow template and validates dependency cycles", async () => {
+    renderWorkflowsWorkspace();
+
+    // Open New Custom Template modal.
+    fireEvent.click(
+      await screen.findByRole("button", { name: "新建自定义模板" }),
+    );
+    const dialog = await screen.findByTestId("workflow-template-editor-dialog");
+
+    // Empty name triggers validation error and disables Save.
+    const saveBtn = within(dialog).getByRole("button", {
+      name: "保存模板",
+    }) as HTMLButtonElement;
+    expect(saveBtn.disabled).toBe(true);
+    expect(within(dialog).getByRole("alert").textContent).toContain(
+      "请输入模板名称",
+    );
+
+    // Fill template name, badge, description.
+    fireEvent.change(within(dialog).getByLabelText("模板名称"), {
+      target: { value: "安全审计 → 修复 → 回归" },
+    });
+    fireEvent.change(within(dialog).getByLabelText("标签徽章（可选）"), {
+      target: { value: "安全闭环" },
+    });
+    fireEvent.change(within(dialog).getByLabelText("模板说明（可选）"), {
+      target: { value: "先只读审计漏洞，再修复并跑回归检查" },
+    });
+
+    // Add a 3rd stage (sequentially depends on stage 2).
+    fireEvent.click(within(dialog).getByRole("button", { name: "添加阶段" }));
+    const stage3 = within(dialog).getByTestId("workflow-editor-stage-2");
+    fireEvent.change(within(stage3).getByLabelText("阶段标题 3"), {
+      target: { value: "回归测试" },
+    });
+
+    // Trigger a dependency cycle (make Stage 1 depend on Stage 2) and verify cycle validation blocks save.
+    const stage1 = within(dialog).getByTestId("workflow-editor-stage-0");
+    const stage1DepBtn = within(stage1).getByRole("button", {
+      name: "实现与验证",
+    });
+    fireEvent.click(stage1DepBtn);
+    expect(saveBtn.disabled).toBe(true);
+    expect(within(dialog).getByRole("alert").textContent).toMatch(
+      /无前置依赖|循环/,
+    );
+
+    // Undo cycle dependency -> save becomes enabled.
+    fireEvent.click(stage1DepBtn);
+    expect(saveBtn.disabled).toBe(false);
+
+    fireEvent.click(saveBtn);
+
+    // Newly saved custom template card appears and is auto-selected.
+    await waitFor(() => {
+      expect(useWorkflowsStore.getState().templates).toHaveLength(1);
+    });
+    const savedTpl = useWorkflowsStore.getState().templates[0];
+    expect(savedTpl.stages).toHaveLength(3);
+
+    const customCardWrap = await screen.findByTestId(
+      `workflow-custom-template-card-${savedTpl.id}`,
+    );
+    expect(customCardWrap.hasAttribute("data-selected")).toBe(true);
+    expect(customCardWrap.textContent).toContain("安全审计 → 修复 → 回归");
+    expect(customCardWrap.textContent).toContain("安全闭环");
+
+    // Edit the custom template name.
+    fireEvent.click(
+      within(customCardWrap).getByRole("button", {
+        name: "编辑自定义模板「安全审计 → 修复 → 回归」",
+      }),
+    );
+    const editDialog = await screen.findByTestId(
+      "workflow-template-editor-dialog",
+    );
+    fireEvent.change(within(editDialog).getByLabelText("模板名称"), {
+      target: { value: "安全审计 → 精准修复 → 回归" },
+    });
+    fireEvent.click(
+      within(editDialog).getByRole("button", { name: "保存模板" }),
+    );
+
+    await waitFor(() => {
+      expect(useWorkflowsStore.getState().templates[0]?.name).toBe(
+        "安全审计 → 精准修复 → 回归",
+      );
+    });
+
+    // Launch a workflow run directly from the custom template.
+    fireEvent.change(screen.getByLabelText("协作目标"), {
+      target: { value: "排查并修复接口越权问题" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "启动协作流水线" }));
+
+    const stage1Card = await screen.findByTestId("workflow-stage-card-stage_1");
+    expect(within(stage1Card).getByText("已完成")).toBeTruthy();
+
+    // Both sidebar and detail header display the custom template name snapshot.
+    const sidebar = screen.getByRole("complementary", {
+      name: "协作流水线侧栏",
+    });
+    expect(sidebar.textContent).toContain("安全审计 → 精准修复 → 回归");
+    expect(
+      screen.getAllByText("安全审计 → 精准修复 → 回归").length,
+    ).toBeGreaterThanOrEqual(2);
+
+    // Advance Stage 2 and Stage 3.
+    const stage2Card = screen.getByTestId("workflow-stage-card-stage_2");
+    fireEvent.click(
+      within(stage2Card).getByRole("button", { name: "推进到下一阶段" }),
+    );
+    await waitFor(() => {
+      expect(within(stage2Card).getByText("已完成")).toBeTruthy();
+    });
+
+    // Return to launcher, clone a built-in template, and delete our first custom template.
+    fireEvent.click(within(sidebar).getByRole("button", { name: "新建协作" }));
+    fireEvent.click(
+      await screen.findByTestId("workflow-template-clone-implementReviewFix"),
+    );
+    const cloneDialog = await screen.findByTestId(
+      "workflow-template-editor-dialog",
+    );
+    const clonedNameInput = within(cloneDialog).getByLabelText(
+      "模板名称",
+    ) as HTMLInputElement;
+    expect(clonedNameInput.value).toContain("实现 → 审阅 → 修复");
+    fireEvent.click(
+      within(cloneDialog).getByRole("button", { name: "保存模板" }),
+    );
+    await waitFor(() => {
+      expect(useWorkflowsStore.getState().templates).toHaveLength(2);
+    });
+
+    // Delete the first custom template and confirm historical run still preserves its templateName.
+    const firstCard = await screen.findByTestId(
+      `workflow-custom-template-card-${savedTpl.id}`,
+    );
+    fireEvent.click(
+      within(firstCard).getByRole("button", {
+        name: "删除自定义模板「安全审计 → 精准修复 → 回归」",
+      }),
+    );
+    const deleteDialog = await screen.findByRole("dialog", {
+      name: "删除自定义协作模板？",
+    });
+    fireEvent.click(
+      within(deleteDialog).getByRole("button", { name: "确认删除模板" }),
+    );
+
+    await waitFor(() => {
+      expect(useWorkflowsStore.getState().templates).toHaveLength(1);
+    });
+    expect(useWorkflowsStore.getState().workflows).toHaveLength(1);
+    expect(useWorkflowsStore.getState().workflows[0]?.templateName).toBe(
+      "安全审计 → 精准修复 → 回归",
+    );
   });
 
   test("workflows.css strictly uses tokens.css variables with zero hardcoded colors or dead <720px breakpoints", async () => {

@@ -2988,6 +2988,8 @@ export const en: Record<MessageKey, string> = {
   "usage.cycle.dialog.rolloverArchiveNow": "Auto-archive & Open New Cycle",
   "composer.modelPicker.localProviders": "Local Providers",
   "composer.modelPicker.remoteProviders": "SSH Remote Providers",
+  "composer.modelPicker.envLocal": "Local",
+  "composer.modelPicker.envTabsAria": "Switch provider environment",
   "usage.cycle.dialog.addTitle": "Add Quota Cycle",
   "usage.cycle.dialog.addHistoryTitle": "Add History Cycle",
   "usage.cycle.dialog.editTitle": "Edit Quota Cycle",
@@ -3504,6 +3506,8 @@ export const en: Record<MessageKey, string> = {
   "workflows.template.devContinuousReview.tagline":
     "Main dev task paired with repeatable diff review and one-click feedback return",
   "workflows.template.devContinuousReview.badge": "Repeatable",
+  "workflows.template.custom.name": "Custom Template",
+  "workflows.template.custom.badge": "Custom",
   "workflows.stage.implement.title": "Implementation",
   "workflows.stage.implement.role": "Implementer",
   "workflows.stage.implement.prompt":
@@ -3547,7 +3551,7 @@ export const en: Record<MessageKey, string> = {
     "Perform a read-only review of the latest code changes (do not modify files), verifying prior feedback resolution and listing any remaining issues.",
   "workflows.launcher.title": "Start Cross-Agent Workflow",
   "workflows.launcher.subtitle":
-    "Pick a structured template and assign an agent per stage. Entry stages start immediately; downstream transitions and re-reviews require your explicit confirmation.",
+    "Pick a built-in or custom template and assign an agent per stage. Entry stages start immediately; downstream transitions and re-reviews require your explicit confirmation.",
   "workflows.launcher.chooseTemplate": "Choose Template",
   "workflows.launcher.titleLabel": "Workflow Title (optional)",
   "workflows.launcher.titlePlaceholder": "Leave blank to derive from goal",
@@ -3610,6 +3614,86 @@ export const en: Record<MessageKey, string> = {
   "workflows.detail.textOnlyShort": "Text-only",
   "workflows.detail.projectFallback": "Project",
   "workflows.detail.parallelGroupHeader": "Parallel Stages",
+  "workflows.customTemplate.newBtn": "New Custom Template",
+  "workflows.customTemplate.cloneAria":
+    "Duplicate preset #{index} as custom template",
+  "workflows.customTemplate.cloneTitle":
+    'Duplicate "{name}" as custom template',
+  "workflows.customTemplate.editAria": 'Edit custom template "{name}"',
+  "workflows.customTemplate.deleteAria": 'Delete custom template "{name}"',
+  "workflows.customTemplate.stagesCount": "{count} stages",
+  "workflows.customTemplate.createTitle": "New Custom Workflow Template",
+  "workflows.customTemplate.editTitle": "Edit Custom Workflow Template",
+  "workflows.customTemplate.dialogDesc":
+    "Design a reusable multi-stage cross-agent workflow with custom roles, read-only guards, parallel groups, dependencies, and stage prompts.",
+  "workflows.customTemplate.nameLabel": "Template Name",
+  "workflows.customTemplate.namePlaceholder":
+    "e.g. Security Audit + Perf Review → Fix",
+  "workflows.customTemplate.badgeLabel": "Badge (optional)",
+  "workflows.customTemplate.badgePlaceholder": "e.g. 3-Stage · Parallel",
+  "workflows.customTemplate.descLabel": "Description (optional)",
+  "workflows.customTemplate.descPlaceholder":
+    "Briefly describe when to use this workflow template…",
+  "workflows.customTemplate.previewLabel": "Pipeline Preview",
+  "workflows.customTemplate.stagesHeading": "Stages ({count}/{max})",
+  "workflows.customTemplate.addStage": "Add Stage",
+  "workflows.customTemplate.stageTitleLabel": "Stage Title",
+  "workflows.customTemplate.stageTitlePlaceholder":
+    "e.g. Security Audit / Implement / Test",
+  "workflows.customTemplate.stageRoleLabel": "Stage Role",
+  "workflows.customTemplate.stageRoleAria": "Select role for stage {index}",
+  "workflows.customTemplate.stageReadOnlyLabel": "Read-only guard",
+  "workflows.customTemplate.stageReadOnlyHint": "Enforce Ask approval mode",
+  "workflows.customTemplate.stageParallelLabel": "Parallel Group (optional)",
+  "workflows.customTemplate.stageParallelPlaceholder":
+    "Matching names display side by side, e.g. audit",
+  "workflows.customTemplate.stageDepsLabel": "Depends On",
+  "workflows.customTemplate.stageDepsNone":
+    "No dependencies (starts immediately as entry stage)",
+  "workflows.customTemplate.stageDefaultAgentLabel": "Default Agent (optional)",
+  "workflows.customTemplate.stageDefaultAgentAria":
+    "Select default agent for stage {index}",
+  "workflows.customTemplate.stageDefaultAgentAuto": "Auto-assign at launch",
+  "workflows.customTemplate.stagePromptLabel": "Stage Prompt Template",
+  "workflows.customTemplate.stagePromptPlaceholder":
+    "Describe this stage's responsibilities, expected output, or read-only rules…",
+  "workflows.customTemplate.moveUpAria": 'Move stage "{title}" up',
+  "workflows.customTemplate.moveDownAria": 'Move stage "{title}" down',
+  "workflows.customTemplate.removeStageAria": 'Remove stage "{title}"',
+  "workflows.customTemplate.saveBtn": "Save Template",
+  "workflows.customTemplate.saving": "Saving…",
+  "workflows.customTemplate.savedToast": 'Saved custom template "{name}"',
+  "workflows.customTemplate.deleteDialogTitle": "Delete custom template?",
+  "workflows.customTemplate.deleteDialogBody":
+    'This deletes the template "{name}". Existing workflow runs and tasks created from it will not be affected.',
+  "workflows.customTemplate.deleteConfirm": "Delete Template",
+  "workflows.customTemplate.deletedToast": "Custom template deleted",
+  "workflows.customTemplate.cloneSuffix": " (Custom)",
+  "workflows.customTemplate.defaultStage1Title": "Analyze & Plan",
+  "workflows.customTemplate.defaultStage1Prompt":
+    "Analyze the collaboration goal and context, then produce a clear actionable plan (read-only; do not modify files).",
+  "workflows.customTemplate.defaultStage2Title": "Implement & Verify",
+  "workflows.customTemplate.defaultStage2Prompt":
+    "Implement based on upstream findings, run verification, and summarize changes and results.",
+  "workflows.customTemplate.newStageDefaultTitle": "Stage {index}",
+  "workflows.customTemplate.role.implementer": "Implementer",
+  "workflows.customTemplate.role.reviewer": "Reviewer",
+  "workflows.customTemplate.role.planner": "Planner",
+  "workflows.customTemplate.role.tester": "Tester",
+  "workflows.customTemplate.role.analyst": "Analyst",
+  "workflows.customTemplate.role.synthesizer": "Synthesizer",
+  "workflows.customTemplate.role.fixer": "Fixer",
+  "workflows.customTemplate.role.custom": "Custom Role",
+  "workflows.customTemplate.validation.nameRequired":
+    "Please enter a template name",
+  "workflows.customTemplate.validation.stagesRequired":
+    "At least 1 stage is required",
+  "workflows.customTemplate.validation.stageTitleRequired":
+    "Stage {index} title cannot be empty",
+  "workflows.customTemplate.validation.noEntryStage":
+    "At least 1 entry stage without dependencies is required",
+  "workflows.customTemplate.validation.cycle":
+    "Stage dependencies contain a cycle; remove the circular reference",
 
   // Agent Quality Telemetry & Recommendations (WP-120)
   "telemetry.sectionTitle": "Agent Quality Telemetry",

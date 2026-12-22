@@ -280,6 +280,10 @@ export const tauriApi: BraidApi = {
   workflowCreate: (input) => invoke("workflow_create", { input }),
   workflowAdvance: (input) => invoke("workflow_advance", { input }),
   workflowDelete: (workflowId) => invoke("workflow_delete", { workflowId }),
+  workflowTemplateList: () => invoke("workflow_template_list"),
+  workflowTemplateSave: (input) => invoke("workflow_template_save", { input }),
+  workflowTemplateDelete: (templateId) =>
+    invoke("workflow_template_delete", { templateId }),
   agentQualityReport: (query) => invoke("agent_quality_report", { query }),
   skinList: () => invoke("skin_list"),
   skinGet: (skinId) => invoke("skin_get", { skinId }),

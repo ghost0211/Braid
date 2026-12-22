@@ -6,4 +6,12 @@ import type { WorkflowTemplateKind } from "./WorkflowTemplateKind.js";
 /**
  * Input payload for creating and launching a new workflow run.
  */
-export type CreateWorkflowRunInput = { template: WorkflowTemplateKind, title?: string | null, workspaceId: string, goal: string, stages: Array<WorkflowStageSpec>, approvalPolicy?: ApprovalPolicy | null, };
+export type CreateWorkflowRunInput = { template: WorkflowTemplateKind, 
+/**
+ * Optional custom template ID when launching from a user-defined template (v1.47).
+ */
+templateId?: string | null, 
+/**
+ * Optional custom template display name snapshotted on the workflow run (v1.47).
+ */
+templateName?: string | null, title?: string | null, workspaceId: string, goal: string, stages: Array<WorkflowStageSpec>, approvalPolicy?: ApprovalPolicy | null, };

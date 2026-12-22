@@ -1,8 +1,111 @@
 /* Enhanced ModelEffortPicker list view (strictly backed by styles/tokens.css) */
 
 .composer-model-popover {
-  width: min(312px, calc(100vw - 24px));
+  width: min(320px, calc(100vw - 24px));
+  max-height: min(460px, calc(100vh - 96px));
+  display: flex;
+  flex-direction: column;
   padding: 8px 10px;
+  overflow: hidden;
+}
+
+.composer-model-popover .composer-model-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-height: 0;
+  overflow: hidden;
+}
+
+.composer-model-section--providers {
+  flex: none;
+}
+
+.composer-model-section--providers .composer-provider-list {
+  max-height: 140px;
+}
+
+.composer-model-section--models {
+  flex: 1 1 auto;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.model-picker-env-tabs {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding-bottom: 6px;
+  border-bottom: 1px solid var(--border);
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+
+.model-picker-env-tabs::-webkit-scrollbar {
+  display: none;
+}
+
+.model-picker-env-tab {
+  position: relative;
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: 5px;
+  max-width: 144px;
+  height: var(--control-h-sm);
+  padding: 0 8px;
+  border: 1px solid transparent;
+  border-radius: var(--radius-chip);
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: var(--text-xs);
+  font-weight: 500;
+  white-space: nowrap;
+  transition:
+    background-color var(--motion-fast),
+    border-color var(--motion-fast),
+    color var(--motion-fast);
+}
+
+.model-picker-env-tab:hover {
+  background: var(--bg-hover);
+  color: var(--text-primary);
+}
+
+.model-picker-env-tab[aria-selected="true"] {
+  background: var(--bg-selected);
+  border-color: var(--border-strong);
+  color: var(--text-primary);
+}
+
+.model-picker-env-tab[data-has-active="true"]:not(
+  [aria-selected="true"]
+)::after {
+  content: "";
+  width: 5px;
+  height: 5px;
+  border-radius: var(--radius-pill);
+  background: var(--accent);
+  flex: none;
+}
+
+.model-picker-env-tab-icon,
+.model-picker-provider-icon {
+  flex: none;
+  color: var(--text-tertiary);
+}
+
+.model-picker-env-tab[aria-selected="true"] .model-picker-env-tab-icon {
+  color: var(--text-primary);
+}
+
+.model-picker-env-tab-label {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .model-picker-header-bar {
@@ -115,7 +218,9 @@
 .model-picker-scroll {
   display: grid;
   gap: 8px;
-  max-height: 264px;
+  flex: 1 1 auto;
+  min-height: 0;
+  max-height: 224px;
   overflow-y: auto;
   padding-right: 2px;
   scrollbar-width: thin;

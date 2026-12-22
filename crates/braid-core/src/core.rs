@@ -1911,6 +1911,26 @@ impl BraidCore {
         crate::workflow::delete_workflow(&self.store, workflow_id).await
     }
 
+    /// Lists user-defined reusable cross-agent collaboration templates (v1.47).
+    pub async fn workflow_template_list(
+        &self,
+    ) -> Result<Vec<braid_protocol::CustomWorkflowTemplate>> {
+        crate::workflow::list_workflow_templates(&self.store).await
+    }
+
+    /// Creates or updates a user-defined collaboration template (v1.47).
+    pub async fn workflow_template_save(
+        &self,
+        input: braid_protocol::SaveCustomWorkflowTemplateInput,
+    ) -> Result<braid_protocol::CustomWorkflowTemplate> {
+        crate::workflow::save_workflow_template(&self.store, input).await
+    }
+
+    /// Deletes a user-defined collaboration template without affecting existing workflow runs (v1.47).
+    pub async fn workflow_template_delete(&self, template_id: &str) -> Result<()> {
+        crate::workflow::delete_workflow_template(&self.store, template_id).await
+    }
+
     /// Computes a read-only local Agent quality report without triggering background polling.
     pub async fn agent_quality_report(
         &self,

@@ -4,7 +4,9 @@
 > 状态：未开始 / 进行中 / 待合并 / 已合并 / 阻塞
 
 ## 当前阶段
-`v0.6.2` 已发布，**WP-127（社区皮肤市场上架与官方源修复）** 已合并至 `main`（新增 `marketplace/` 9 套真实 `.braid-skin` 包、预览图、构建脚本与 SVG 命名空间修复，官方源切换至 `ghost0211/Braid/main/marketplace/registry.json` 并兼容老库 URL 去重），同时完成 `Cargo.toml` `[profile.dev]` 调试信息瘦身以控制 Linux `target/` 体积。
+`v0.6.3` 准备发布：在 `v0.6.2` 基础上合并了 **WP-127（社区皮肤市场上架与官方源修复）**（`marketplace/` 9 套真实 `.braid-skin` 包、官方源切换至 `ghost0211/Braid/main/marketplace/registry.json` 与老 URL 去重、SVG 命名空间修复、`Cargo.toml` `[profile.dev]` 调试信息瘦身），并新增两项体验完善：
+1. **模型选择器环境标签页重构**：无项目自由会话存在本机 + 多个 SSH 主机时，弹窗顶部改为横向标签页切换（`本机` / 各 SSH 主机），同步修复远程图标右偏间距与弹窗越界裁切；
+2. **自定义跨 Agent 协作模板（契约 v1.47，零迁移）**：支持新建、复制内置预设、编辑、删除与复用自定义多阶段协作模板（角色、显式只读保护开关、并行分组、DAG 前置依赖、默认 Agent 与阶段提示词），历史协作记录以快照保留模板名称。
 
 WP-38 摘要：生成高清 Braid 编织图标组（512/256/128/32 PNG + 7 帧 ICO）；配置 Windows NSIS 每用户安装包（本机实测产出 7.73 MiB 安装包，Release 版冒烟无 mock 泄漏）；新增 `.github/workflows/ci.yml`、`.github/workflows/release.yml` 与 `docs/release.md`。
 

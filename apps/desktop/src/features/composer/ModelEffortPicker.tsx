@@ -9,6 +9,7 @@ import {
   ChevronLeft,
   ChevronRight,
   Clock3,
+  Monitor,
   RotateCcw,
   Search,
   Server,
@@ -34,8 +35,12 @@ import {
   toggleFavoriteModel,
   useProviderModelPrefs,
 } from "../../stores/model-prefs";
+import { useSshHostsStore } from "../../stores/ssh-hosts";
 import { useUiStore } from "../../stores/ui";
-import { useProviderConfigsStore } from "../settings/provider-meta";
+import {
+  parseRemoteProviderId,
+  useProviderConfigsStore,
+} from "../settings/provider-meta";
 import "./model-picker.css";
 import {
   effortLabels,
@@ -186,6 +191,51 @@ function groupModelsByVendor(
   return groups;
 }
 
+interface ProviderEnvGroup {
+  key: string;
+  label: string;
+  isRemote: boolean;
+  providers: ProviderInfo[];
+}
+
+function providerEnvKey(providerId: string | null | undefined): string {
+  if (!providerId) return "local";
+  const remote = parseRemoteProviderId(providerId);
+  return remote ? `ssh:${remote.hostId}` : "local";
+}
+
+function hostDisplayLabel(
+  hostId: string,
+  choiceDisplayName: string,
+  hostNamesById: ReadonlyMap<string, string>,
+): string {
+  const configured = hostNamesById.get(hostId)?.trim();
+  if (configured) return configured;
+  const sep = choiceDisplayName.lastIndexOf(" · ");
+  if (sep > 0) {
+    const suffix = choiceDisplayName.slice(sep + 3).trim();
+    if (suffix) return suffix;
+  }
+  return hostId;
+}
+
+function stripHostSuffix(
+  fullLabel: string,
+  hostLabel: string,
+  hostId: string,
+): string {
+  for (const suffix of [hostLabel, hostId]) {
+    const token = ` · ${suffix}`;
+    if (suffix && fullLabel.endsWith(token)) {
+      const trimmed = fullLabel
+        .slice(0, fullLabel.length - token.length)
+        .trim();
+      if (trimmed) return trimmed;
+    }
+  }
+  return fullLabel;
+}
+
 /**
  * Shared Codex-style model + reasoning effort picker for both New Chat and existing tasks.
  * Opens to the segmented effort slider when the current model supports efforts, or to the
@@ -210,6 +260,10 @@ export function ModelEffortPicker({
   const [open, setOpen] = useState(false);
   const [panelView, setPanelView] = useState<"slider" | "models">("slider");
   const [searchQuery, setSearchQuery] = useState("");
+  const [envTab, setEnvTab] = useState<string>(() =>
+    providerEnvKey(provider?.id ?? providerFallbackId),
+  );
+  const sshHosts = useSshHostsStore((state) => state.hosts);
   const draggingRef = useRef(false);
   const lastDragIndexRef = useRef<number | null>(null);
   const suppressStopClickRef = useRef(false);
@@ -305,9 +359,68 @@ export function ModelEffortPicker({
   const activeView =
     panelView === "slider" && supportsEffort ? "slider" : "models";
 
+  const activeEnvKeyForProvider = providerEnvKey(providerId);
+
+  useEffect(() => {
+    setEnvTab(activeEnvKeyForProvider);
+  }, [activeEnvKeyForProvider]);
+
+  const providerEnvironments = useMemo<ProviderEnvGroup[]>(() => {
+    if (!allowProviderSwitch || providers.length === 0) return [];
+    const hostNamesById = new Map(
+      sshHosts.map((host) => [host.id, host.name.trim() || host.host]),
+    );
+    const localProviders: ProviderInfo[] = [];
+    const remoteByHost = new Map<
+      string,
+      { label: string; providers: ProviderInfo[] }
+    >();
+
+    for (const choice of providers) {
+      const remote = parseRemoteProviderId(choice.id);
+      if (!remote) {
+        localProviders.push(choice);
+        continue;
+      }
+      const existing = remoteByHost.get(remote.hostId);
+      if (existing) {
+        existing.providers.push(choice);
+      } else {
+        remoteByHost.set(remote.hostId, {
+          label: hostDisplayLabel(
+            remote.hostId,
+            choice.displayName,
+            hostNamesById,
+          ),
+          providers: [choice],
+        });
+      }
+    }
+
+    const groups: ProviderEnvGroup[] = [];
+    if (localProviders.length > 0) {
+      groups.push({
+        key: "local",
+        label: t("composer.modelPicker.envLocal"),
+        isRemote: false,
+        providers: localProviders,
+      });
+    }
+    for (const [hostId, entry] of remoteByHost) {
+      groups.push({
+        key: `ssh:${hostId}`,
+        label: entry.label,
+        isRemote: true,
+        providers: entry.providers,
+      });
+    }
+    return groups;
+  }, [allowProviderSwitch, providers, sshHosts, t]);
+
   function handleOpenChange(nextOpen: boolean) {
     if (nextOpen) {
       setPanelView(supportsEffort ? "slider" : "models");
+      setEnvTab(activeEnvKeyForProvider);
     } else {
       setSearchQuery("");
     }
@@ -722,19 +835,25 @@ export function ModelEffortPicker({
             )}
 
             {allowProviderSwitch &&
-              providers.length > 0 &&
+              providerEnvironments.length > 0 &&
               (() => {
-                const localProviders = providers.filter(
-                  (choice) => !choice.id.startsWith("ssh:"),
-                );
-                const remoteProviders = providers.filter((choice) =>
-                  choice.id.startsWith("ssh:"),
-                );
-                const renderProviderOption = (choice: ProviderInfo) => {
+                const showEnvTabs = providerEnvironments.length > 1;
+                const activeGroup =
+                  providerEnvironments.find((group) => group.key === envTab) ??
+                  providerEnvironments[0];
+
+                const renderProviderOption = (
+                  choice: ProviderInfo,
+                  group: ProviderEnvGroup,
+                ) => {
                   const reason = providerUnavailable(choice);
-                  const label = providerLabel(choice);
+                  const fullLabel = providerLabel(choice);
+                  const remote = parseRemoteProviderId(choice.id);
+                  const displayLabel =
+                    showEnvTabs && remote
+                      ? stripHostSuffix(fullLabel, group.label, remote.hostId)
+                      : fullLabel;
                   const active = choice.id === provider?.id;
-                  const isRemote = choice.id.startsWith("ssh:");
                   const btn = (
                     <button
                       type="button"
@@ -745,11 +864,12 @@ export function ModelEffortPicker({
                       aria-label={
                         reason
                           ? t("composer.modelPicker.unavailableAria", {
-                              label,
+                              label: fullLabel,
                               reason,
                             })
-                          : label
+                          : fullLabel
                       }
+                      title={fullLabel}
                       onClick={() => {
                         if (disabled || reason || active) return;
                         setSearchQuery("");
@@ -760,14 +880,16 @@ export function ModelEffortPicker({
                         provider={choice.id}
                         muted={Boolean(reason)}
                       />
-                      {isRemote && (
+                      {remote && !showEnvTabs && (
                         <Server
                           size={12}
-                          className="composer-option-muted"
+                          className="model-picker-provider-icon"
                           aria-hidden="true"
                         />
                       )}
-                      <span>{label}</span>
+                      <span className="model-picker-option-label">
+                        {displayLabel}
+                      </span>
                       {reason ? (
                         <small className="composer-option-muted">
                           {choice.status === "notLoggedIn"
@@ -796,41 +918,79 @@ export function ModelEffortPicker({
                   );
                 };
 
-                if (localProviders.length > 0 && remoteProviders.length > 0) {
-                  return (
-                    <>
-                      <div className="composer-model-section">
-                        <div className="composer-model-section-title">
-                          {t("composer.modelPicker.localProviders")}
-                        </div>
-                        <div className="composer-provider-list">
-                          {localProviders.map(renderProviderOption)}
-                        </div>
-                      </div>
-                      <div className="composer-model-section">
-                        <div className="composer-model-section-title">
-                          {t("composer.modelPicker.remoteProviders")}
-                        </div>
-                        <div className="composer-provider-list">
-                          {remoteProviders.map(renderProviderOption)}
-                        </div>
-                      </div>
-                    </>
-                  );
-                }
-
                 return (
-                  <div className="composer-model-section">
-                    <div className="composer-model-section-title">Provider</div>
-                    <div className="composer-provider-list">
-                      {providers.map(renderProviderOption)}
-                    </div>
+                  <div className="composer-model-section composer-model-section--providers">
+                    {showEnvTabs ? (
+                      <div
+                        className="model-picker-env-tabs"
+                        role="tablist"
+                        aria-label={t("composer.modelPicker.envTabsAria")}
+                      >
+                        {providerEnvironments.map((group) => {
+                          const selected = group.key === activeGroup.key;
+                          const ownsActiveProvider =
+                            group.key === activeEnvKeyForProvider;
+                          return (
+                            <button
+                              key={group.key}
+                              type="button"
+                              role="tab"
+                              className="model-picker-env-tab"
+                              aria-selected={selected}
+                              data-has-active={ownsActiveProvider || undefined}
+                              title={group.label}
+                              onClick={() => setEnvTab(group.key)}
+                            >
+                              {group.isRemote ? (
+                                <Server
+                                  size={12}
+                                  className="model-picker-env-tab-icon"
+                                  aria-hidden="true"
+                                />
+                              ) : (
+                                <Monitor
+                                  size={12}
+                                  className="model-picker-env-tab-icon"
+                                  aria-hidden="true"
+                                />
+                              )}
+                              <span className="model-picker-env-tab-label">
+                                {group.label}
+                              </span>
+                            </button>
+                          );
+                        })}
+                      </div>
+                    ) : (
+                      <div className="composer-model-section-title">
+                        {activeGroup.isRemote
+                          ? `${t("composer.modelPicker.remoteProviders")} · ${activeGroup.label}`
+                          : "Provider"}
+                      </div>
+                    )}
+                    {showEnvTabs ? (
+                      <div
+                        className="composer-provider-list"
+                        role="tabpanel"
+                        aria-label={activeGroup.label}
+                      >
+                        {activeGroup.providers.map((choice) =>
+                          renderProviderOption(choice, activeGroup),
+                        )}
+                      </div>
+                    ) : (
+                      <div className="composer-provider-list">
+                        {activeGroup.providers.map((choice) =>
+                          renderProviderOption(choice, activeGroup),
+                        )}
+                      </div>
+                    )}
                   </div>
                 );
               })()}
 
             {models.length > 0 ? (
-              <div className="composer-model-section">
+              <div className="composer-model-section composer-model-section--models">
                 <div className="composer-model-section-title">
                   {allowProviderSwitch
                     ? t("composer.modelPicker.model")

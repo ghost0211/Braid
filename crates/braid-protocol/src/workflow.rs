@@ -5,7 +5,7 @@ use ts_rs::TS;
 
 use crate::{ApprovalPolicy, Effort, ProviderId, TaskId, WorkspaceId};
 
-/// Built-in structured cross-agent collaboration templates.
+/// Collaboration workflow template kind (4 built-in presets plus user-defined custom templates).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
 pub enum WorkflowTemplateKind {
@@ -17,6 +17,8 @@ pub enum WorkflowTemplateKind {
     DualAnalyzeSynthesize,
     /// Main Development -> Repeatable Continuous Code Review (with feedback loop back to dev).
     DevContinuousReview,
+    /// User-defined reusable multi-stage collaboration template (contract v1.47).
+    Custom,
 }
 
 /// Overall lifecycle status of a persisted workflow run.
@@ -77,6 +79,10 @@ pub struct WorkflowStageSpec {
     /// Stage instruction template blended with workflow goal and upstream context.
     #[serde(default)]
     pub prompt_template: String,
+    /// Optional explicit read-only guard enforcing `ApprovalPolicy::Ask` on this stage (v1.47).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
+    pub read_only: Option<bool>,
 }
 
 /// Runtime state of a workflow stage synchronized with its underlying Braid task.
@@ -111,6 +117,14 @@ pub struct WorkflowStageState {
 pub struct WorkflowRun {
     pub id: String,
     pub template: WorkflowTemplateKind,
+    /// Optional custom template ID used to launch this run (v1.47).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
+    pub template_id: Option<String>,
+    /// Optional human-readable template display name snapshotted at launch (v1.47).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
+    pub template_name: Option<String>,
     pub title: String,
     pub workspace_id: WorkspaceId,
     pub goal: String,
@@ -126,6 +140,14 @@ pub struct WorkflowRun {
 #[serde(rename_all = "camelCase")]
 pub struct CreateWorkflowRunInput {
     pub template: WorkflowTemplateKind,
+    /// Optional custom template ID when launching from a user-defined template (v1.47).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
+    pub template_id: Option<String>,
+    /// Optional custom template display name snapshotted on the workflow run (v1.47).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
+    pub template_name: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional = nullable)]
     pub title: Option<String>,
@@ -135,6 +157,65 @@ pub struct CreateWorkflowRunInput {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional = nullable)]
     pub approval_policy: Option<ApprovalPolicy>,
+}
+
+/// Reusable stage definition stored inside a user-defined [`CustomWorkflowTemplate`] (v1.47).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct CustomWorkflowStageTemplate {
+    pub id: String,
+    pub role: String,
+    pub title: String,
+    #[serde(default)]
+    pub read_only: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
+    pub default_provider: Option<ProviderId>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
+    pub default_model: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
+    pub default_effort: Option<Effort>,
+    #[serde(default)]
+    pub depends_on: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
+    pub parallel_group: Option<String>,
+    #[serde(default)]
+    pub prompt_template: String,
+}
+
+/// Persisted user-defined reusable cross-agent collaboration template (v1.47).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct CustomWorkflowTemplate {
+    pub id: String,
+    pub name: String,
+    #[serde(default)]
+    pub description: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
+    pub badge: Option<String>,
+    pub stages: Vec<CustomWorkflowStageTemplate>,
+    pub created_at: i64,
+    pub updated_at: i64,
+}
+
+/// Input payload for creating or updating a user-defined collaboration template (v1.47).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct SaveCustomWorkflowTemplateInput {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
+    pub id: Option<String>,
+    pub name: String,
+    #[serde(default)]
+    pub description: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
+    pub badge: Option<String>,
+    pub stages: Vec<CustomWorkflowStageTemplate>,
 }
 
 /// Input payload for explicitly advancing (or re-triggering) a workflow stage.
@@ -156,6 +237,8 @@ mod tests {
     fn workflow_dtos_serialize_camel_case_and_roundtrip() {
         let create = CreateWorkflowRunInput {
             template: WorkflowTemplateKind::DualAnalyzeSynthesize,
+            template_id: None,
+            template_name: None,
             title: Some("认证方案对比".into()),
             workspace_id: "__scratch__".into(),
             goal: "评估 JWT 与 Session Cookie 优劣".into(),
@@ -170,6 +253,7 @@ mod tests {
                     depends_on: vec![],
                     parallel_group: Some("analyze".into()),
                     prompt_template: "从安全性与扩展性独立分析目标。".into(),
+                    read_only: Some(true),
                 },
                 WorkflowStageSpec {
                     id: "synthesize".into(),
@@ -181,6 +265,7 @@ mod tests {
                     depends_on: vec!["analyze_a".into()],
                     parallel_group: None,
                     prompt_template: "对比并给出最终落地建议。".into(),
+                    read_only: None,
                 },
             ],
             approval_policy: Some(ApprovalPolicy::Ask),
@@ -205,6 +290,8 @@ mod tests {
         let run = WorkflowRun {
             id: "wf-1".into(),
             template: WorkflowTemplateKind::ImplementReviewFix,
+            template_id: None,
+            template_name: None,
             title: "登录改造".into(),
             workspace_id: "ws-1".into(),
             goal: "实现 OTP 登录".into(),
@@ -231,5 +318,30 @@ mod tests {
         let run_back: WorkflowRun =
             serde_json::from_value(run_json).expect("deserialize workflow run");
         assert_eq!(run_back, run);
+
+        let custom_save = SaveCustomWorkflowTemplateInput {
+            id: None,
+            name: "安全审计 → 修复 → 回归".into(),
+            description: "自定义三段安全修复流水线".into(),
+            badge: Some("3 阶段".into()),
+            stages: vec![CustomWorkflowStageTemplate {
+                id: "audit".into(),
+                role: "reviewer".into(),
+                title: "安全审计".into(),
+                read_only: true,
+                default_provider: Some("codex".into()),
+                default_model: None,
+                default_effort: Some(Effort::High),
+                depends_on: vec![],
+                parallel_group: None,
+                prompt_template: "排查鉴权与注入漏洞。".into(),
+            }],
+        };
+        let custom_val = serde_json::to_value(&custom_save).expect("serialize custom template");
+        assert_eq!(custom_val["stages"][0]["readOnly"], true);
+        assert_eq!(custom_val["stages"][0]["defaultProvider"], "codex");
+        let custom_back: SaveCustomWorkflowTemplateInput =
+            serde_json::from_value(custom_val).expect("deserialize custom template");
+        assert_eq!(custom_back, custom_save);
     }
 }

@@ -13,6 +13,7 @@ import type {
   CreateScheduleInput,
   CreateTaskInput,
   CreateWorkflowRunInput,
+  CustomWorkflowTemplate,
   DiagnosticsDirTarget,
   DiagnosticsPaths,
   DiscardComparisonInput,
@@ -48,6 +49,7 @@ import type {
   RemoteGatewayPairingTicket,
   RemoteGatewayStatus,
   SaveCustomSkinInput,
+  SaveCustomWorkflowTemplateInput,
   ScheduledTask,
   ScheduledTaskRun,
   SearchHit,
@@ -375,6 +377,11 @@ export interface BraidApi {
   workflowCreate(input: CreateWorkflowRunInput): Promise<WorkflowRun>;
   workflowAdvance(input: AdvanceWorkflowStageInput): Promise<WorkflowRun>;
   workflowDelete(workflowId: string): Promise<void>;
+  workflowTemplateList(): Promise<CustomWorkflowTemplate[]>;
+  workflowTemplateSave(
+    input: SaveCustomWorkflowTemplateInput,
+  ): Promise<CustomWorkflowTemplate>;
+  workflowTemplateDelete(templateId: string): Promise<void>;
   agentQualityReport(query: AgentQualityQuery): Promise<AgentQualityReport>;
   skinList(): Promise<SkinSummary[]>;
   skinGet(skinId: string): Promise<SkinDetail>;

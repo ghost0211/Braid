@@ -6,4 +6,12 @@ import type { WorkflowTemplateKind } from "./WorkflowTemplateKind.js";
 /**
  * Persisted cross-agent collaboration workflow run.
  */
-export type WorkflowRun = { id: string, template: WorkflowTemplateKind, title: string, workspaceId: string, goal: string, status: WorkflowRunStatus, stages: Array<WorkflowStageState>, createdAt: number, updatedAt: number, };
+export type WorkflowRun = { id: string, template: WorkflowTemplateKind, 
+/**
+ * Optional custom template ID used to launch this run (v1.47).
+ */
+templateId?: string | null, 
+/**
+ * Optional human-readable template display name snapshotted at launch (v1.47).
+ */
+templateName?: string | null, title: string, workspaceId: string, goal: string, status: WorkflowRunStatus, stages: Array<WorkflowStageState>, createdAt: number, updatedAt: number, };

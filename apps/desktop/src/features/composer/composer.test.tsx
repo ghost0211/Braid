@@ -2080,11 +2080,12 @@ test("project-free scratch session allows selecting enabled SSH remote agents an
     const switchBtn = screen.queryByRole("button", { name: /^切换模型：/ });
     if (switchBtn) fireEvent.click(switchBtn);
 
-    // Both Local and SSH Remote sections are shown in scratch mode.
+    // Local and SSH host tabs are shown in scratch mode; switch to Ubuntu Dev tab.
     expect(
-      await screen.findByText("本地 Provider", {}, waitOptions),
+      await screen.findByRole("tab", { name: "本机" }, waitOptions),
     ).toBeTruthy();
-    expect(screen.getByText("SSH 远程 Provider")).toBeTruthy();
+    const sshTab = screen.getByRole("tab", { name: "Ubuntu Dev" });
+    fireEvent.click(sshTab);
 
     const remoteCodexBtn = screen.getByRole("button", {
       name: /Codex · Ubuntu Dev/,

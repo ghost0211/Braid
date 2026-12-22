@@ -40,4 +40,8 @@ parallelGroup?: string | null,
 /**
  * Stage instruction template blended with workflow goal and upstream context.
  */
-promptTemplate: string, };
+promptTemplate: string, 
+/**
+ * Optional explicit read-only guard enforcing `ApprovalPolicy::Ask` on this stage (v1.47).
+ */
+readOnly?: boolean | null, };

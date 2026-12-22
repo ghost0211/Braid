@@ -34,6 +34,8 @@ export type { CreateScheduleInput } from "./CreateScheduleInput.js";
 export type { CreateTaskInput } from "./CreateTaskInput.js";
 export type { CreateWorkflowRunInput } from "./CreateWorkflowRunInput.js";
 export type { CustomAcpProviderConfig } from "./CustomAcpProviderConfig.js";
+export type { CustomWorkflowStageTemplate } from "./CustomWorkflowStageTemplate.js";
+export type { CustomWorkflowTemplate } from "./CustomWorkflowTemplate.js";
 export type { Density } from "./Density.js";
 export type { DiagnosticsDirTarget } from "./DiagnosticsDirTarget.js";
 export type { DiagnosticsPaths } from "./DiagnosticsPaths.js";
@@ -106,6 +108,7 @@ export type { RemoteGatewayPairingTicket } from "./RemoteGatewayPairingTicket.js
 export type { RemoteGatewayStatus } from "./RemoteGatewayStatus.js";
 export type { RemoteSkinEntry } from "./RemoteSkinEntry.js";
 export type { SaveCustomSkinInput } from "./SaveCustomSkinInput.js";
+export type { SaveCustomWorkflowTemplateInput } from "./SaveCustomWorkflowTemplateInput.js";
 export type { ScheduleNotifyMode } from "./ScheduleNotifyMode.js";
 export type { ScheduleRepeatKind } from "./ScheduleRepeatKind.js";
 export type { ScheduledTask } from "./ScheduledTask.js";

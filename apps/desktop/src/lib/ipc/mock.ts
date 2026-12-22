@@ -17,6 +17,8 @@ import type {
   CreateScheduleInput,
   CreateTaskInput,
   CreateWorkflowRunInput,
+  CustomWorkflowStageTemplate,
+  CustomWorkflowTemplate,
   DiagnosticsDirTarget,
   DiagnosticsPaths,
   DiffStats,
@@ -49,6 +51,7 @@ import type {
   RemoteGatewayStatus,
   RemoteSkinEntry,
   SaveCustomSkinInput,
+  SaveCustomWorkflowTemplateInput,
   ScheduledTask,
   ScheduledTaskRun,
   Settings,
@@ -1053,6 +1056,7 @@ export function createMockApi(options?: MockApiOptions): BraidApi {
   >();
   const repairedCompareTasks = new Set<TaskId>();
   const workflows = new Map<string, WorkflowRun>();
+  const customWorkflowTemplates = new Map<string, CustomWorkflowTemplate>();
   interface MockInstalledSkin {
     detail: SkinDetail;
     assets: Map<string, SkinAssetData>;
@@ -6702,14 +6706,17 @@ export function createMockApi(options?: MockApiOptions): BraidApi {
         return {
           ...spec,
           id,
-          role: spec.role.trim(),
+          role: spec.role.trim() || "custom",
           title: spec.title.trim() || id,
           provider: spec.provider.trim(),
           model: spec.model?.trim() || null,
           effort: spec.effort ?? null,
-          dependsOn: spec.dependsOn.map((d) => d.trim()).filter(Boolean),
+          dependsOn: [
+            ...new Set(spec.dependsOn.map((d) => d.trim()).filter(Boolean)),
+          ],
           parallelGroup: spec.parallelGroup?.trim() || null,
           promptTemplate: spec.promptTemplate.trim(),
+          readOnly: spec.readOnly ?? null,
         };
       });
 
@@ -6724,9 +6731,12 @@ export function createMockApi(options?: MockApiOptions): BraidApi {
       }
 
       const now = Date.now();
+      const templateId = input.templateId?.trim() || null;
+      const templateName = input.templateName?.trim() || null;
       const title =
         input.title?.trim() ||
         goal.split(/\r?\n/)[0]?.trim().slice(0, 48) ||
+        templateName ||
         "跨 Agent 协作";
 
       const stages: WorkflowStageState[] = normalizedSpecs.map((spec) => ({
@@ -6754,11 +6764,15 @@ export function createMockApi(options?: MockApiOptions): BraidApi {
         ]
           .filter(Boolean)
           .join("\n");
+        const effectivePolicy =
+          stage.spec.readOnly === true
+            ? "ask"
+            : (input.approvalPolicy ?? "ask");
         const task = createMockWorkflowTask(
           ws,
           title,
           stage.spec,
-          input.approvalPolicy ?? "ask",
+          effectivePolicy,
           promptText,
           buildMockWorkflowStageReply(stage.spec, goal, 1),
         );
@@ -6773,6 +6787,8 @@ export function createMockApi(options?: MockApiOptions): BraidApi {
       const run: WorkflowRun = {
         id: ulid(),
         template: input.template,
+        templateId,
+        templateName,
         title,
         workspaceId: ws.id,
         goal,
@@ -6920,6 +6936,139 @@ export function createMockApi(options?: MockApiOptions): BraidApi {
     workflowDelete: async (workflowId: string): Promise<void> => {
       if (!workflows.delete(workflowId)) {
         throw makeError("not_found", `协作流水线 '${workflowId}' 不存在。`);
+      }
+    },
+    workflowTemplateList: async (): Promise<CustomWorkflowTemplate[]> => {
+      const list = [...customWorkflowTemplates.values()].map((item) =>
+        structuredClone(item),
+      );
+      list.sort(
+        (a, b) =>
+          b.updatedAt - a.updatedAt ||
+          b.createdAt - a.createdAt ||
+          b.id.localeCompare(a.id),
+      );
+      return list;
+    },
+    workflowTemplateSave: async (
+      input: SaveCustomWorkflowTemplateInput,
+    ): Promise<CustomWorkflowTemplate> => {
+      const name = input.name.trim();
+      if (!name) {
+        throw makeError("conflict", "协作模板名称不能为空。");
+      }
+      if ([...name].length > 80) {
+        throw makeError("conflict", "协作模板名称长度不能超过 80 个字符。");
+      }
+      if (!input.stages.length) {
+        throw makeError("conflict", "自定义协作模板至少需要包含一个阶段。");
+      }
+      if (input.stages.length > 12) {
+        throw makeError("conflict", "自定义协作模板最多支持 12 个阶段。");
+      }
+
+      const seenIds = new Set<string>();
+      const normalizedStages: CustomWorkflowStageTemplate[] = input.stages.map(
+        (stage, idx) => {
+          const id = stage.id.trim();
+          if (!id) {
+            throw makeError(
+              "conflict",
+              `第 ${idx + 1} 个阶段缺少有效的阶段 ID。`,
+            );
+          }
+          if (seenIds.has(id)) {
+            throw makeError("conflict", `存在重复的阶段 ID '${id}'。`);
+          }
+          seenIds.add(id);
+          const title = stage.title.trim();
+          if (!title) {
+            throw makeError("conflict", `第 ${idx + 1} 个阶段标题不能为空。`);
+          }
+          return {
+            id,
+            role: stage.role.trim() || "custom",
+            title,
+            readOnly: Boolean(stage.readOnly),
+            defaultProvider: stage.defaultProvider?.trim() || null,
+            defaultModel: stage.defaultModel?.trim() || null,
+            defaultEffort: stage.defaultEffort ?? null,
+            dependsOn: [
+              ...new Set(stage.dependsOn.map((d) => d.trim()).filter(Boolean)),
+            ],
+            parallelGroup: stage.parallelGroup?.trim() || null,
+            promptTemplate: stage.promptTemplate.trim(),
+          };
+        },
+      );
+
+      for (const stage of normalizedStages) {
+        for (const dep of stage.dependsOn) {
+          if (dep === stage.id) {
+            throw makeError("conflict", `阶段 '${stage.id}' 不能依赖自身。`);
+          }
+          if (!seenIds.has(dep)) {
+            throw makeError(
+              "conflict",
+              `阶段 '${stage.id}' 引用了不存在的前置阶段 '${dep}'。`,
+            );
+          }
+        }
+      }
+      if (!normalizedStages.some((stage) => stage.dependsOn.length === 0)) {
+        throw makeError(
+          "conflict",
+          "协作流水线至少需要一个无前置依赖的首阶段。",
+        );
+      }
+
+      // Cycle detection via 3-color DFS.
+      const byId = new Map(normalizedStages.map((s) => [s.id, s]));
+      const color = new Map<string, number>();
+      const visit = (id: string): boolean => {
+        const state = color.get(id) ?? 0;
+        if (state === 1) return true;
+        if (state === 2) return false;
+        color.set(id, 1);
+        for (const dep of byId.get(id)?.dependsOn ?? []) {
+          if (visit(dep)) return true;
+        }
+        color.set(id, 2);
+        return false;
+      };
+      if (normalizedStages.some((s) => visit(s.id))) {
+        throw makeError(
+          "conflict",
+          "协作阶段依赖存在循环，无法保存或创建流水线。",
+        );
+      }
+
+      const now = Date.now();
+      const requestedId = input.id?.trim() || null;
+      const existing = requestedId
+        ? customWorkflowTemplates.get(requestedId)
+        : undefined;
+      if (!existing && customWorkflowTemplates.size >= 50) {
+        throw makeError(
+          "conflict",
+          "最多支持保存 50 个自定义协作模板，请先删除不再使用的模板。",
+        );
+      }
+      const saved: CustomWorkflowTemplate = {
+        id: existing?.id ?? ulid(),
+        name,
+        description: input.description.trim(),
+        badge: input.badge?.trim() || null,
+        stages: normalizedStages,
+        createdAt: existing?.createdAt ?? now,
+        updatedAt: now,
+      };
+      customWorkflowTemplates.set(saved.id, saved);
+      return structuredClone(saved);
+    },
+    workflowTemplateDelete: async (templateId: string): Promise<void> => {
+      if (!customWorkflowTemplates.delete(templateId)) {
+        throw makeError("not_found", `自定义协作模板 '${templateId}' 不存在。`);
       }
     },
     agentQualityReport: async (

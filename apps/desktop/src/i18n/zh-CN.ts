@@ -2845,6 +2845,8 @@ export const zhCN = {
   "usage.cycle.dialog.rolloverArchiveNow": "自动归档旧周期并开启新周期",
   "composer.modelPicker.localProviders": "本地 Provider",
   "composer.modelPicker.remoteProviders": "SSH 远程 Provider",
+  "composer.modelPicker.envLocal": "本机",
+  "composer.modelPicker.envTabsAria": "按运行环境切换 Provider",
   "usage.cycle.dialog.addTitle": "录入额度周期",
   "usage.cycle.dialog.addHistoryTitle": "补录历史周期",
   "usage.cycle.dialog.editTitle": "编辑额度周期",
@@ -3341,6 +3343,8 @@ export const zhCN = {
   "workflows.template.devContinuousReview.tagline":
     "主开发任务搭配可反复触发的复审阶段，一键将审阅意见回传开发",
   "workflows.template.devContinuousReview.badge": "循环复审",
+  "workflows.template.custom.name": "自定义模板",
+  "workflows.template.custom.badge": "自定义",
   "workflows.stage.implement.title": "功能实现",
   "workflows.stage.implement.role": "开发者",
   "workflows.stage.implement.prompt":
@@ -3384,7 +3388,7 @@ export const zhCN = {
     "请针对主开发任务的最新代码改动执行只读复审（严禁修改文件），重点核对新增改动与上一轮意见的落实情况，列出仍需修复的问题。",
   "workflows.launcher.title": "发起跨 Agent 协作",
   "workflows.launcher.subtitle":
-    "选择固定协作模板并为每个阶段指派 Agent。首阶段立即启动，后续阶段与复审均由你人工确认推进。",
+    "选择内置或自定义协作模板并为每个阶段指派 Agent。首阶段立即启动，后续阶段与复审均由你人工确认推进。",
   "workflows.launcher.chooseTemplate": "选择协作模板",
   "workflows.launcher.titleLabel": "协作标题（可选）",
   "workflows.launcher.titlePlaceholder": "留空将根据协作目标自动生成",
@@ -3441,6 +3445,81 @@ export const zhCN = {
   "workflows.detail.textOnlyShort": "纯文本",
   "workflows.detail.projectFallback": "项目",
   "workflows.detail.parallelGroupHeader": "并行执行阶段",
+  "workflows.customTemplate.newBtn": "新建自定义模板",
+  "workflows.customTemplate.cloneAria": "复制第 {index} 套预设为自定义模板",
+  "workflows.customTemplate.cloneTitle": "复制「{name}」为自定义模板",
+  "workflows.customTemplate.editAria": "编辑自定义模板「{name}」",
+  "workflows.customTemplate.deleteAria": "删除自定义模板「{name}」",
+  "workflows.customTemplate.stagesCount": "{count} 阶段",
+  "workflows.customTemplate.createTitle": "新建自定义协作模板",
+  "workflows.customTemplate.editTitle": "编辑自定义协作模板",
+  "workflows.customTemplate.dialogDesc":
+    "自由编排多阶段跨 Agent 流水线，配置角色、只读保护、并行分组、前置依赖与阶段提示词，保存后可反复启动。",
+  "workflows.customTemplate.nameLabel": "模板名称",
+  "workflows.customTemplate.namePlaceholder":
+    "例如：安全审计 + 性能排查 → 修复",
+  "workflows.customTemplate.badgeLabel": "标签徽章（可选）",
+  "workflows.customTemplate.badgePlaceholder": "例如：3 阶段 · 并行",
+  "workflows.customTemplate.descLabel": "模板说明（可选）",
+  "workflows.customTemplate.descPlaceholder":
+    "简述此协作模板适用的开发场景与工作流特点…",
+  "workflows.customTemplate.previewLabel": "阶段流程预览",
+  "workflows.customTemplate.stagesHeading": "阶段定义（{count}/{max}）",
+  "workflows.customTemplate.addStage": "添加阶段",
+  "workflows.customTemplate.stageTitleLabel": "阶段标题",
+  "workflows.customTemplate.stageTitlePlaceholder":
+    "例如：安全审计 / 功能实现 / 独立测试",
+  "workflows.customTemplate.stageRoleLabel": "阶段角色",
+  "workflows.customTemplate.stageRoleAria": "选择第 {index} 个阶段的角色",
+  "workflows.customTemplate.stageReadOnlyLabel": "只读保护",
+  "workflows.customTemplate.stageReadOnlyHint": "强制以「每次询问」模式运行",
+  "workflows.customTemplate.stageParallelLabel": "并行分组（可选）",
+  "workflows.customTemplate.stageParallelPlaceholder":
+    "同名分组将并排展示，如 audit",
+  "workflows.customTemplate.stageDepsLabel": "前置依赖阶段",
+  "workflows.customTemplate.stageDepsNone": "无前置依赖（作为首阶段立即启动）",
+  "workflows.customTemplate.stageDefaultAgentLabel": "默认 Agent（可选）",
+  "workflows.customTemplate.stageDefaultAgentAria":
+    "选择第 {index} 个阶段的默认 Agent",
+  "workflows.customTemplate.stageDefaultAgentAuto": "启动时自动分配",
+  "workflows.customTemplate.stagePromptLabel": "阶段提示词模板",
+  "workflows.customTemplate.stagePromptPlaceholder":
+    "描述该阶段 Agent 的职责、交付物要求或只读约束…",
+  "workflows.customTemplate.moveUpAria": "上移阶段「{title}」",
+  "workflows.customTemplate.moveDownAria": "下移阶段「{title}」",
+  "workflows.customTemplate.removeStageAria": "删除阶段「{title}」",
+  "workflows.customTemplate.saveBtn": "保存模板",
+  "workflows.customTemplate.saving": "正在保存…",
+  "workflows.customTemplate.savedToast": "已保存自定义模板「{name}」",
+  "workflows.customTemplate.deleteDialogTitle": "删除自定义协作模板？",
+  "workflows.customTemplate.deleteDialogBody":
+    "将删除模板「{name}」，但已基于该模板发起的历史协作流水线与任务不会受到任何影响。",
+  "workflows.customTemplate.deleteConfirm": "确认删除模板",
+  "workflows.customTemplate.deletedToast": "已删除自定义模板",
+  "workflows.customTemplate.cloneSuffix": "（自定义）",
+  "workflows.customTemplate.defaultStage1Title": "方案分析",
+  "workflows.customTemplate.defaultStage1Prompt":
+    "请分析协作目标与现有上下文，输出清晰可执行的方案与关键约束（只读调研，不要修改文件）。",
+  "workflows.customTemplate.defaultStage2Title": "实现与验证",
+  "workflows.customTemplate.defaultStage2Prompt":
+    "请依据上游结论完成实施与验证，并简明汇报改动明细与测试结果。",
+  "workflows.customTemplate.newStageDefaultTitle": "阶段 {index}",
+  "workflows.customTemplate.role.implementer": "开发者",
+  "workflows.customTemplate.role.reviewer": "审阅者",
+  "workflows.customTemplate.role.planner": "规划者",
+  "workflows.customTemplate.role.tester": "测试者",
+  "workflows.customTemplate.role.analyst": "分析者",
+  "workflows.customTemplate.role.synthesizer": "汇总者",
+  "workflows.customTemplate.role.fixer": "修复者",
+  "workflows.customTemplate.role.custom": "自定义角色",
+  "workflows.customTemplate.validation.nameRequired": "请输入模板名称",
+  "workflows.customTemplate.validation.stagesRequired": "至少需要包含 1 个阶段",
+  "workflows.customTemplate.validation.stageTitleRequired":
+    "第 {index} 个阶段标题不能为空",
+  "workflows.customTemplate.validation.noEntryStage":
+    "至少需要 1 个无前置依赖的首阶段",
+  "workflows.customTemplate.validation.cycle":
+    "阶段前置依赖存在循环，请解除环形引用",
 
   // Agent Quality Telemetry & Recommendations (WP-120)
   "telemetry.sectionTitle": "Agent 质量统计",

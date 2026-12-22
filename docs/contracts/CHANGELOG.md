@@ -567,3 +567,19 @@
 - **只读预览行为兼容扩展**：
   - `file_read` 在 SSH 远程任务上兼容放行当前主机 `$HOME/.braid/attachments/<ulid>/<file>` 常规附件的受控只读预览（拒绝 `..`、符号链接、隐藏文件与 `.ssh`/凭据路径，沿用既有 `2 MiB` 预览截断与二进制检测）。
 - **影响的工作包**：WP-123、`braid-git`（`ssh.rs`）、`braid-core`（`core.rs`、`diff.rs`）、Tauri 桌面宿主（`commands/ssh.rs`、`commands/mod.rs`）与前端 `lib/ipc/{types,tauri,mock}.ts`、`features/composer/{prompt,attachments,PromptEditor,NewTaskView,ssh-attachments}.ts(x)`、`stores/queue.ts` 及 `i18n/{zh-CN,en}.ts`。均为向后兼容追加。
+
+## v1.47 · 2026-12-22 · 自定义跨 Agent 协作模板（兼容追加）
+
+依据 `02-architecture.md` 第 10 节流程，仅在独立模块 `crates/braid-protocol/src/workflow.rs` 中向后兼容追加用户自定义跨 Agent 协作模板的 DTO、可选字段与 CRUD IPC 命令（不触碰 `ipc.rs` 与 `events.rs`，零 SQLite 表结构迁移，零新增第三方依赖）。
+
+- **动机**：在 WP-118 既有 4 套内置协作模板基础上，允许用户自行创建、复制预设、编辑、删除与复用自定义多阶段协作模板（含阶段角色、显式只读保护开关、并行分组、DAG 前置依赖、默认 Agent/模型/思考强度及阶段提示词模板），并以快照方式启动自定义协作流水线。
+- **扩展与新增 DTO（`crates/braid-protocol/src/workflow.rs` → `@braid/protocol-ts`）**：
+  - `WorkflowTemplateKind` 末尾追加变体 `"custom"`（Rust `WorkflowTemplateKind::Custom`）
+  - `WorkflowStageSpec` 末尾追加可选可空字段 `readOnly?: boolean | null`（显式控制阶段是否强制 `ApprovalPolicy::Ask`；缺省时沿用既有只读角色启发式规则）
+  - `WorkflowRun` 与 `CreateWorkflowRunInput` 末尾均追加可选可空字段 `templateId?: string | null`、`templateName?: string | null`（记录启动来源模板快照名称，模板删改不影响历史流水线展示）
+  - 新增 `CustomWorkflowStageTemplate`、`CustomWorkflowTemplate`、`SaveCustomWorkflowTemplateInput`
+- **新增 IPC Commands**：
+  - `workflow_template_list() -> CustomWorkflowTemplate[]`（TS：`workflowTemplateList`）
+  - `workflow_template_save(input: SaveCustomWorkflowTemplateInput) -> CustomWorkflowTemplate`（TS：`workflowTemplateSave`，持久化于独立 KV key `"custom_workflow_templates"`，校验 DAG 无环、无自依赖、至少一个首阶段、阶段数 `1..=12`、模板上限 `50`）
+  - `workflow_template_delete(templateId: string) -> ()`（TS：`workflowTemplateDelete`，仅移除模板定义，绝不删除历史流水线或关联任务）
+- **影响范围**：`crates/braid-protocol/src/workflow.rs`、`packages/protocol-ts`、`crates/braid-core/src/{workflow.rs, core.rs}`、`apps/desktop/src-tauri/src/commands/{workflow.rs, mod.rs}` 与前端 `lib/ipc/{types,tauri,mock}.ts`、`stores/workflows.ts`、`features/workflows/**` 及 `i18n/{zh-CN,en}.ts`。均为向后兼容追加。

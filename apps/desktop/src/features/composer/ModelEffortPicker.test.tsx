@@ -11,6 +11,7 @@ import { afterEach, beforeEach, describe, expect, test } from "vitest";
 import { TooltipProvider } from "../../components/ui";
 import { clearModelPrefs } from "../../stores/model-prefs";
 import { useSettingsStore } from "../../stores/settings";
+import { useSshHostsStore } from "../../stores/ssh-hosts";
 import { ModelEffortPicker } from "./ModelEffortPicker";
 import modelPickerCss from "./model-picker.css?raw";
 
@@ -143,6 +144,28 @@ function openModelListView() {
     fireEvent.click(switchBtn);
   }
   return trigger;
+}
+
+function MultiEnvHarness({ providers }: { providers: ProviderInfo[] }) {
+  const [activeId, setActiveId] = useState("opencode");
+  const [modelId, setModelId] = useState("model-alpha");
+  const activeProvider =
+    providers.find((p) => p.id === activeId) ?? providers[0];
+  return (
+    <TooltipProvider>
+      <ModelEffortPicker
+        providers={providers}
+        provider={activeProvider}
+        models={COMPACT_FLAT_MODELS}
+        selectedModelId={modelId}
+        selectedEffort={null}
+        allowProviderSwitch
+        onSelectProvider={(id) => setActiveId(id)}
+        onSelectModel={(model) => setModelId(model.id)}
+        onSelectEffort={() => {}}
+      />
+    </TooltipProvider>
+  );
 }
 
 describe("ModelEffortPicker upgraded list view & preferences", () => {
@@ -366,6 +389,100 @@ describe("ModelEffortPicker upgraded list view & preferences", () => {
     expect(
       screen.getByRole("button", { name: "GPT-6 Luna · agy-router" }),
     ).toBeTruthy();
+  });
+
+  test("switches across local and multiple SSH host environment tabs cleanly without stacking", () => {
+    useSshHostsStore.setState({
+      hosts: [
+        {
+          id: "ubuntu-dev",
+          name: "ubuntu-dev",
+          host: "10.0.0.10",
+          port: 22,
+          user: "dev",
+          identityFile: null,
+          extraSshArgs: [],
+          defaultRemoteRoot: "/home/dev",
+          agyCommand: null,
+          codexCommand: null,
+          enabled: true,
+        },
+        {
+          id: "gpu-box",
+          name: "GPU 算力机",
+          host: "10.0.0.20",
+          port: 22,
+          user: "gpu",
+          identityFile: null,
+          extraSshArgs: [],
+          defaultRemoteRoot: "/home/gpu",
+          agyCommand: null,
+          codexCommand: null,
+          enabled: true,
+        },
+      ],
+    });
+
+    const multiEnvProviders: ProviderInfo[] = [
+      OPENCODE_PROVIDER,
+      {
+        ...OPENCODE_PROVIDER,
+        id: "ssh:ubuntu-dev:agy",
+        displayName: "Antigravity · ubuntu-dev",
+      },
+      {
+        ...OPENCODE_PROVIDER,
+        id: "ssh:ubuntu-dev:codex",
+        displayName: "Codex · ubuntu-dev",
+      },
+      {
+        ...OPENCODE_PROVIDER,
+        id: "ssh:gpu-box:claude",
+        displayName: "Claude Code · GPU 算力机",
+      },
+    ];
+
+    render(<MultiEnvHarness providers={multiEnvProviders} />);
+    openModelListView();
+
+    const tablist = screen.getByRole("tablist", {
+      name: "按运行环境切换 Provider",
+    });
+    expect(tablist).toBeTruthy();
+
+    const localTab = screen.getByRole("tab", { name: "本机" });
+    const ubuntuTab = screen.getByRole("tab", { name: "ubuntu-dev" });
+    const gpuTab = screen.getByRole("tab", { name: "GPU 算力机" });
+
+    // Defaults to the currently active provider's environment tab ("本机").
+    expect(localTab.getAttribute("aria-selected")).toBe("true");
+    expect(screen.getByRole("button", { name: "OpenCode" })).toBeTruthy();
+    expect(
+      screen.queryByRole("button", { name: "Antigravity · ubuntu-dev" }),
+    ).toBeNull();
+
+    // Switch to ubuntu-dev tab -> shows only ubuntu-dev providers with compact labels.
+    fireEvent.click(ubuntuTab);
+    expect(ubuntuTab.getAttribute("aria-selected")).toBe("true");
+    const agyBtn = screen.getByRole("button", {
+      name: "Antigravity · ubuntu-dev",
+    });
+    expect(agyBtn.textContent).toContain("Antigravity");
+    expect(agyBtn.textContent).not.toContain("ubuntu-dev");
+    expect(
+      screen.queryByRole("button", { name: "Claude Code · GPU 算力机" }),
+    ).toBeNull();
+
+    // Switch to GPU 算力机 tab and select its Claude provider.
+    fireEvent.click(gpuTab);
+    expect(gpuTab.getAttribute("aria-selected")).toBe("true");
+    const gpuClaude = screen.getByRole("button", {
+      name: "Claude Code · GPU 算力机",
+    });
+    fireEvent.click(gpuClaude);
+    expect(gpuClaude.getAttribute("aria-pressed")).toBe("true");
+
+    useSshHostsStore.setState({ hosts: [] });
   });
 
   test("model-picker.css uses only design tokens without hardcoded colors", () => {

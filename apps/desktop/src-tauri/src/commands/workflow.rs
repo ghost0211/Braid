@@ -1,7 +1,10 @@
 use std::sync::Arc;
 
 use braid_core::error::Result;
-use braid_protocol::{AdvanceWorkflowStageInput, CreateWorkflowRunInput, WorkflowRun};
+use braid_protocol::{
+    AdvanceWorkflowStageInput, CreateWorkflowRunInput, CustomWorkflowTemplate,
+    SaveCustomWorkflowTemplateInput, WorkflowRun,
+};
 use tauri::State;
 
 use crate::state::AppState;
@@ -35,4 +38,27 @@ pub(super) async fn workflow_delete(
     workflow_id: String,
 ) -> Result<()> {
     state.core().workflow_delete(&workflow_id).await
+}
+
+#[tauri::command]
+pub(super) async fn workflow_template_list(
+    state: State<'_, Arc<AppState>>,
+) -> Result<Vec<CustomWorkflowTemplate>> {
+    state.core().workflow_template_list().await
+}
+
+#[tauri::command]
+pub(super) async fn workflow_template_save(
+    state: State<'_, Arc<AppState>>,
+    input: SaveCustomWorkflowTemplateInput,
+) -> Result<CustomWorkflowTemplate> {
+    state.core().workflow_template_save(input).await
+}
+
+#[tauri::command]
+pub(super) async fn workflow_template_delete(
+    state: State<'_, Arc<AppState>>,
+    template_id: String,
+) -> Result<()> {
+    state.core().workflow_template_delete(&template_id).await
 }

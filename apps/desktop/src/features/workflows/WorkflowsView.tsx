@@ -42,7 +42,7 @@ import { effortLabels, providerLabel } from "../composer/options";
 import {
   effectiveStageStatus,
   getStageAdvanceState,
-  getWorkflowTemplate,
+  getWorkflowTemplateDisplayName,
   groupStagesForDisplay,
 } from "./templates";
 import { WorkflowLauncher } from "./WorkflowLauncher";
@@ -123,7 +123,8 @@ export function WorkflowSidebar() {
     return workflows.filter(
       (item) =>
         item.title.toLocaleLowerCase().includes(keyword) ||
-        item.goal.toLocaleLowerCase().includes(keyword),
+        item.goal.toLocaleLowerCase().includes(keyword) ||
+        (item.templateName?.toLocaleLowerCase().includes(keyword) ?? false),
     );
   }, [workflows, query]);
 
@@ -172,7 +173,7 @@ export function WorkflowSidebar() {
       >
         {filtered.map((item) => {
           const selected = item.id === selectedWorkflowId;
-          const templateDef = getWorkflowTemplate(item.template);
+          const templateDisplayName = getWorkflowTemplateDisplayName(item, t);
           const doneCount = item.stages.filter(
             (st) => effectiveStageStatus(st, tasksById) === "completed",
           ).length;
@@ -203,7 +204,7 @@ export function WorkflowSidebar() {
                   <RunStatusBadge status={item.status} />
                 </div>
                 <div className="workflow-sidebar-item-meta">
-                  <span>{t(templateDef.nameKey)}</span>
+                  <span>{templateDisplayName}</span>
                 </div>
                 <div className="workflow-sidebar-item-bottom">
                   <span>{workspaceName}</span>
@@ -501,7 +502,7 @@ export function WorkflowsView() {
     return <WorkflowLauncher />;
   }
 
-  const templateDef = getWorkflowTemplate(activeWorkflow.template);
+  const templateDisplayName = getWorkflowTemplateDisplayName(activeWorkflow, t);
   const rows = groupStagesForDisplay(activeWorkflow.stages);
   const workspaceName = isScratchWorkspace(activeWorkflow.workspaceId)
     ? t("workflows.detail.textOnlyShort")
@@ -555,7 +556,7 @@ export function WorkflowsView() {
           <>
             <RunStatusBadge status={activeWorkflow.status} />
             <span className="workflow-chip workflow-chip--accent">
-              {t(templateDef.nameKey)}
+              {templateDisplayName}
             </span>
             <span className="workflow-chip">{workspaceName}</span>
           </>

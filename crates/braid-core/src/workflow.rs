@@ -1,10 +1,12 @@
-//! Cross-agent collaboration workflow orchestration (contract v1.42).
+//! Cross-agent collaboration workflow orchestration (contract v1.42 / v1.47).
 //!
-//! Supports four built-in human-in-the-loop collaboration templates:
+//! Supports four built-in human-in-the-loop collaboration templates plus user-defined
+//! reusable custom templates:
 //! - [`WorkflowTemplateKind::ImplementReviewFix`]
 //! - [`WorkflowTemplateKind::PlanImplementTest`]
 //! - [`WorkflowTemplateKind::DualAnalyzeSynthesize`]
 //! - [`WorkflowTemplateKind::DevContinuousReview`]
+//! - [`WorkflowTemplateKind::Custom`]
 //!
 //! Safety invariants:
 //! - Entry stages (those with empty `depends_on`) launch on `workflow_create`; all
@@ -12,8 +14,8 @@
 //!   by the user via `workflow_advance` (no unattended background loops).
 //! - Advancing while any required upstream stage or the target stage is still running
 //!   returns [`BraidError::CONFLICT`].
-//! - Deleting a workflow record removes only the orchestration metadata and NEVER
-//!   deletes its linked Braid tasks.
+//! - Deleting a workflow record or custom template removes only the orchestration metadata
+//!   and NEVER deletes linked Braid tasks or historical workflow runs.
 
 use std::collections::{HashMap, HashSet};
 use std::fmt::Write as _;
@@ -23,8 +25,9 @@ use std::sync::{Arc, LazyLock};
 use braid_git::Git;
 use braid_protocol::{
     AdvanceWorkflowStageInput, ApprovalPolicy, ContentBlock, CreateTaskInput,
-    CreateWorkflowRunInput, FileDiffSummary, ProviderStatus, Task, TaskEvent, TaskStatus,
-    WorkflowRun, WorkflowRunStatus, WorkflowStageSpec, WorkflowStageState, WorkflowStageStatus,
+    CreateWorkflowRunInput, CustomWorkflowStageTemplate, CustomWorkflowTemplate, FileDiffSummary,
+    ProviderStatus, SaveCustomWorkflowTemplateInput, Task, TaskEvent, TaskStatus, WorkflowRun,
+    WorkflowRunStatus, WorkflowStageSpec, WorkflowStageState, WorkflowStageStatus,
     WorkflowTemplateKind, Workspace,
 };
 use braid_store::Store;
@@ -44,8 +47,16 @@ use crate::workspace::is_scratch_workspace_id;
 
 /// Storage key used to persist workflow runs as JSON without requiring SQLite migrations.
 pub const COLLAB_WORKFLOWS_STORAGE_KEY: &str = "collab_workflows";
+/// Storage key used to persist user-defined reusable workflow templates (v1.47).
+pub const CUSTOM_WORKFLOW_TEMPLATES_STORAGE_KEY: &str = "custom_workflow_templates";
 
 const MAX_WORKFLOW_RUNS: usize = 200;
+const MAX_CUSTOM_WORKFLOW_TEMPLATES: usize = 50;
+const MAX_WORKFLOW_STAGES: usize = 12;
+const MAX_TEMPLATE_NAME_CHARS: usize = 80;
+const MAX_TEMPLATE_DESC_CHARS: usize = 400;
+const MAX_TEMPLATE_BADGE_CHARS: usize = 24;
+const MAX_STAGE_TITLE_CHARS: usize = 64;
 const MAX_SUMMARY_EXCERPT_CHARS: usize = 600;
 const MAX_ERROR_CHARS: usize = 320;
 const MAX_UPSTREAM_REPLY_CHARS: usize = 3_000;
@@ -90,6 +101,7 @@ pub fn default_stage_specs(template: WorkflowTemplateKind) -> Vec<WorkflowStageS
                 parallel_group: None,
                 prompt_template:
                     "请针对协作目标完成设计与代码实现，完成后简明总结关键修改与验证结果。".into(),
+                read_only: Some(false),
             },
             WorkflowStageSpec {
                 id: "review".into(),
@@ -101,6 +113,7 @@ pub fn default_stage_specs(template: WorkflowTemplateKind) -> Vec<WorkflowStageS
                 depends_on: vec!["implement".into()],
                 parallel_group: None,
                 prompt_template: "请作为独立代码审阅者执行只读代码审阅（严禁修改、格式化或提交任何文件），结合上游实现结论与代码改动逐条列出缺陷、风险与具体修复建议。".into(),
+                read_only: Some(true),
             },
             WorkflowStageSpec {
                 id: "fix".into(),
@@ -114,6 +127,7 @@ pub fn default_stage_specs(template: WorkflowTemplateKind) -> Vec<WorkflowStageS
                 prompt_template:
                     "请结合上游审阅意见逐条修复问题并补充必要测试，完成后总结修复明细与验证结果。"
                         .into(),
+                read_only: Some(false),
             },
         ],
         WorkflowTemplateKind::PlanImplementTest => vec![
@@ -127,6 +141,7 @@ pub fn default_stage_specs(template: WorkflowTemplateKind) -> Vec<WorkflowStageS
                 depends_on: Vec::new(),
                 parallel_group: None,
                 prompt_template: "请分析协作目标与现有代码结构，输出清晰可执行的实施方案、模块划分与验收检查清单（此阶段仅做只读调研与规划，不要修改文件）。".into(),
+                read_only: Some(true),
             },
             WorkflowStageSpec {
                 id: "implement".into(),
@@ -139,6 +154,7 @@ pub fn default_stage_specs(template: WorkflowTemplateKind) -> Vec<WorkflowStageS
                 parallel_group: None,
                 prompt_template:
                     "请严格依据上游规划方案实施代码修改，完成后汇报已落地变更与待测试点。".into(),
+                read_only: Some(false),
             },
             WorkflowStageSpec {
                 id: "test".into(),
@@ -152,6 +168,7 @@ pub fn default_stage_specs(template: WorkflowTemplateKind) -> Vec<WorkflowStageS
                 prompt_template:
                     "请针对上游实现编写并运行测试与回归检查，核验边界条件并汇报测试结果与遗留风险。"
                         .into(),
+                read_only: Some(false),
             },
         ],
         WorkflowTemplateKind::DualAnalyzeSynthesize => vec![
@@ -167,6 +184,7 @@ pub fn default_stage_specs(template: WorkflowTemplateKind) -> Vec<WorkflowStageS
                 prompt_template:
                     "请独立分析协作目标，给出你的方案评估、关键权衡、潜在风险与推荐结论（只读分析，不要修改文件）。"
                         .into(),
+                read_only: Some(true),
             },
             WorkflowStageSpec {
                 id: "analyze_b".into(),
@@ -180,6 +198,7 @@ pub fn default_stage_specs(template: WorkflowTemplateKind) -> Vec<WorkflowStageS
                 prompt_template:
                     "请独立分析协作目标，给出你的方案评估、关键权衡、潜在风险与推荐结论（只读分析，不要修改文件）。"
                         .into(),
+                read_only: Some(true),
             },
             WorkflowStageSpec {
                 id: "synthesize".into(),
@@ -193,6 +212,7 @@ pub fn default_stage_specs(template: WorkflowTemplateKind) -> Vec<WorkflowStageS
                 prompt_template:
                     "请对比综合上游两位 Agent 的独立分析结论，指出共识与分歧，给出最终推荐决策与行动路线图。"
                         .into(),
+                read_only: Some(true),
             },
         ],
         WorkflowTemplateKind::DevContinuousReview => vec![
@@ -208,6 +228,7 @@ pub fn default_stage_specs(template: WorkflowTemplateKind) -> Vec<WorkflowStageS
                 prompt_template:
                     "请持续推进协作目标的开发实现；若收到上游审阅意见，请逐条响应修复并汇报最新改动。"
                         .into(),
+                read_only: Some(false),
             },
             WorkflowStageSpec {
                 id: "review".into(),
@@ -219,9 +240,117 @@ pub fn default_stage_specs(template: WorkflowTemplateKind) -> Vec<WorkflowStageS
                 depends_on: vec!["dev".into()],
                 parallel_group: None,
                 prompt_template: "请针对主开发任务的最新代码改动执行只读复审（严禁修改文件），重点核对新增改动与上一轮意见的落实情况，列出仍需修复的问题。".into(),
+                read_only: Some(true),
             },
         ],
+        WorkflowTemplateKind::Custom => Vec::new(),
     }
+}
+
+/// Lists all persisted user-defined collaboration templates, sorted newest updated first.
+pub(crate) async fn list_workflow_templates(store: &Store) -> Result<Vec<CustomWorkflowTemplate>> {
+    let lock = workflow_lock_for(store);
+    let _guard = lock.lock().await;
+
+    let mut templates = load_templates(store).await?;
+    sort_templates(&mut templates);
+    Ok(templates)
+}
+
+/// Creates or updates a persisted user-defined reusable collaboration template.
+pub(crate) async fn save_workflow_template(
+    store: &Store,
+    input: SaveCustomWorkflowTemplateInput,
+) -> Result<CustomWorkflowTemplate> {
+    let name = input.name.trim().to_owned();
+    if name.is_empty() {
+        return Err(BraidError::new(
+            BraidError::CONFLICT,
+            "协作模板名称不能为空。",
+        ));
+    }
+    if name.chars().count() > MAX_TEMPLATE_NAME_CHARS {
+        return Err(BraidError::new(
+            BraidError::CONFLICT,
+            format!("协作模板名称长度不能超过 {MAX_TEMPLATE_NAME_CHARS} 个字符。"),
+        ));
+    }
+
+    let description = truncate_chars(input.description.trim(), MAX_TEMPLATE_DESC_CHARS);
+    let badge = input
+        .badge
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(|value| truncate_chars(value, MAX_TEMPLATE_BADGE_CHARS));
+
+    let stages = normalize_and_validate_custom_template_stages(input.stages)?;
+
+    let requested_id = input
+        .id
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(ToOwned::to_owned);
+
+    let lock = workflow_lock_for(store);
+    let _guard = lock.lock().await;
+
+    let mut templates = load_templates(store).await?;
+    let now = now_ms();
+
+    let saved = if let Some(existing_id) = requested_id
+        && let Some(existing) = templates.iter_mut().find(|item| item.id == existing_id)
+    {
+        existing.name = name;
+        existing.description = description;
+        existing.badge = badge;
+        existing.stages = stages;
+        existing.updated_at = now;
+        existing.clone()
+    } else {
+        if templates.len() >= MAX_CUSTOM_WORKFLOW_TEMPLATES {
+            return Err(BraidError::new(
+                BraidError::CONFLICT,
+                format!(
+                    "最多支持保存 {MAX_CUSTOM_WORKFLOW_TEMPLATES} 个自定义协作模板，请先删除不再使用的模板。"
+                ),
+            ));
+        }
+        let template = CustomWorkflowTemplate {
+            id: Ulid::generate().to_string(),
+            name,
+            description,
+            badge,
+            stages,
+            created_at: now,
+            updated_at: now,
+        };
+        templates.push(template.clone());
+        template
+    };
+
+    sort_templates(&mut templates);
+    save_templates(store, &templates).await?;
+    Ok(saved)
+}
+
+/// Deletes a persisted user-defined collaboration template without touching existing workflow runs.
+pub(crate) async fn delete_workflow_template(store: &Store, template_id: &str) -> Result<()> {
+    let lock = workflow_lock_for(store);
+    let _guard = lock.lock().await;
+
+    let mut templates = load_templates(store).await?;
+    let before = templates.len();
+    templates.retain(|item| item.id != template_id);
+    if templates.len() == before {
+        return Err(BraidError::new(
+            BraidError::NOT_FOUND,
+            format!("自定义协作模板 '{template_id}' 不存在。"),
+        ));
+    }
+    save_templates(store, &templates).await?;
+    Ok(())
 }
 
 /// Lists all persisted workflow runs after synchronizing every stage against live task state.
@@ -271,13 +400,26 @@ pub(crate) async fn create_workflow(
     )
     .await?;
 
+    let template_id = input
+        .template_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(ToOwned::to_owned);
+    let template_name = input
+        .template_name
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(|value| truncate_chars(value, MAX_TEMPLATE_NAME_CHARS));
+
     let title = input
         .title
         .as_deref()
         .map(str::trim)
         .filter(|value| !value.is_empty())
         .map(ToOwned::to_owned)
-        .unwrap_or_else(|| derive_workflow_title(&goal, input.template));
+        .unwrap_or_else(|| derive_workflow_title(&goal, input.template, template_name.as_deref()));
 
     let base_policy = input.approval_policy.unwrap_or(ApprovalPolicy::Ask);
     let now = now_ms();
@@ -349,6 +491,8 @@ pub(crate) async fn create_workflow(
     let mut run = WorkflowRun {
         id: workflow_id,
         template: input.template,
+        template_id,
+        template_name,
         title,
         workspace_id,
         goal,
@@ -676,6 +820,12 @@ async fn normalize_and_validate_stages(
             "协作流水线至少需要包含一个阶段。",
         ));
     }
+    if input_stages.len() > MAX_WORKFLOW_STAGES {
+        return Err(BraidError::new(
+            BraidError::CONFLICT,
+            format!("单条协作流水线最多支持 {MAX_WORKFLOW_STAGES} 个阶段。"),
+        ));
+    }
 
     let defaults = default_stage_specs(template);
     let defaults_by_id: HashMap<&str, &WorkflowStageSpec> = defaults
@@ -707,10 +857,10 @@ async fn normalize_and_validate_stages(
             .or_else(|| defaults.get(idx));
 
         spec.role = spec.role.trim().to_owned();
-        if spec.role.is_empty()
-            && let Some(def) = fallback
-        {
-            spec.role = def.role.clone();
+        if spec.role.is_empty() {
+            spec.role = fallback
+                .map(|def| def.role.clone())
+                .unwrap_or_else(|| "custom".into());
         }
         spec.title = spec.title.trim().to_owned();
         if spec.title.is_empty() {
@@ -731,17 +881,15 @@ async fn normalize_and_validate_stages(
             .map(str::trim)
             .filter(|g| !g.is_empty())
             .map(ToOwned::to_owned);
-        spec.depends_on = spec
-            .depends_on
-            .into_iter()
-            .map(|dep| dep.trim().to_owned())
-            .filter(|dep| !dep.is_empty())
-            .collect();
+        spec.depends_on = dedup_non_empty_strings(spec.depends_on);
         spec.prompt_template = spec.prompt_template.trim().to_owned();
         if spec.prompt_template.is_empty()
             && let Some(def) = fallback
         {
             spec.prompt_template = def.prompt_template.clone();
+        }
+        if spec.read_only.is_none() {
+            spec.read_only = fallback.and_then(|def| def.read_only);
         }
 
         validate_stage_provider(registry, &spec.provider, workspace_id, workspace_ssh_host).await?;
@@ -749,46 +897,153 @@ async fn normalize_and_validate_stages(
     }
 
     // Verify all depends_on references exist and there are no cycles or missing entry stages.
-    for spec in &normalized {
-        for dep in &spec.depends_on {
-            if dep == &spec.id {
+    validate_stage_graph(
+        normalized
+            .iter()
+            .map(|spec| (spec.id.as_str(), spec.depends_on.as_slice())),
+        &seen_ids,
+    )?;
+
+    Ok(normalized)
+}
+
+fn normalize_and_validate_custom_template_stages(
+    input_stages: Vec<CustomWorkflowStageTemplate>,
+) -> Result<Vec<CustomWorkflowStageTemplate>> {
+    if input_stages.is_empty() {
+        return Err(BraidError::new(
+            BraidError::CONFLICT,
+            "自定义协作模板至少需要包含一个阶段。",
+        ));
+    }
+    if input_stages.len() > MAX_WORKFLOW_STAGES {
+        return Err(BraidError::new(
+            BraidError::CONFLICT,
+            format!("自定义协作模板最多支持 {MAX_WORKFLOW_STAGES} 个阶段。"),
+        ));
+    }
+
+    let mut seen_ids: HashSet<String> = HashSet::with_capacity(input_stages.len());
+    let mut normalized: Vec<CustomWorkflowStageTemplate> = Vec::with_capacity(input_stages.len());
+
+    for (idx, mut stage) in input_stages.into_iter().enumerate() {
+        stage.id = stage.id.trim().to_owned();
+        if stage.id.is_empty() {
+            return Err(BraidError::new(
+                BraidError::CONFLICT,
+                format!("第 {} 个阶段缺少有效的阶段 ID。", idx + 1),
+            ));
+        }
+        if !seen_ids.insert(stage.id.clone()) {
+            return Err(BraidError::new(
+                BraidError::CONFLICT,
+                format!("存在重复的阶段 ID '{}'。", stage.id),
+            ));
+        }
+
+        stage.title = stage.title.trim().to_owned();
+        if stage.title.is_empty() {
+            return Err(BraidError::new(
+                BraidError::CONFLICT,
+                format!("第 {} 个阶段标题不能为空。", idx + 1),
+            ));
+        }
+        if stage.title.chars().count() > MAX_STAGE_TITLE_CHARS {
+            stage.title = truncate_chars(&stage.title, MAX_STAGE_TITLE_CHARS);
+        }
+
+        stage.role = stage.role.trim().to_owned();
+        if stage.role.is_empty() {
+            stage.role = "custom".into();
+        }
+        stage.default_provider = stage
+            .default_provider
+            .as_deref()
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .map(ToOwned::to_owned);
+        stage.default_model = stage
+            .default_model
+            .as_deref()
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .map(ToOwned::to_owned);
+        stage.parallel_group = stage
+            .parallel_group
+            .as_deref()
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .map(ToOwned::to_owned);
+        stage.depends_on = dedup_non_empty_strings(stage.depends_on);
+        stage.prompt_template = stage.prompt_template.trim().to_owned();
+        normalized.push(stage);
+    }
+
+    validate_stage_graph(
+        normalized
+            .iter()
+            .map(|stage| (stage.id.as_str(), stage.depends_on.as_slice())),
+        &seen_ids,
+    )?;
+
+    Ok(normalized)
+}
+
+fn dedup_non_empty_strings(items: Vec<String>) -> Vec<String> {
+    let mut seen = HashSet::with_capacity(items.len());
+    let mut out = Vec::with_capacity(items.len());
+    for item in items {
+        let trimmed = item.trim();
+        if !trimmed.is_empty() && seen.insert(trimmed.to_owned()) {
+            out.push(trimmed.to_owned());
+        }
+    }
+    out
+}
+
+fn validate_stage_graph<'a>(
+    stages: impl IntoIterator<Item = (&'a str, &'a [String])>,
+    seen_ids: &HashSet<String>,
+) -> Result<()> {
+    let entries: Vec<(&'a str, &'a [String])> = stages.into_iter().collect();
+    for &(id, deps) in &entries {
+        for dep in deps {
+            if dep == id {
                 return Err(BraidError::new(
                     BraidError::CONFLICT,
-                    format!("阶段 '{}' 不能依赖自身。", spec.id),
+                    format!("阶段 '{id}' 不能依赖自身。"),
                 ));
             }
             if !seen_ids.contains(dep) {
                 return Err(BraidError::new(
                     BraidError::CONFLICT,
-                    format!("阶段 '{}' 引用了不存在的前置阶段 '{}'。", spec.id, dep),
+                    format!("阶段 '{id}' 引用了不存在的前置阶段 '{dep}'。"),
                 ));
             }
         }
     }
-    if !normalized.iter().any(|spec| spec.depends_on.is_empty()) {
+    if !entries.iter().any(|&(_, deps)| deps.is_empty()) {
         return Err(BraidError::new(
             BraidError::CONFLICT,
             "协作流水线至少需要一个无前置依赖的首阶段。",
         ));
     }
-    if has_dependency_cycle(&normalized) {
+    if has_dependency_cycle(&entries) {
         return Err(BraidError::new(
             BraidError::CONFLICT,
-            "协作阶段依赖存在循环，无法创建流水线。",
+            "协作阶段依赖存在循环，无法保存或创建流水线。",
         ));
     }
-
-    Ok(normalized)
+    Ok(())
 }
 
-fn has_dependency_cycle(stages: &[WorkflowStageSpec]) -> bool {
-    let by_id: HashMap<&str, &WorkflowStageSpec> =
-        stages.iter().map(|s| (s.id.as_str(), s)).collect();
+fn has_dependency_cycle(stages: &[(&str, &[String])]) -> bool {
+    let by_id: HashMap<&str, &[String]> = stages.iter().copied().collect();
     let mut state: HashMap<&str, u8> = HashMap::with_capacity(stages.len());
 
     fn visit<'a>(
         id: &'a str,
-        by_id: &HashMap<&'a str, &'a WorkflowStageSpec>,
+        by_id: &HashMap<&'a str, &'a [String]>,
         state: &mut HashMap<&'a str, u8>,
     ) -> bool {
         match state.get(id).copied() {
@@ -797,8 +1052,8 @@ fn has_dependency_cycle(stages: &[WorkflowStageSpec]) -> bool {
             _ => {}
         }
         state.insert(id, 1);
-        if let Some(spec) = by_id.get(id) {
-            for dep in &spec.depends_on {
+        if let Some(deps) = by_id.get(id) {
+            for dep in *deps {
                 if visit(dep.as_str(), by_id, state) {
                     return true;
                 }
@@ -808,9 +1063,7 @@ fn has_dependency_cycle(stages: &[WorkflowStageSpec]) -> bool {
         false
     }
 
-    stages
-        .iter()
-        .any(|spec| visit(spec.id.as_str(), &by_id, &mut state))
+    stages.iter().any(|&(id, _)| visit(id, &by_id, &mut state))
 }
 
 fn resolve_upstream_indices(run: &WorkflowRun, target_idx: usize) -> Vec<usize> {
@@ -848,19 +1101,29 @@ fn is_read_only_role(role: &str) -> bool {
 }
 
 fn effective_stage_policy(spec: &WorkflowStageSpec, base: &ApprovalPolicy) -> ApprovalPolicy {
-    if is_read_only_role(&spec.role) {
-        ApprovalPolicy::Ask
-    } else {
-        base.clone()
+    match spec.read_only {
+        Some(true) => ApprovalPolicy::Ask,
+        Some(false) => base.clone(),
+        None => {
+            if is_read_only_role(&spec.role) {
+                ApprovalPolicy::Ask
+            } else {
+                base.clone()
+            }
+        }
     }
 }
 
-fn derive_workflow_title(goal: &str, template: WorkflowTemplateKind) -> String {
+fn derive_workflow_title(
+    goal: &str,
+    template: WorkflowTemplateKind,
+    template_name: Option<&str>,
+) -> String {
     let first_line = goal
         .lines()
         .map(str::trim)
         .find(|line| !line.is_empty())
-        .unwrap_or_else(|| template_label(template));
+        .unwrap_or_else(|| template_name.unwrap_or_else(|| template_label(template)));
     truncate_chars(first_line, MAX_DERIVED_TITLE_CHARS)
 }
 
@@ -870,6 +1133,7 @@ fn template_label(template: WorkflowTemplateKind) -> &'static str {
         WorkflowTemplateKind::PlanImplementTest => "规划 → 实现 → 测试",
         WorkflowTemplateKind::DualAnalyzeSynthesize => "双 Agent 独立分析 → 汇总",
         WorkflowTemplateKind::DevContinuousReview => "开发 → 持续审阅",
+        WorkflowTemplateKind::Custom => "自定义协作模板",
     }
 }
 
@@ -1328,6 +1592,56 @@ async fn save_runs(store: &Store, runs: &[WorkflowRun]) -> Result<()> {
         .map_err(map_store_error)
 }
 
+async fn load_templates(store: &Store) -> Result<Vec<CustomWorkflowTemplate>> {
+    let raw = store
+        .provider_configs()
+        .get(CUSTOM_WORKFLOW_TEMPLATES_STORAGE_KEY)
+        .await
+        .map_err(map_store_error)?;
+    let Some(value) = raw else {
+        return Ok(Vec::new());
+    };
+    let Value::Array(items) = value else {
+        warn!(
+            key = CUSTOM_WORKFLOW_TEMPLATES_STORAGE_KEY,
+            "Persisted custom_workflow_templates value had unexpected JSON shape; falling back to empty list"
+        );
+        return Ok(Vec::new());
+    };
+    let mut templates = Vec::with_capacity(items.len());
+    for item in items {
+        match serde_json::from_value::<CustomWorkflowTemplate>(item) {
+            Ok(tpl) => templates.push(tpl),
+            Err(err) => {
+                warn!(
+                    error = %err,
+                    "Skipping corrupted CustomWorkflowTemplate record in storage"
+                );
+            }
+        }
+    }
+    Ok(templates)
+}
+
+async fn save_templates(store: &Store, templates: &[CustomWorkflowTemplate]) -> Result<()> {
+    let value = serde_json::to_value(templates)
+        .map_err(|err| BraidError::new(BraidError::INTERNAL, err.to_string()))?;
+    store
+        .provider_configs()
+        .set(CUSTOM_WORKFLOW_TEMPLATES_STORAGE_KEY, &value)
+        .await
+        .map_err(map_store_error)
+}
+
+fn sort_templates(templates: &mut [CustomWorkflowTemplate]) {
+    templates.sort_by(|a, b| {
+        b.updated_at
+            .cmp(&a.updated_at)
+            .then_with(|| b.created_at.cmp(&a.created_at))
+            .then_with(|| b.id.cmp(&a.id))
+    });
+}
+
 fn sanitize_loaded_run(run: &mut WorkflowRun) {
     for stage in &mut run.stages {
         if let Some(excerpt) = stage.summary_excerpt.take() {
@@ -1677,6 +1991,8 @@ mod tests {
         let created = core
             .workflow_create(CreateWorkflowRunInput {
                 template: WorkflowTemplateKind::ImplementReviewFix,
+                template_id: None,
+                template_name: None,
                 title: Some("OTP 登录改造".into()),
                 workspace_id: ws.id.clone(),
                 goal: "为登录流程增加一次性验证码校验".into(),
@@ -1811,6 +2127,8 @@ mod tests {
         let created = core
             .workflow_create(CreateWorkflowRunInput {
                 template: WorkflowTemplateKind::DualAnalyzeSynthesize,
+                template_id: None,
+                template_name: None,
                 title: None,
                 workspace_id: "__scratch__".into(),
                 goal: "对比 JWT 与 Session Cookie 在桌面远控场景的安全性".into(),
@@ -1862,6 +2180,8 @@ mod tests {
         let run2 = core2
             .workflow_create(CreateWorkflowRunInput {
                 template: WorkflowTemplateKind::DualAnalyzeSynthesize,
+                template_id: None,
+                template_name: None,
                 title: Some("鉴权方案双视角评估".into()),
                 workspace_id: "__scratch__".into(),
                 goal: "评估鉴权方案".into(),
@@ -1919,6 +2239,8 @@ mod tests {
         let run = core
             .workflow_create(CreateWorkflowRunInput {
                 template: WorkflowTemplateKind::DevContinuousReview,
+                template_id: None,
+                template_name: None,
                 title: Some("支付模块开发与持续审阅".into()),
                 workspace_id: ws.id.clone(),
                 goal: "实现支付回调幂等校验".into(),
@@ -2027,6 +2349,8 @@ mod tests {
         let err = core
             .workflow_create(CreateWorkflowRunInput {
                 template: WorkflowTemplateKind::PlanImplementTest,
+                template_id: None,
+                template_name: None,
                 title: None,
                 workspace_id: ws.id.clone(),
                 goal: "   ".into(),
@@ -2044,6 +2368,8 @@ mod tests {
         let err = core
             .workflow_create(CreateWorkflowRunInput {
                 template: WorkflowTemplateKind::PlanImplementTest,
+                template_id: None,
+                template_name: None,
                 title: None,
                 workspace_id: ws.id.clone(),
                 goal: "构建模块".into(),
@@ -2061,6 +2387,8 @@ mod tests {
         let err = core
             .workflow_create(CreateWorkflowRunInput {
                 template: WorkflowTemplateKind::PlanImplementTest,
+                template_id: None,
+                template_name: None,
                 title: None,
                 workspace_id: ws.id.clone(),
                 goal: "构建模块".into(),
@@ -2083,6 +2411,8 @@ mod tests {
         let run = core
             .workflow_create(CreateWorkflowRunInput {
                 template: WorkflowTemplateKind::PlanImplementTest,
+                template_id: None,
+                template_name: None,
                 title: Some("新模块研发".into()),
                 workspace_id: ws.id.clone(),
                 goal: "实现指标汇总器".into(),
@@ -2190,6 +2520,8 @@ mod tests {
         let err = core
             .workflow_create(CreateWorkflowRunInput {
                 template: WorkflowTemplateKind::DevContinuousReview,
+                template_id: None,
+                template_name: None,
                 title: None,
                 workspace_id: remote_ws.id.clone(),
                 goal: "远端重构".into(),
@@ -2207,6 +2539,8 @@ mod tests {
         let run = core
             .workflow_create(CreateWorkflowRunInput {
                 template: WorkflowTemplateKind::DevContinuousReview,
+                template_id: None,
+                template_name: None,
                 title: Some("远端持续审阅".into()),
                 workspace_id: remote_ws.id.clone(),
                 goal: "远端重构".into(),
@@ -2279,6 +2613,8 @@ mod tests {
         let run = core
             .workflow_create(CreateWorkflowRunInput {
                 template: WorkflowTemplateKind::DevContinuousReview,
+                template_id: None,
+                template_name: None,
                 title: Some("超长摘要截断".into()),
                 workspace_id: "__scratch__".into(),
                 goal: "输出超长结论".into(),
@@ -2301,6 +2637,302 @@ mod tests {
         let excerpt = listed[0].stages[0].summary_excerpt.as_deref().unwrap();
         assert!(excerpt.ends_with("..."));
         assert!(excerpt.chars().count() <= MAX_SUMMARY_EXCERPT_CHARS + 3);
+
+        core.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn custom_workflow_templates_crud_validation_and_custom_run_lifecycle() {
+        let dir = tempfile::tempdir().unwrap();
+        let store_dir = dir.path().join("store");
+        let store = Store::open_in(&store_dir).await.unwrap();
+        let core = BraidCore::with_git(store.clone(), None);
+
+        // Corrupt JSON in custom template storage gracefully falls back to empty list.
+        store
+            .provider_configs()
+            .set(
+                CUSTOM_WORKFLOW_TEMPLATES_STORAGE_KEY,
+                &serde_json::json!({"invalid": true}),
+            )
+            .await
+            .unwrap();
+        assert!(core.workflow_template_list().await.unwrap().is_empty());
+
+        // Validation guards: empty name, empty stages, duplicate ID, missing dep, cycle, no entry.
+        let base_stage = |id: &str, title: &str, deps: Vec<&str>| CustomWorkflowStageTemplate {
+            id: id.into(),
+            role: "custom".into(),
+            title: title.into(),
+            read_only: false,
+            default_provider: Some("claude".into()),
+            default_model: None,
+            default_effort: None,
+            depends_on: deps.into_iter().map(String::from).collect(),
+            parallel_group: None,
+            prompt_template: "按要求完成本阶段。".into(),
+        };
+
+        assert_eq!(
+            core.workflow_template_save(SaveCustomWorkflowTemplateInput {
+                id: None,
+                name: "   ".into(),
+                description: String::new(),
+                badge: None,
+                stages: vec![base_stage("s1", "阶段一", vec![])],
+            })
+            .await
+            .unwrap_err()
+            .code,
+            BraidError::CONFLICT
+        );
+        assert_eq!(
+            core.workflow_template_save(SaveCustomWorkflowTemplateInput {
+                id: None,
+                name: "空阶段模板".into(),
+                description: String::new(),
+                badge: None,
+                stages: vec![],
+            })
+            .await
+            .unwrap_err()
+            .code,
+            BraidError::CONFLICT
+        );
+        assert_eq!(
+            core.workflow_template_save(SaveCustomWorkflowTemplateInput {
+                id: None,
+                name: "重复 ID 模板".into(),
+                description: String::new(),
+                badge: None,
+                stages: vec![
+                    base_stage("dup", "阶段一", vec![]),
+                    base_stage("dup", "阶段二", vec![]),
+                ],
+            })
+            .await
+            .unwrap_err()
+            .code,
+            BraidError::CONFLICT
+        );
+        assert_eq!(
+            core.workflow_template_save(SaveCustomWorkflowTemplateInput {
+                id: None,
+                name: "缺失依赖模板".into(),
+                description: String::new(),
+                badge: None,
+                stages: vec![
+                    base_stage("s1", "阶段一", vec![]),
+                    base_stage("s2", "阶段二", vec!["ghost"]),
+                ],
+            })
+            .await
+            .unwrap_err()
+            .code,
+            BraidError::CONFLICT
+        );
+        assert_eq!(
+            core.workflow_template_save(SaveCustomWorkflowTemplateInput {
+                id: None,
+                name: "环依赖模板".into(),
+                description: String::new(),
+                badge: None,
+                stages: vec![
+                    base_stage("s1", "阶段一", vec![]),
+                    base_stage("s2", "阶段二", vec!["s3"]),
+                    base_stage("s3", "阶段三", vec!["s2"]),
+                ],
+            })
+            .await
+            .unwrap_err()
+            .code,
+            BraidError::CONFLICT
+        );
+        assert_eq!(
+            core.workflow_template_save(SaveCustomWorkflowTemplateInput {
+                id: None,
+                name: "无首阶段模板".into(),
+                description: String::new(),
+                badge: None,
+                stages: vec![
+                    base_stage("s1", "阶段一", vec!["s2"]),
+                    base_stage("s2", "阶段二", vec!["s1"]),
+                ],
+            })
+            .await
+            .unwrap_err()
+            .code,
+            BraidError::CONFLICT
+        );
+
+        // Create a valid 3-stage parallel-entry custom template.
+        let saved = core
+            .workflow_template_save(SaveCustomWorkflowTemplateInput {
+                id: None,
+                name: "安全审计 + 性能分析 → 修复".into(),
+                description: "两位专家并行只读排查后由开发 Agent 统一修复".into(),
+                badge: Some("3 阶段 · 并行".into()),
+                stages: vec![
+                    CustomWorkflowStageTemplate {
+                        id: "sec".into(),
+                        role: "custom".into(),
+                        title: "安全审计".into(),
+                        read_only: true,
+                        default_provider: Some("claude".into()),
+                        default_model: None,
+                        default_effort: Some(Effort::High),
+                        depends_on: vec![],
+                        parallel_group: Some("audit".into()),
+                        prompt_template: "检查鉴权与输入校验漏洞。".into(),
+                    },
+                    CustomWorkflowStageTemplate {
+                        id: "perf".into(),
+                        role: "custom".into(),
+                        title: "性能分析".into(),
+                        read_only: true,
+                        default_provider: Some("codex".into()),
+                        default_model: None,
+                        default_effort: None,
+                        depends_on: vec![],
+                        parallel_group: Some("audit".into()),
+                        prompt_template: "定位热点查询与锁竞争。".into(),
+                    },
+                    CustomWorkflowStageTemplate {
+                        id: "patch".into(),
+                        role: "implementer".into(),
+                        title: "统一修复".into(),
+                        read_only: false,
+                        default_provider: Some("claude".into()),
+                        default_model: None,
+                        default_effort: None,
+                        depends_on: vec!["sec".into(), "perf".into()],
+                        parallel_group: None,
+                        prompt_template: "综合上游审计结论落实修复。".into(),
+                    },
+                ],
+            })
+            .await
+            .unwrap();
+        assert_eq!(saved.name, "安全审计 + 性能分析 → 修复");
+        assert_eq!(saved.stages.len(), 3);
+
+        // Update existing template preserves created_at.
+        let updated = core
+            .workflow_template_save(SaveCustomWorkflowTemplateInput {
+                id: Some(saved.id.clone()),
+                name: "安全审计 + 性能分析 → 统一修复".into(),
+                description: saved.description.clone(),
+                badge: saved.badge.clone(),
+                stages: saved.stages.clone(),
+            })
+            .await
+            .unwrap();
+        assert_eq!(updated.id, saved.id);
+        assert_eq!(updated.created_at, saved.created_at);
+        assert_eq!(updated.name, "安全审计 + 性能分析 → 统一修复");
+        assert_eq!(core.workflow_template_list().await.unwrap().len(), 1);
+
+        // Launch a WorkflowTemplateKind::Custom run from the custom template.
+        let claude = Arc::new(StubProvider::ready(
+            "claude",
+            "安全排查完成：发现 1 处越权风险。",
+        ));
+        let codex = Arc::new(StubProvider::ready(
+            "codex",
+            "性能排查完成：发现 N+1 查询。",
+        ));
+        core.register_provider(claude.clone());
+        core.register_provider(codex.clone());
+
+        let run = core
+            .workflow_create(CreateWorkflowRunInput {
+                template: WorkflowTemplateKind::Custom,
+                template_id: Some(updated.id.clone()),
+                template_name: Some(updated.name.clone()),
+                title: Some("订单服务专项治理".into()),
+                workspace_id: "__scratch__".into(),
+                goal: "排查并修复订单服务安全与性能隐患".into(),
+                stages: updated
+                    .stages
+                    .iter()
+                    .map(|stage| WorkflowStageSpec {
+                        id: stage.id.clone(),
+                        role: stage.role.clone(),
+                        title: stage.title.clone(),
+                        provider: stage
+                            .default_provider
+                            .clone()
+                            .unwrap_or_else(|| "claude".into()),
+                        model: stage.default_model.clone(),
+                        effort: stage.default_effort.clone(),
+                        depends_on: stage.depends_on.clone(),
+                        parallel_group: stage.parallel_group.clone(),
+                        prompt_template: stage.prompt_template.clone(),
+                        read_only: Some(stage.read_only),
+                    })
+                    .collect(),
+                approval_policy: Some(ApprovalPolicy::AutoEdit),
+            })
+            .await
+            .unwrap();
+
+        assert_eq!(run.template, WorkflowTemplateKind::Custom);
+        assert_eq!(run.template_id.as_deref(), Some(updated.id.as_str()));
+        assert_eq!(
+            run.template_name.as_deref(),
+            Some("安全审计 + 性能分析 → 统一修复")
+        );
+        let sec_task_id = run.stages[0].task_id.clone().expect("entry sec started");
+        let perf_task_id = run.stages[1].task_id.clone().expect("entry perf started");
+        assert!(run.stages[2].task_id.is_none());
+        wait_for_status(&core, &sec_task_id, TaskStatus::Idle).await;
+        wait_for_status(&core, &perf_task_id, TaskStatus::Idle).await;
+
+        // Explicit `read_only: Some(true)` enforces ApprovalPolicy::Ask even for `"custom"` role.
+        assert_eq!(
+            core.task_get(&sec_task_id).await.unwrap().approval_policy,
+            ApprovalPolicy::Ask
+        );
+        assert_eq!(
+            core.task_get(&perf_task_id).await.unwrap().approval_policy,
+            ApprovalPolicy::Ask
+        );
+
+        // Advance into downstream `patch` stage (read_only: Some(false)).
+        let after_patch = core
+            .workflow_advance(AdvanceWorkflowStageInput {
+                workflow_id: run.id.clone(),
+                stage_id: "patch".into(),
+                custom_prompt: None,
+            })
+            .await
+            .unwrap();
+        let patch_task_id = after_patch.stages[2].task_id.clone().unwrap();
+        wait_for_status(&core, &patch_task_id, TaskStatus::Idle).await;
+
+        let claude_prompts = claude.prompts.lock().clone();
+        assert_eq!(claude_prompts.len(), 2);
+        assert!(claude_prompts[1].text.contains("越权风险"));
+        assert!(claude_prompts[1].text.contains("N+1 查询"));
+
+        // Deleting the custom template MUST NOT delete or break historical runs.
+        core.workflow_template_delete(&updated.id).await.unwrap();
+        assert!(core.workflow_template_list().await.unwrap().is_empty());
+        assert_eq!(
+            core.workflow_template_delete(&updated.id)
+                .await
+                .unwrap_err()
+                .code,
+            BraidError::NOT_FOUND
+        );
+
+        let runs_after = core.workflow_list().await.unwrap();
+        assert_eq!(runs_after.len(), 1);
+        assert_eq!(runs_after[0].status, WorkflowRunStatus::Completed);
+        assert_eq!(
+            runs_after[0].template_name.as_deref(),
+            Some("安全审计 + 性能分析 → 统一修复")
+        );
 
         core.shutdown().await;
     }

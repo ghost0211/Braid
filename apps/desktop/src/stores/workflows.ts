@@ -1,6 +1,8 @@
 import type {
   AdvanceWorkflowStageInput,
   CreateWorkflowRunInput,
+  CustomWorkflowTemplate,
+  SaveCustomWorkflowTemplateInput,
   WorkflowRun,
 } from "@braid/protocol-ts";
 import { create } from "zustand";
@@ -9,6 +11,16 @@ import { useTasksStore } from "./tasks";
 import { useUiStore } from "./ui";
 
 function sortWorkflows(list: readonly WorkflowRun[]): WorkflowRun[] {
+  return [...list].sort((a, b) => {
+    if (b.updatedAt !== a.updatedAt) return b.updatedAt - a.updatedAt;
+    if (b.createdAt !== a.createdAt) return b.createdAt - a.createdAt;
+    return b.id.localeCompare(a.id);
+  });
+}
+
+function sortCustomTemplates(
+  list: readonly CustomWorkflowTemplate[],
+): CustomWorkflowTemplate[] {
   return [...list].sort((a, b) => {
     if (b.updatedAt !== a.updatedAt) return b.updatedAt - a.updatedAt;
     if (b.createdAt !== a.createdAt) return b.createdAt - a.createdAt;
@@ -31,16 +43,23 @@ async function syncWorkflowTasks(workflow: WorkflowRun): Promise<void> {
 
 interface WorkflowsState {
   workflows: WorkflowRun[];
+  templates: CustomWorkflowTemplate[];
   loading: boolean;
   ready: boolean;
+  templatesReady: boolean;
   load: () => Promise<WorkflowRun[]>;
+  loadTemplates: () => Promise<CustomWorkflowTemplate[]>;
+  saveTemplate: (
+    input: SaveCustomWorkflowTemplateInput,
+  ) => Promise<CustomWorkflowTemplate>;
+  removeTemplate: (templateId: string) => Promise<void>;
   create: (input: CreateWorkflowRunInput) => Promise<WorkflowRun>;
   advance: (input: AdvanceWorkflowStageInput) => Promise<WorkflowRun>;
   remove: (workflowId: string) => Promise<void>;
   upsert: (workflow: WorkflowRun) => void;
 }
 
-/** Cross-agent collaboration workflows list and manual stage-advance actions. */
+/** Cross-agent collaboration workflows list, custom templates CRUD, and manual stage-advance actions. */
 export const useWorkflowsStore = create<WorkflowsState>((set) => {
   const upsert = (workflow: WorkflowRun) =>
     set(({ workflows }) => ({
@@ -51,20 +70,60 @@ export const useWorkflowsStore = create<WorkflowsState>((set) => {
       ),
     }));
 
+  const upsertTemplate = (template: CustomWorkflowTemplate) =>
+    set(({ templates }) => ({
+      templates: sortCustomTemplates(
+        templates.some((item) => item.id === template.id)
+          ? templates.map((item) => (item.id === template.id ? template : item))
+          : [template, ...templates],
+      ),
+    }));
+
   return {
     workflows: [],
+    templates: [],
     loading: false,
     ready: false,
+    templatesReady: false,
 
     load: async () => {
       set({ loading: true });
       try {
-        const list = sortWorkflows(await api.workflowList());
-        set({ workflows: list, ready: true });
+        const [rawRuns, rawTemplates] = await Promise.all([
+          api.workflowList(),
+          api.workflowTemplateList(),
+        ]);
+        const list = sortWorkflows(rawRuns);
+        const templates = sortCustomTemplates(rawTemplates);
+        set({
+          workflows: list,
+          templates,
+          ready: true,
+          templatesReady: true,
+        });
         return list;
       } finally {
         set({ loading: false });
       }
+    },
+
+    loadTemplates: async () => {
+      const templates = sortCustomTemplates(await api.workflowTemplateList());
+      set({ templates, templatesReady: true });
+      return templates;
+    },
+
+    saveTemplate: async (input) => {
+      const saved = await api.workflowTemplateSave(input);
+      upsertTemplate(saved);
+      return saved;
+    },
+
+    removeTemplate: async (templateId) => {
+      await api.workflowTemplateDelete(templateId);
+      set((state) => ({
+        templates: state.templates.filter((item) => item.id !== templateId),
+      }));
     },
 
     create: async (input) => {
