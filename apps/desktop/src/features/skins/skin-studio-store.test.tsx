@@ -525,7 +525,7 @@ describe("WP-122 Visual Theme Studio & Online Community Skin Store", () => {
     expect(errBanner.textContent).toContain("Broken Mirror");
   });
 
-  test("Marketplace ships nine curated styles with verified hashes, rich wallpapers/icons, single-polarity lock, and controlled CSS", async () => {
+  test("Marketplace ships fifteen curated styles including anime skins with verified hashes, rich wallpapers/icons, single-polarity lock, and controlled CSS", async () => {
     const catalog = await api.skinRegistryFetch();
     expect(catalog.errors).toEqual([]);
     const ids = catalog.entries.map((entry) => entry.id);
@@ -539,6 +539,12 @@ describe("WP-122 Visual Theme Studio & Online Community Skin Store", () => {
       "neon-arcade",
       "ocean-abyss",
       "espresso-latte",
+      "starlight-idol",
+      "haru-academy",
+      "prism-wish",
+      "mecha-hangar",
+      "summer-matsuri",
+      "manga-panel",
     ]) {
       expect(ids).toContain(expectedId);
     }

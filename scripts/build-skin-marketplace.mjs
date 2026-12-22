@@ -38,6 +38,12 @@ const SKIN_ORDER = [
   "neon-arcade",
   "ocean-abyss",
   "espresso-latte",
+  "starlight-idol",
+  "haru-academy",
+  "prism-wish",
+  "mecha-hangar",
+  "summer-matsuri",
+  "manga-panel",
 ];
 
 // ---------------------------------------------------------------------------
@@ -288,6 +294,60 @@ class Canvas {
     }
   }
 
+  /** Alpha-blends a filled polygon using an even-odd bounding-box scan. */
+  fillPolygon(points, color, alpha) {
+    if (points.length < 3) return;
+    let minX = this.width - 1;
+    let maxX = 0;
+    let minY = this.height - 1;
+    let maxY = 0;
+    for (const [px, py] of points) {
+      minX = Math.min(minX, Math.floor(px));
+      maxX = Math.max(maxX, Math.ceil(px));
+      minY = Math.min(minY, Math.floor(py));
+      maxY = Math.max(maxY, Math.ceil(py));
+    }
+    minX = Math.max(0, minX);
+    minY = Math.max(0, minY);
+    maxX = Math.min(this.width - 1, maxX);
+    maxY = Math.min(this.height - 1, maxY);
+    for (let y = minY; y <= maxY; y += 1) {
+      for (let x = minX; x <= maxX; x += 1) {
+        let inside = false;
+        for (
+          let i = 0, j = points.length - 1;
+          i < points.length;
+          j = i, i += 1
+        ) {
+          const [xi, yi] = points[i];
+          const [xj, yj] = points[j];
+          const intersects =
+            yi > y !== yj > y && x < ((xj - xi) * (y - yi)) / (yj - yi) + xi;
+          if (intersects) inside = !inside;
+        }
+        if (inside) this.blendPixel(x, y, color, alpha);
+      }
+    }
+  }
+
+  /** Alpha-blends a thin circular ring (used for magic circles, HUD reticles, bubbles). */
+  strokeRing(cx, cy, radius, thickness, color, alpha) {
+    const outer = radius + thickness / 2;
+    const inner = Math.max(0, radius - thickness / 2);
+    const minX = Math.max(0, Math.floor(cx - outer - 1));
+    const maxX = Math.min(this.width - 1, Math.ceil(cx + outer + 1));
+    const minY = Math.max(0, Math.floor(cy - outer - 1));
+    const maxY = Math.min(this.height - 1, Math.ceil(cy + outer + 1));
+    for (let y = minY; y <= maxY; y += 1) {
+      for (let x = minX; x <= maxX; x += 1) {
+        const d = Math.hypot(x - cx, y - cy);
+        if (d >= inner && d <= outer) {
+          this.blendPixel(x, y, color, alpha);
+        }
+      }
+    }
+  }
+
   overlaySwatchBar(swatches) {
     const barHeight = Math.round(this.height * 0.17);
     const startY = this.height - barHeight;
@@ -322,6 +382,51 @@ function hash01(n) {
   x = Math.imul(x, 0xc2b2ae35);
   x ^= x >>> 16;
   return (x >>> 0) / 4294967296;
+}
+
+function drawLightBeam(
+  canvas,
+  width,
+  height,
+  topXRatio,
+  bottomXRatio,
+  topHalfRatio,
+  bottomHalfRatio,
+  color,
+  alpha,
+) {
+  for (let y = 0; y < height; y += 1) {
+    const v = height === 1 ? 0 : y / (height - 1);
+    const center = (topXRatio + (bottomXRatio - topXRatio) * v) * width;
+    const halfWidth =
+      (topHalfRatio + (bottomHalfRatio - topHalfRatio) * v) * width;
+    const minX = Math.max(0, Math.floor(center - halfWidth));
+    const maxX = Math.min(width - 1, Math.ceil(center + halfWidth));
+    for (let x = minX; x <= maxX; x += 1) {
+      const d = Math.abs(x - center) / halfWidth;
+      if (d >= 1) continue;
+      canvas.blendPixel(x, y, color, (1 - d) ** 1.5 * alpha * (1 - v * 0.4));
+    }
+  }
+}
+
+function drawSparkle(canvas, cx, cy, size, color, alpha) {
+  canvas.radialGlow(cx, cy, size * 1.8, color, alpha * 0.35, 2);
+  const inner = size * 0.24;
+  canvas.fillPolygon(
+    [
+      [cx, cy - size],
+      [cx + inner, cy - inner],
+      [cx + size, cy],
+      [cx + inner, cy + inner],
+      [cx, cy + size],
+      [cx - inner, cy + inner],
+      [cx - size, cy],
+      [cx - inner, cy - inner],
+    ],
+    color,
+    alpha,
+  );
 }
 
 // ---------------------------------------------------------------------------
@@ -743,6 +848,887 @@ function paintEspressoTile(width, height) {
   return c;
 }
 
+function paintStarlightIdol(width, height) {
+  const c = new Canvas(width, height);
+  c.verticalGradient([
+    [0, hexToRgb("#09051d")],
+    [0.52, hexToRgb("#180b38")],
+    [1, hexToRgb("#2a1050")],
+  ]);
+  const pink = hexToRgb("#ff8fd0");
+  const cyan = hexToRgb("#7dd3fc");
+  const gold = hexToRgb("#ffd166");
+  // Concert spotlight cones sweeping across the stage.
+  drawLightBeam(c, width, height, 0.14, -0.05, 0.03, 0.15, pink, 0.2);
+  drawLightBeam(c, width, height, 0.34, 0.12, 0.025, 0.13, cyan, 0.16);
+  drawLightBeam(c, width, height, 0.5, 0.52, 0.035, 0.17, gold, 0.14);
+  drawLightBeam(c, width, height, 0.68, 0.9, 0.025, 0.14, cyan, 0.16);
+  drawLightBeam(c, width, height, 0.86, 1.06, 0.03, 0.16, pink, 0.2);
+  // Stage lamp glows.
+  c.radialGlow(width * 0.14, height * 0.02, height * 0.55, pink, 0.4, 2.1);
+  c.radialGlow(width * 0.5, 0, height * 0.6, cyan, 0.26, 2.2);
+  c.radialGlow(width * 0.86, height * 0.02, height * 0.55, gold, 0.36, 2.1);
+  c.radialGlow(width * 0.5, height * 0.82, height * 0.5, pink, 0.22, 2);
+  // Bokeh orbs.
+  for (let i = 0; i < 28; i += 1) {
+    const bx = width * hash01(i * 9 + 701);
+    const by = height * (0.18 + hash01(i * 9 + 702) * 0.72);
+    const r = height * (0.012 + hash01(i * 9 + 703) * 0.03);
+    const color = [pink, cyan, gold, [246, 232, 255]][i % 4];
+    c.softEllipse(bx, by, r, r, 0, color, 0.1 + hash01(i * 9 + 704) * 0.14);
+  }
+  // Sparkling stage stars.
+  for (let i = 0; i < 50; i += 1) {
+    const sx = width * hash01(i * 7 + 711);
+    const sy = height * hash01(i * 7 + 712);
+    const size = height * (0.008 + hash01(i * 7 + 713) * 0.022);
+    const color = [gold, pink, cyan, [255, 248, 255]][i % 4];
+    drawSparkle(c, sx, sy, size, color, 0.45 + hash01(i * 7 + 714) * 0.35);
+  }
+  // Glow-stick penlights along the front row.
+  for (let i = 0; i < 22; i += 1) {
+    const px = width * (0.04 + hash01(i * 5 + 721) * 0.92);
+    const py = height * (0.82 + hash01(i * 5 + 722) * 0.16);
+    const len = height * 0.045;
+    const tilt = (hash01(i * 5 + 723) - 0.5) * 0.7;
+    const color = [pink, cyan, gold][i % 3];
+    c.drawLine(px, py, px + tilt * len, py - len, color, 0.55, 2);
+    c.softEllipse(px + tilt * len, py - len, 2.5, 2.5, 0, color, 0.6);
+  }
+  return c;
+}
+
+function paintHaruAcademy(width, height) {
+  const c = new Canvas(width, height);
+  c.verticalGradient([
+    [0, hexToRgb("#3f8fe8")],
+    [0.4, hexToRgb("#8fc9ff")],
+    [0.72, hexToRgb("#ffd3e4")],
+    [1, hexToRgb("#ffe6c9")],
+  ]);
+  c.radialGlow(
+    width * 0.82,
+    height * 0.14,
+    height * 0.5,
+    hexToRgb("#fff6d8"),
+    0.48,
+    2.1,
+  );
+  const cloud = (cx, cy, scale, alpha) => {
+    const white = hexToRgb("#fffdf8");
+    c.softEllipse(cx, cy, scale * 1.7, scale * 0.62, 0, white, alpha);
+    c.softEllipse(
+      cx - scale * 0.8,
+      cy + scale * 0.16,
+      scale * 0.9,
+      scale * 0.5,
+      0,
+      white,
+      alpha * 0.85,
+    );
+    c.softEllipse(
+      cx + scale * 0.85,
+      cy + scale * 0.2,
+      scale,
+      scale * 0.48,
+      0,
+      white,
+      alpha * 0.8,
+    );
+    c.softEllipse(
+      cx,
+      cy - scale * 0.25,
+      scale * 0.85,
+      scale * 0.52,
+      0,
+      white,
+      alpha * 0.8,
+    );
+  };
+  cloud(width * 0.24, height * 0.26, height * 0.075, 0.5);
+  cloud(width * 0.58, height * 0.17, height * 0.055, 0.42);
+  cloud(width * 0.83, height * 0.34, height * 0.095, 0.46);
+  cloud(width * 0.42, height * 0.5, height * 0.06, 0.34);
+
+  // Classroom window frame silhouette.
+  const frame = hexToRgb("#27324b");
+  const blendRect = (x0, y0, x1, y1, alpha) => {
+    for (
+      let y = Math.max(0, Math.floor(y0));
+      y < Math.min(height, Math.ceil(y1));
+      y += 1
+    ) {
+      for (
+        let x = Math.max(0, Math.floor(x0));
+        x < Math.min(width, Math.ceil(x1));
+        x += 1
+      ) {
+        c.blendPixel(x, y, frame, alpha);
+      }
+    }
+  };
+  blendRect(0, 0, width, height * 0.035, 0.58);
+  blendRect(0, height * 0.965, width, height, 0.58);
+  blendRect(0, 0, width * 0.042, height, 0.58);
+  blendRect(width * 0.958, 0, width, height, 0.58);
+  blendRect(width * 0.575, 0, width * 0.592, height, 0.52);
+  blendRect(0, height * 0.31, width, height * 0.334, 0.52);
+  // Window glass highlights.
+  c.drawLine(
+    width * 0.042,
+    height * 0.08,
+    width * 0.16,
+    height * 0.08,
+    [255, 255, 255],
+    0.24,
+    2,
+  );
+  c.drawLine(
+    width * 0.6,
+    height * 0.4,
+    width * 0.75,
+    height * 0.36,
+    [255, 255, 255],
+    0.18,
+    2,
+  );
+
+  // Cherry branch reaching in from top-left.
+  const branch = hexToRgb("#4a2f45");
+  const pts = [
+    [-0.03, 0.11],
+    [0.06, 0.16],
+    [0.14, 0.145],
+    [0.22, 0.2],
+    [0.3, 0.2],
+    [0.37, 0.255],
+  ].map(([u, v]) => [u * width, v * height]);
+  for (let i = 0; i < pts.length - 1; i += 1) {
+    c.drawLine(
+      pts[i][0],
+      pts[i][1],
+      pts[i + 1][0],
+      pts[i + 1][1],
+      branch,
+      0.82,
+      5 - i * 0.4,
+    );
+  }
+  c.drawLine(pts[1][0], pts[1][1], width * 0.1, height * 0.3, branch, 0.72, 3);
+  c.drawLine(pts[3][0], pts[3][1], width * 0.27, height * 0.1, branch, 0.7, 2);
+  const blossomCenters = [
+    [0.05, 0.15],
+    [0.1, 0.18],
+    [0.13, 0.13],
+    [0.17, 0.21],
+    [0.21, 0.18],
+    [0.25, 0.23],
+    [0.29, 0.19],
+    [0.33, 0.25],
+    [0.1, 0.29],
+    [0.27, 0.1],
+    [0.06, 0.24],
+    [0.35, 0.21],
+  ];
+  const petalColors = [
+    hexToRgb("#ffd1e6"),
+    hexToRgb("#ffb7d5"),
+    hexToRgb("#f78fb3"),
+    hexToRgb("#fff1f7"),
+  ];
+  blossomCenters.forEach(([u, v], ci) => {
+    const cx = width * u;
+    const cy = height * v;
+    const scale = height * (0.016 + hash01(ci + 901) * 0.012);
+    for (let p = 0; p < 5; p += 1) {
+      const angle = (p / 5) * Math.PI * 2 + ci * 0.7;
+      c.softEllipse(
+        cx + Math.cos(angle) * scale * 1.3,
+        cy + Math.sin(angle) * scale * 1.3,
+        scale * 1.15,
+        scale * 0.8,
+        angle,
+        petalColors[(ci + p) % petalColors.length],
+        0.82,
+      );
+    }
+    c.softEllipse(
+      cx,
+      cy,
+      scale * 0.45,
+      scale * 0.45,
+      0,
+      hexToRgb("#ffe9a8"),
+      0.9,
+    );
+  });
+  // Falling petals across the window.
+  for (let i = 0; i < 42; i += 1) {
+    const px = width * hash01(i * 6 + 911);
+    const py = height * hash01(i * 6 + 912);
+    const rx = height * (0.006 + hash01(i * 6 + 913) * 0.01);
+    const ry = rx * 0.5;
+    const angle = hash01(i * 6 + 914) * Math.PI;
+    const color = petalColors[i % petalColors.length];
+    c.softEllipse(
+      px,
+      py,
+      rx,
+      ry,
+      angle,
+      color,
+      0.45 + hash01(i * 6 + 915) * 0.35,
+    );
+  }
+  return c;
+}
+
+function paintPrismWish(width, height) {
+  const c = new Canvas(width, height);
+  c.verticalGradient([
+    [0, hexToRgb("#3b1e6e")],
+    [0.34, hexToRgb("#8d54d4")],
+    [0.66, hexToRgb("#f29bdc")],
+    [0.88, hexToRgb("#ffd6e8")],
+    [1, hexToRgb("#fff1c7")],
+  ]);
+  // Pastel rainbow arc rising from the horizon.
+  const arcCx = width * 0.5;
+  const arcCy = height * 1.16;
+  const bandColors = [
+    hexToRgb("#ff9ad5"),
+    hexToRgb("#ffc49b"),
+    hexToRgb("#ffe58f"),
+    hexToRgb("#a8f0c6"),
+    hexToRgb("#9bd8ff"),
+    hexToRgb("#c9b0ff"),
+  ];
+  const maxRadius = height * 0.98;
+  for (let y = 0; y < height; y += 1) {
+    for (let x = 0; x < width; x += 1) {
+      const dist = Math.hypot(x - arcCx, y - arcCy);
+      const rel = (maxRadius - dist) / (height * 0.34);
+      if (rel < 0 || rel >= 1) continue;
+      const band = Math.floor(rel * bandColors.length);
+      const color = bandColors[Math.min(bandColors.length - 1, band)];
+      c.blendPixel(x, y, color, 0.13);
+    }
+  }
+  // Celestial glow behind the crescent moon.
+  c.radialGlow(
+    width * 0.8,
+    height * 0.19,
+    height * 0.42,
+    hexToRgb("#fff3c4"),
+    0.4,
+    2.1,
+  );
+  const moonX = width * 0.8;
+  const moonY = height * 0.19;
+  const moonR = height * 0.115;
+  const cutX = moonX + moonR * 0.42;
+  const cutY = moonY - moonR * 0.16;
+  const moonColor = hexToRgb("#fff3c4");
+  for (
+    let y = Math.max(0, Math.floor(moonY - moonR - 2));
+    y <= Math.min(height - 1, Math.ceil(moonY + moonR + 2));
+    y += 1
+  ) {
+    for (
+      let x = Math.max(0, Math.floor(moonX - moonR - 2));
+      x <= Math.min(width - 1, Math.ceil(moonX + moonR + 2));
+      x += 1
+    ) {
+      if (
+        Math.hypot(x - moonX, y - moonY) <= moonR &&
+        Math.hypot(x - cutX, y - cutY) > moonR * 0.86
+      ) {
+        c.blendPixel(x, y, moonColor, 0.94);
+      }
+    }
+  }
+  // Floating pastel cloud puffs.
+  const cloudColors = [
+    hexToRgb("#fff2fb"),
+    hexToRgb("#ffe1f4"),
+    hexToRgb("#f6d9ff"),
+  ];
+  for (let i = 0; i < 14; i += 1) {
+    const cx = width * hash01(i * 5 + 1001);
+    const cy = height * (0.12 + hash01(i * 5 + 1002) * 0.7);
+    const r = height * (0.045 + hash01(i * 5 + 1003) * 0.045);
+    c.softEllipse(
+      cx,
+      cy,
+      r * 2.1,
+      r * 0.8,
+      0,
+      cloudColors[i % cloudColors.length],
+      0.22,
+    );
+  }
+  // Magic circle with pentagram.
+  const circleX = width * 0.27;
+  const circleY = height * 0.63;
+  const circleR = height * 0.19;
+  const halo = hexToRgb("#fff7ff");
+  const gold = hexToRgb("#ffd166");
+  c.radialGlow(circleX, circleY, circleR * 1.7, hexToRgb("#ffd9f4"), 0.25, 2);
+  c.strokeRing(
+    circleX,
+    circleY,
+    circleR,
+    Math.max(1.5, height * 0.005),
+    halo,
+    0.45,
+  );
+  c.strokeRing(
+    circleX,
+    circleY,
+    circleR * 0.82,
+    Math.max(1.2, height * 0.0035),
+    gold,
+    0.4,
+  );
+  c.strokeRing(
+    circleX,
+    circleY,
+    circleR * 0.4,
+    Math.max(1.2, height * 0.003),
+    halo,
+    0.34,
+  );
+  const starPoints = [];
+  for (let i = 0; i < 5; i += 1) {
+    const angle = -Math.PI / 2 + (i * Math.PI * 2) / 5;
+    starPoints.push([
+      circleX + Math.cos(angle) * circleR * 0.76,
+      circleY + Math.sin(angle) * circleR * 0.76,
+      angle,
+    ]);
+  }
+  for (let i = 0; i < 5; i += 1) {
+    const a = starPoints[i];
+    const b = starPoints[(i + 2) % 5];
+    c.drawLine(a[0], a[1], b[0], b[1], halo, 0.36, 2);
+  }
+  for (const [sx, sy, angle] of starPoints) {
+    drawSparkle(c, sx, sy, height * 0.022, gold, 0.75);
+    c.softEllipse(
+      circleX + Math.cos(angle) * circleR * 1.08,
+      circleY + Math.sin(angle) * circleR * 1.08,
+      3.5,
+      3.5,
+      0,
+      hexToRgb("#ff8fd0"),
+      0.7,
+    );
+  }
+  // Sparkles and translucent wish bubbles.
+  for (let i = 0; i < 58; i += 1) {
+    const sx = width * hash01(i * 7 + 1011);
+    const sy = height * hash01(i * 7 + 1012);
+    const size = height * (0.007 + hash01(i * 7 + 1013) * 0.021);
+    const color = [gold, hexToRgb("#ff8fd0"), halo, hexToRgb("#9bf6ff")][i % 4];
+    drawSparkle(c, sx, sy, size, color, 0.42 + hash01(i * 7 + 1014) * 0.38);
+  }
+  for (let i = 0; i < 16; i += 1) {
+    const bx = width * hash01(i * 4 + 1021);
+    const by = height * hash01(i * 4 + 1022);
+    const r = height * (0.012 + hash01(i * 4 + 1023) * 0.025);
+    c.strokeRing(bx, by, r, 1.4, halo, 0.16);
+  }
+  return c;
+}
+
+function paintMechaHangar(width, height) {
+  const c = new Canvas(width, height);
+  c.verticalGradient([
+    [0, hexToRgb("#05090e")],
+    [0.55, hexToRgb("#0d1722")],
+    [1, hexToRgb("#070c12")],
+  ]);
+  const steel = hexToRgb("#516882");
+  const cyan = hexToRgb("#38d6ff");
+  const amber = hexToRgb("#ffb020");
+  // Hangar wall panel seams and rivets.
+  for (let i = 0; i <= 12; i += 1) {
+    const x = (i / 12) * width;
+    c.drawLine(x, 0, x, height, steel, 0.12, 1);
+  }
+  for (let i = 0; i <= 7; i += 1) {
+    const y = (i / 7) * height;
+    c.drawLine(0, y, width, y, steel, 0.1, 1);
+  }
+  for (let i = 0; i <= 12; i += 2) {
+    for (let j = 1; j <= 7; j += 2) {
+      c.softEllipse(
+        (i / 12) * width + 6,
+        (j / 7) * height + 5,
+        1.8,
+        1.8,
+        0,
+        [150, 176, 204],
+        0.2,
+      );
+    }
+  }
+  // Hazard stripes along top and side bay frames.
+  const stripeBand = (x0, y0, x1, y1, vertical) => {
+    for (
+      let y = Math.max(0, Math.floor(y0));
+      y < Math.min(height, Math.ceil(y1));
+      y += 1
+    ) {
+      for (
+        let x = Math.max(0, Math.floor(x0));
+        x < Math.min(width, Math.ceil(x1));
+        x += 1
+      ) {
+        const phase = vertical ? (y + x * 1.7) % 42 : (x + y * 1.7) % 42;
+        if (phase < 21) c.blendPixel(x, y, amber, 0.62);
+        else c.blendPixel(x, y, [12, 16, 22], 0.62);
+      }
+    }
+  };
+  stripeBand(0, 0, width, height * 0.04, false);
+  stripeBand(0, 0, width * 0.022, height, true);
+  stripeBand(width * 0.978, 0, width, height, true);
+  // Perspective hangar floor grid.
+  const horizon = height * 0.68;
+  const vpX = width * 0.5;
+  for (let i = -8; i <= 8; i += 1) {
+    c.drawLine(vpX, horizon, vpX + i * width * 0.18, height, cyan, 0.17, 1);
+  }
+  for (let i = 1; i <= 7; i += 1) {
+    const t = (i / 7) ** 1.9;
+    const y = horizon + (height - horizon) * t;
+    c.drawLine(0, y, width, y, steel, 0.14, 1);
+  }
+  // Angled structural struts.
+  c.drawLine(
+    0,
+    height * 0.62,
+    width * 0.22,
+    height * 0.34,
+    [22, 33, 47],
+    0.85,
+    10,
+  );
+  c.drawLine(
+    width,
+    height * 0.62,
+    width * 0.78,
+    height * 0.34,
+    [22, 33, 47],
+    0.85,
+    10,
+  );
+  c.drawLine(0, height * 0.62, width * 0.22, height * 0.34, steel, 0.22, 2);
+  c.drawLine(width, height * 0.62, width * 0.78, height * 0.34, steel, 0.22, 2);
+  // Warm hangar warning lights.
+  c.radialGlow(width * 0.06, height * 0.12, height * 0.36, amber, 0.35, 2);
+  c.radialGlow(width * 0.94, height * 0.12, height * 0.36, amber, 0.35, 2);
+  c.radialGlow(width * 0.5, height * 0.02, height * 0.3, cyan, 0.16, 2);
+  // HUD reticle overlay.
+  const hudX = width * 0.26;
+  const hudY = height * 0.34;
+  const hudR = height * 0.16;
+  c.strokeRing(hudX, hudY, hudR, Math.max(1.4, height * 0.004), cyan, 0.34);
+  c.strokeRing(
+    hudX,
+    hudY,
+    hudR * 0.68,
+    Math.max(1.2, height * 0.003),
+    cyan,
+    0.26,
+  );
+  c.strokeRing(hudX, hudY, hudR * 0.2, 1.5, amber, 0.5);
+  c.drawLine(hudX - hudR * 1.25, hudY, hudX + hudR * 1.25, hudY, cyan, 0.22, 1);
+  c.drawLine(hudX, hudY - hudR * 1.25, hudX, hudY + hudR * 1.25, cyan, 0.22, 1);
+  for (let i = 0; i < 16; i += 1) {
+    const angle = (i / 16) * Math.PI * 2;
+    const inner = hudR * (i % 4 === 0 ? 0.86 : 0.94);
+    const outer = hudR * 1.04;
+    c.drawLine(
+      hudX + Math.cos(angle) * inner,
+      hudY + Math.sin(angle) * inner,
+      hudX + Math.cos(angle) * outer,
+      hudY + Math.sin(angle) * outer,
+      cyan,
+      0.34,
+      1,
+    );
+  }
+  // Telemetry readout bars on the upper left.
+  for (let row = 0; row < 5; row += 1) {
+    const barY = height * (0.12 + row * 0.024);
+    const barW = width * (0.05 + hash01(row + 1101) * 0.1);
+    const color = row % 2 === 0 ? cyan : amber;
+    for (let y = Math.floor(barY); y < barY + 5; y += 1) {
+      for (
+        let x = Math.floor(width * 0.055);
+        x < width * 0.055 + barW;
+        x += 1
+      ) {
+        c.blendPixel(x, y, color, 0.32);
+      }
+    }
+  }
+  // Stylized mecha head silhouette.
+  const cx = width * 0.7;
+  const cy = height * 0.45;
+  const unit = height * 0.13;
+  const toPoly = (coords) =>
+    coords.map(([px, py]) => [cx + px * unit, cy + py * unit]);
+  const head = toPoly([
+    [-1.15, 0.9],
+    [-1.5, 0.15],
+    [-0.9, -0.95],
+    [-0.25, -1.2],
+    [0.25, -1.2],
+    [0.9, -0.95],
+    [1.5, 0.15],
+    [1.15, 0.9],
+    [0.42, 1.12],
+    [-0.42, 1.12],
+  ]);
+  c.radialGlow(cx, cy - unit * 0.2, unit * 3.4, [54, 110, 150], 0.2, 2);
+  c.fillPolygon(head, [9, 15, 23], 0.9);
+  for (let i = 0; i < head.length; i += 1) {
+    const a = head[i];
+    const b = head[(i + 1) % head.length];
+    c.drawLine(a[0], a[1], b[0], b[1], cyan, 0.17, 1.5);
+  }
+  // Shoulder armor plates.
+  c.fillPolygon(
+    toPoly([
+      [-2.9, 1.5],
+      [-1.4, 0.7],
+      [-1.15, 0.95],
+      [-2.2, 1.7],
+    ]),
+    [12, 20, 30],
+    0.86,
+  );
+  c.fillPolygon(
+    toPoly([
+      [2.9, 1.5],
+      [1.4, 0.7],
+      [1.15, 0.95],
+      [2.2, 1.7],
+    ]),
+    [12, 20, 30],
+    0.86,
+  );
+  // Glowing visor slit.
+  c.fillPolygon(
+    toPoly([
+      [-0.78, -0.16],
+      [0.78, -0.16],
+      [0.54, 0.26],
+      [-0.54, 0.26],
+    ]),
+    cyan,
+    0.72,
+  );
+  c.radialGlow(cx, cy + unit * 0.05, unit * 1.4, cyan, 0.26, 2);
+  // Antenna V-fin.
+  c.drawLine(
+    cx - unit * 0.22,
+    cy - unit * 1.05,
+    cx - unit * 1.55,
+    cy - unit * 2.15,
+    amber,
+    0.9,
+    3,
+  );
+  c.drawLine(
+    cx + unit * 0.22,
+    cy - unit * 1.05,
+    cx + unit * 1.55,
+    cy - unit * 2.15,
+    amber,
+    0.9,
+    3,
+  );
+  c.fillPolygon(
+    toPoly([
+      [0, -1.55],
+      [0.18, -1.18],
+      [0, -0.9],
+      [-0.18, -1.18],
+    ]),
+    amber,
+    0.92,
+  );
+  return c;
+}
+
+function paintSummerMatsuri(width, height) {
+  const c = new Canvas(width, height);
+  c.verticalGradient([
+    [0, hexToRgb("#06081a")],
+    [0.5, hexToRgb("#101632")],
+    [0.78, hexToRgb("#241a42")],
+    [1, hexToRgb("#0b0d1f")],
+  ]);
+  // Stars.
+  for (let i = 0; i < 60; i += 1) {
+    const sx = width * hash01(i * 5 + 1201);
+    const sy = height * hash01(i * 5 + 1202) * 0.68;
+    const r = 0.8 + hash01(i * 5 + 1203) * 1.4;
+    c.softEllipse(
+      sx,
+      sy,
+      r,
+      r,
+      0,
+      [235, 235, 255],
+      0.35 + hash01(i * 5 + 1204) * 0.3,
+    );
+  }
+  // Fireworks bursts.
+  const burst = (cx, cy, radius, colorA, colorB, rays, seed) => {
+    c.radialGlow(cx, cy, radius * 1.2, colorA, 0.24, 2.2);
+    for (let i = 0; i < rays; i += 1) {
+      const angle = (i / rays) * Math.PI * 2 + seed * 0.37;
+      const inner = radius * (0.16 + hash01(seed * 31 + i) * 0.12);
+      const outer = radius * (0.72 + hash01(seed * 47 + i) * 0.28);
+      const color = i % 2 === 0 ? colorA : colorB;
+      const x0 = cx + Math.cos(angle) * inner;
+      const y0 = cy + Math.sin(angle) * inner;
+      const x1 = cx + Math.cos(angle) * outer;
+      const y1 = cy + Math.sin(angle) * outer;
+      c.drawLine(x0, y0, x1, y1, color, 0.55, 2);
+      c.softEllipse(x1, y1, 2.6, 2.6, 0, color, 0.65);
+      if (i % 3 === 0) {
+        const midX = cx + Math.cos(angle) * outer * 0.72;
+        const midY = cy + Math.sin(angle) * outer * 0.72;
+        c.softEllipse(midX, midY, 1.8, 1.8, 0, [255, 248, 230], 0.55);
+      }
+    }
+    c.softEllipse(
+      cx,
+      cy,
+      radius * 0.06,
+      radius * 0.06,
+      0,
+      [255, 245, 225],
+      0.8,
+    );
+  };
+  const gold = hexToRgb("#ffd166");
+  const orange = hexToRgb("#ff9f6b");
+  const pink = hexToRgb("#ff8fb0");
+  const cyan = hexToRgb("#7dd3fc");
+  const violet = hexToRgb("#c4a6ff");
+  burst(width * 0.24, height * 0.25, height * 0.21, gold, orange, 26, 1);
+  burst(width * 0.72, height * 0.22, height * 0.25, pink, cyan, 30, 2);
+  burst(width * 0.49, height * 0.38, height * 0.14, violet, gold, 22, 3);
+  burst(width * 0.88, height * 0.44, height * 0.13, cyan, gold, 18, 4);
+  // Lantern garland across the top.
+  const stringColor = hexToRgb("#1b2038");
+  const lanternXs = [0.07, 0.19, 0.34, 0.48, 0.63, 0.78, 0.92];
+  const lanternPositions = lanternXs.map((u, idx) => {
+    const x = width * u;
+    const y =
+      height * (0.13 + 0.035 * Math.sin(u * Math.PI * 2.2) + (idx % 2) * 0.02);
+    return [x, y];
+  });
+  for (let i = 0; i < lanternPositions.length - 1; i += 1) {
+    const [x0, y0] = lanternPositions[i];
+    const [x1, y1] = lanternPositions[i + 1];
+    const midX = (x0 + x1) / 2;
+    const midY = Math.max(y0, y1) + height * 0.02;
+    c.drawLine(x0, y0, midX, midY, stringColor, 0.7, 2);
+    c.drawLine(midX, midY, x1, y1, stringColor, 0.7, 2);
+  }
+  lanternPositions.forEach(([lx, ly], idx) => {
+    const size = height * (0.032 + (idx % 2) * 0.006);
+    c.radialGlow(lx, ly + size, size * 3.4, orange, 0.36, 2.2);
+    c.softEllipse(lx, ly + size, size * 0.85, size * 1.15, 0, orange, 0.88);
+    c.softEllipse(
+      lx - size * 0.25,
+      ly + size * 0.8,
+      size * 0.3,
+      size * 0.65,
+      0,
+      [255, 214, 150],
+      0.5,
+    );
+    c.drawLine(
+      lx - size * 0.5,
+      ly + size * 0.2,
+      lx + size * 0.5,
+      ly + size * 0.2,
+      gold,
+      0.55,
+      1.5,
+    );
+    c.drawLine(
+      lx - size * 0.55,
+      ly + size * 1.8,
+      lx + size * 0.55,
+      ly + size * 1.8,
+      gold,
+      0.55,
+      1.5,
+    );
+    c.drawLine(lx, ly - size * 0.2, lx, ly + size * 0.1, stringColor, 0.8, 1.5);
+  });
+  // Festival stall silhouettes with warm windows.
+  const silhouette = hexToRgb("#070916");
+  const stalls = [
+    [0.03, 0.74, 0.2, 0.2],
+    [0.26, 0.78, 0.18, 0.16],
+    [0.58, 0.76, 0.19, 0.18],
+    [0.79, 0.72, 0.19, 0.22],
+  ];
+  for (const [u, v, sw, sh] of stalls) {
+    const x0 = width * u;
+    const y0 = height * v;
+    const boxW = width * sw;
+    const boxH = height * sh;
+    c.fillPolygon(
+      [
+        [x0, y0 + boxH],
+        [x0, y0 + boxH * 0.35],
+        [x0 + boxW, y0 + boxH * 0.35],
+        [x0 + boxW, y0 + boxH],
+      ],
+      silhouette,
+      0.82,
+    );
+    // Stall roof.
+    c.fillPolygon(
+      [
+        [x0 - boxW * 0.06, y0 + boxH * 0.38],
+        [x0 + boxW * 0.14, y0],
+        [x0 + boxW * 0.86, y0],
+        [x0 + boxW * 1.06, y0 + boxH * 0.38],
+      ],
+      silhouette,
+      0.88,
+    );
+    // Warm stall light.
+    const warmX = x0 + boxW * 0.5;
+    const warmY = y0 + boxH * 0.62;
+    c.radialGlow(warmX, warmY, boxH * 0.7, orange, 0.22, 2);
+    for (let row = 0; row < 2; row += 1) {
+      for (let col = 0; col < 3; col += 1) {
+        const wx = x0 + boxW * (0.18 + col * 0.24);
+        const wy = y0 + boxH * (0.55 + row * 0.18);
+        c.softEllipse(
+          wx,
+          wy,
+          boxW * 0.055,
+          boxH * 0.045,
+          0,
+          [255, 190, 118],
+          0.65,
+        );
+      }
+    }
+  }
+  // Shimmering reflections on the river below.
+  for (let i = 0; i < 16; i += 1) {
+    const rx = width * hash01(i * 4 + 1211);
+    const color = [gold, orange, pink, cyan][i % 4];
+    const reach = height * (0.1 + hash01(i * 4 + 1212) * 0.14);
+    for (
+      let y = Math.floor(height * 0.8);
+      y < Math.min(height, height * 0.8 + reach);
+      y += 1
+    ) {
+      const flicker = 0.08 + 0.08 * Math.sin(y * 0.35 + i);
+      c.blendPixel(
+        Math.round(rx + Math.sin(y * 0.12 + i) * 4),
+        y,
+        color,
+        flicker,
+      );
+    }
+  }
+  return c;
+}
+
+function paintMangaPanel(width, height) {
+  const c = new Canvas(width, height);
+  c.verticalGradient([
+    [0, hexToRgb("#fbf8f0")],
+    [1, hexToRgb("#efe9dc")],
+  ]);
+  const ink = hexToRgb("#17161a");
+  const red = hexToRgb("#d62828");
+  // Rising-sun red disc motif.
+  const sunX = width * 0.78;
+  const sunY = height * 0.26;
+  const sunR = height * 0.17;
+  c.radialGlow(sunX, sunY, sunR * 2.1, red, 0.16, 2);
+  c.softEllipse(sunX, sunY, sunR, sunR, 0, red, 0.2);
+  c.strokeRing(sunX, sunY, sunR, 2, red, 0.32);
+  // Manga speed lines radiating from focal point.
+  const focusX = width * 0.82;
+  const focusY = height * 0.34;
+  const maxReach = Math.hypot(width, height);
+  for (let i = 0; i < 64; i += 1) {
+    if (i % 3 === 0) continue;
+    const angle = (i / 64) * Math.PI * 2 + 0.12;
+    const start = height * (0.22 + hash01(i + 1301) * 0.14);
+    const reach = maxReach * (0.75 + hash01(i + 1302) * 0.25);
+    const alpha = 0.08 + hash01(i + 1303) * 0.1;
+    c.drawLine(
+      focusX + Math.cos(angle) * start,
+      focusY + Math.sin(angle) * start,
+      focusX + Math.cos(angle) * reach,
+      focusY + Math.sin(angle) * reach,
+      ink,
+      alpha,
+      i % 4 === 0 ? 2 : 1,
+    );
+  }
+  // Diagonal panel gutter borders.
+  const gutter = (x0, y0, x1, y1) => {
+    c.drawLine(x0, y0, x1, y1, [255, 253, 248], 0.78, 14);
+    c.drawLine(x0, y0, x1, y1, ink, 0.42, 3);
+  };
+  gutter(0, height * 0.74, width * 0.44, height);
+  gutter(width * 0.58, 0, width, height * 0.34);
+  // Screentone halftone dots growing toward the lower-right corner.
+  const spacing = Math.max(11, Math.round(width / 56));
+  const radiusMax = spacing * 0.4;
+  for (let gy = -spacing; gy < height + spacing; gy += spacing) {
+    for (let gx = -spacing; gx < width + spacing; gx += spacing) {
+      const u = gx / width;
+      const v = gy / height;
+      const t = Math.min(1, Math.max(0, u * 0.62 + v * 0.55 - 0.06));
+      const dotR = radiusMax * (0.08 + 0.92 * t);
+      if (dotR <= 0.4) continue;
+      const cx = gx + ((Math.round(gy / spacing) % 2) * spacing) / 2;
+      const cy = gy;
+      const minX = Math.max(0, Math.floor(cx - dotR - 1));
+      const maxX = Math.min(width - 1, Math.ceil(cx + dotR + 1));
+      const minY = Math.max(0, Math.floor(cy - dotR - 1));
+      const maxY = Math.min(height - 1, Math.ceil(cy + dotR + 1));
+      for (let y = minY; y <= maxY; y += 1) {
+        for (let x = minX; x <= maxX; x += 1) {
+          if (Math.hypot(x - cx, y - cy) <= dotR) {
+            c.blendPixel(x, y, ink, 0.2);
+          }
+        }
+      }
+    }
+  }
+  // Subtle paper fibers.
+  for (let i = 0; i < 70; i += 1) {
+    const px = Math.floor(width * hash01(i * 3 + 1311));
+    const py = Math.floor(height * hash01(i * 3 + 1312));
+    c.blendPixel(px, py, ink, 0.08);
+  }
+  return c;
+}
+
 function paintGenericPreview(width, height, swatches) {
   const c = new Canvas(width, height);
   const [bg, panel, text, accent, status] = swatches.map(hexToRgb);
@@ -801,6 +1787,12 @@ const PAINTERS = {
   "neon-arcade": paintNeonArcade,
   "ocean-abyss": paintOceanAbyss,
   "espresso-latte": paintEspressoTile,
+  "starlight-idol": paintStarlightIdol,
+  "haru-academy": paintHaruAcademy,
+  "prism-wish": paintPrismWish,
+  "mecha-hangar": paintMechaHangar,
+  "summer-matsuri": paintSummerMatsuri,
+  "manga-panel": paintMangaPanel,
 };
 
 // ---------------------------------------------------------------------------

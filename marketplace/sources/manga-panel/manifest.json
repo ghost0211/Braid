@@ -1,0 +1,95 @@
+{
+  "schemaVersion": 1,
+  "id": "manga-panel",
+  "name": "Manga Panel",
+  "author": "Ink Panel",
+  "version": "1.0.0",
+  "description": "Monochrome manga paper with screentone halftone wallpaper, ink speed-line icons, and cinnabar-red focus rings.",
+  "tags": [
+    "light",
+    "background",
+    "glass",
+    "icons",
+    "fonts"
+  ],
+  "previewSwatches": [
+    "#f7f4ec",
+    "#fffdf8",
+    "#17161a",
+    "#d62828",
+    "#45434c"
+  ],
+  "variants": {
+    "light": {
+      "--bg-app": "#f7f4ec",
+      "--bg-rail": "#f7f4ec",
+      "--bg-sidebar": "#f1ede2",
+      "--bg-panel": "#fffdf8",
+      "--bg-elevated": "#ffffff",
+      "--bg-subtle": "#efeae0",
+      "--bg-hover": "#e7e1d5",
+      "--bg-selected": "#dcd4c4",
+      "--border": "#ddd5c6",
+      "--border-subtle": "rgba(30, 28, 24, 0.08)",
+      "--border-strong": "#bfb6a4",
+      "--text-primary": "#17161a",
+      "--text-secondary": "#45434c",
+      "--text-tertiary": "#5d5b66",
+      "--accent": "#d62828",
+      "--text-on-accent": "#ffffff",
+      "--bg-send": "#17161a",
+      "--text-on-send": "#fffdf8",
+      "--status-running": "#1d4ed8",
+      "--status-approval": "#7a4b00",
+      "--status-approval-text": "#7a4b00",
+      "--status-approval-bg": "rgba(180, 120, 8, 0.14)",
+      "--status-approval-bg-hover": "rgba(180, 120, 8, 0.22)",
+      "--status-done": "#1f7a45",
+      "--status-error": "#c22b2b",
+      "--diff-add-bg": "#e6eee6",
+      "--diff-del-bg": "#f6e4e4",
+      "--bg-code": "#f1ede2",
+      "--text-code": "#17161a",
+      "--p-agy": "#2f6fe0",
+      "--p-codex": "#0f8a6c",
+      "--p-claude": "#c05a3a",
+      "--p-opencode": "#0e8fa8",
+      "--p-pi": "#a36f05",
+      "--p-kimi": "#5457d6",
+      "--p-minimax": "#d3385a",
+      "--p-acp": "#7c5cd6",
+      "--font-sans": "\"Trebuchet MS\", \"Segoe UI\", \"PingFang SC\", sans-serif",
+      "--font-mono": "\"Cascadia Code\", Consolas, monospace",
+      "--radius-chip": "2px",
+      "--radius-control": "4px",
+      "--radius-panel": "4px",
+      "--radius-frame": "6px",
+      "--radius-composer": "6px",
+      "--radius-pill": "4px"
+    }
+  },
+  "codeTheme": {
+    "light": "github-light"
+  },
+  "background": {
+    "app": {
+      "asset": "assets/backgrounds/manga-panel.png",
+      "fit": "cover",
+      "position": "center",
+      "opacity": 0.9,
+      "blurPx": 0,
+      "scrimOpacity": 0.14
+    },
+    "panelOpacity": 0.72,
+    "panelBlurPx": 4
+  },
+  "fonts": [],
+  "icons": {
+    "appLogo": "assets/icons/spark-burst.svg",
+    "navNewChat": "assets/icons/chat-bubble.svg",
+    "composerSend": "assets/icons/speed-send.svg",
+    "emptyStateEmblem": "assets/icons/bang.svg"
+  },
+  "iconStrokeWidth": 1.8,
+  "customCssPath": null
+}
