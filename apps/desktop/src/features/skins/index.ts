@@ -12,6 +12,7 @@ export {
   MAX_FONT_BYTES,
   MAX_IMAGE_BYTES,
   MAX_SVG_CSS_BYTES,
+  MAX_TOTAL_SKIN_BYTES,
   normalizeSafeAssetPath,
   parseHexRgb,
   parseSafeSvgElement,
@@ -20,10 +21,18 @@ export {
 export {
   BUILTIN_SKIN_IDS,
   buildSkinSummary,
+  derivePreviewAsset,
   getBuiltinSkinDetail,
   getBuiltinSkinDetails,
   isBuiltinSkinId,
 } from "./presets";
+export {
+  clearSkinPreviewCache,
+  getSkinPreviewCacheSize,
+  loadSkinPreviewUrl,
+  retainSkinPreviewCache,
+  skinPreviewCacheKey,
+} from "./preview-cache";
 export {
   ACTIVE_SKIN_STYLE_ID,
   type AppliedSkinRuntimeState,
@@ -33,9 +42,11 @@ export {
   getActiveSkinBlobCount,
   type ResolvedSkinIcon,
   reapplyActiveSkinForThemeChange,
+  skinAssetToObjectUrl,
   teardownSkinRuntime,
 } from "./runtime";
 export { SkinDiscoverPanel } from "./SkinDiscoverPanel";
+export { SkinDynamicBackdrop } from "./SkinDynamicBackdrop";
 export {
   providerToSkinIconSlot,
   SkinIcon,

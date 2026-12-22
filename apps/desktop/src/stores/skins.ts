@@ -1,12 +1,17 @@
 import type {
   SaveCustomSkinInput,
+  SkinBackgroundMotion,
   SkinDetail,
+  SkinDockStyle,
+  SkinFolderStyle,
   SkinIconSlot,
+  SkinRunningEffect,
   SkinSettings,
   SkinSummary,
 } from "@braid/protocol-ts";
 import { create } from "zustand";
 import { getBuiltinSkinDetails } from "../features/skins/presets";
+import { clearSkinPreviewCache } from "../features/skins/preview-cache";
 import {
   type AppliedSkinRuntimeState,
   applySkinRuntime,
@@ -31,6 +36,10 @@ interface SkinsState {
   iconStrokeWidth: number | null;
   activeCodeTheme: string | null;
   lockedPolarity: "dark" | "light" | null;
+  runningEffect: SkinRunningEffect;
+  dockStyle: SkinDockStyle;
+  folderStyle: SkinFolderStyle;
+  backgroundMotion: SkinBackgroundMotion | null;
   loading: boolean;
   ready: boolean;
   load: () => Promise<void>;
@@ -74,6 +83,10 @@ export const useSkinsStore = create<SkinsState>((set, get) => {
       iconStrokeWidth: applied.iconStrokeWidth,
       activeCodeTheme: applied.codeTheme,
       lockedPolarity: applied.lockedPolarity,
+      runningEffect: applied.runningEffect,
+      dockStyle: applied.dockStyle,
+      folderStyle: applied.folderStyle,
+      backgroundMotion: applied.backgroundMotion,
     });
   }
 
@@ -85,6 +98,10 @@ export const useSkinsStore = create<SkinsState>((set, get) => {
     iconStrokeWidth: null,
     activeCodeTheme: null,
     lockedPolarity: null,
+    runningEffect: "spinner",
+    dockStyle: "default",
+    folderStyle: "default",
+    backgroundMotion: null,
     loading: false,
     ready: false,
 
@@ -185,10 +202,15 @@ export const useSkinsStore = create<SkinsState>((set, get) => {
         iconStrokeWidth: applied.iconStrokeWidth,
         activeCodeTheme: applied.codeTheme,
         lockedPolarity: applied.lockedPolarity,
+        runningEffect: applied.runningEffect,
+        dockStyle: applied.dockStyle,
+        folderStyle: applied.folderStyle,
+        backgroundMotion: applied.backgroundMotion,
       }),
 
     reset: () => {
       teardownSkinRuntime();
+      clearSkinPreviewCache();
       set({
         skins: initialBuiltinSummaries(),
         settings: { ...DEFAULT_SKIN_SETTINGS },
@@ -197,6 +219,10 @@ export const useSkinsStore = create<SkinsState>((set, get) => {
         iconStrokeWidth: null,
         activeCodeTheme: null,
         lockedPolarity: null,
+        runningEffect: "spinner",
+        dockStyle: "default",
+        folderStyle: "default",
+        backgroundMotion: null,
         loading: false,
         ready: false,
       });

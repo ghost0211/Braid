@@ -4,6 +4,7 @@ import {
   BarChart3,
   CalendarClock,
   Columns2,
+  Gauge,
   Home,
   Inbox,
   LayoutGrid,
@@ -36,6 +37,7 @@ import { ImportSessionsDialog } from "../features/import-sessions/ImportSessions
 import { PlanPanel } from "../features/plan";
 import { SettingsNav } from "../features/settings/SettingsNav";
 import { Sidebar } from "../features/sidebar";
+import { SkinDynamicBackdrop } from "../features/skins/SkinDynamicBackdrop";
 import { SkinIcon } from "../features/skins/SkinIcon";
 import "../features/skins/skins.css";
 import { UpdaterHost, useUpdaterStore } from "../features/updater";
@@ -257,9 +259,29 @@ function RailThemeToggle() {
             .catch(reportError);
         }}
       >
-        <Icon size={17} strokeWidth={1.75} aria-hidden="true" />
+        <SkinIcon
+          slot="navThemeToggle"
+          fallbackIcon={Icon}
+          size={17}
+          strokeWidth={1.75}
+        />
       </button>
     </Tooltip>
+  );
+}
+
+function RailQuotaSlot() {
+  return (
+    <div className="app-rail-quota-slot">
+      <AccountQuotaRing />
+      <SkinIcon
+        slot="navQuota"
+        fallbackIcon={Gauge}
+        size={17}
+        strokeWidth={1.75}
+        className="app-rail-quota-icon"
+      />
+    </div>
   );
 }
 
@@ -679,7 +701,7 @@ function AppIconRail({
       </div>
       <div className="app-rail-footer">
         <RailThemeToggle />
-        <AccountQuotaRing />
+        <RailQuotaSlot />
       </div>
     </nav>
   );
@@ -883,6 +905,7 @@ export function AppShell({ ipc }: { ipc: "tauri" | "mock" }) {
 
   return (
     <div className="app-shell">
+      <SkinDynamicBackdrop />
       <Titlebar />
       <div
         className="shell-body"

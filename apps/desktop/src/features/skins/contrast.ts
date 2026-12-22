@@ -3,6 +3,7 @@ import type { SkinContrastWarning, SkinVariants } from "@braid/protocol-ts";
 export const MAX_IMAGE_BYTES = 8 * 1024 * 1024;
 export const MAX_FONT_BYTES = 10 * 1024 * 1024;
 export const MAX_SVG_CSS_BYTES = 512 * 1024;
+export const MAX_TOTAL_SKIN_BYTES = 25 * 1024 * 1024;
 
 /** Checks whether `id` matches the skin identifier contract `^[a-z0-9][a-z0-9_-]{0,63}$`. */
 export function isValidSkinId(id: string): boolean {
@@ -347,7 +348,8 @@ export function normalizeSafeAssetPath(raw: string): string | null {
   if (parts.some((p) => !p || p === "." || p === "..")) return null;
   const joined = parts.join("/");
   if (!joined.startsWith("assets/")) return null;
-  if (!/\.(png|jpe?g|webp|avif|svg|woff2|ttf|otf)$/i.test(joined)) return null;
+  if (!/\.(png|jpe?g|webp|avif|gif|svg|woff2|ttf|otf)$/i.test(joined))
+    return null;
   return joined;
 }
 
