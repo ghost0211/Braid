@@ -29,6 +29,14 @@ Official static catalog consumed by Braid's online community skin store
 | `mecha-hangar` | Mecha anime industrial hangar | Dark | HUD reticle, hazard stripes and mecha silhouette wallpaper, angular radii |
 | `summer-matsuri` | Anime night festival fireworks | Dark | Firework bursts, paper lantern garland and stall silhouettes, fan/lantern icons |
 | `manga-panel` | Monochrome manga paper screentone | Light | Halftone screentone, speed lines and cinnabar disc wallpaper, ink comic icons |
+| `alpine-dawn` | Snow-capped alpine peaks at sunrise | Dark + Light | Layered snowy mountain/lake wallpaper, mountain/sunrise icons, snow particles |
+| `autumn-woods` | Maple forest lake in autumn light | Dark + Light | Warm foliage canopy and lake reflection wallpaper, maple/send icons, falling leaves |
+| `lavender-breeze` | Rolling lavender fields with windmill | Dark + Light | Perspective lavender rows and windmill wallpaper, sprig/butterfly icons, floating pollen |
+| `aurora-tundra` | Aurora curtains over frozen tundra | Dark | Wavy aurora curtains, snowy pines and ice-lake reflection, `aurora` motion |
+| `rain-city` | Rain-slicked neon metropolis at night | Dark | Lit skyline, neon signs, wet-street reflections and rain streaks, `ripples` motion |
+| `old-town-water` | Canal old town with stone bridge | Dark + Light | Whitewashed houses, arched bridge, willows and lantern reflections, folder eave slots |
+| `parisian-morning` | Cream-stone boulevard at morning | Dark + Light | Haussmann facades, café awning, plane trees and streetlamp, one-light/dark syntax |
+| `harbor-dusk` | Pastel hillside harbor at sunset | Dark + Light | Sunset sea shimmer, pastel houses, striped lighthouse and sailboats, `ripples` motion |
 
 ## Layout
 

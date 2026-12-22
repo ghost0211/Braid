@@ -1,0 +1,5 @@
+<svg viewBox="0 0 24 24" fill="none">
+  <path d="M4 16h16l-2 4H6l-2-4z" fill="#ffb37a" stroke="currentColor" stroke-width="1.2" stroke-linejoin="round"/>
+  <path d="M12 3v13M12 5c3.8 1.7 5.2 4.7 5.5 8H12V5z" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/>
+  <path d="M3 21c2-1 4-1 6 0s4 1 6 0 4-1 6 0" stroke="#7dd3fc" stroke-width="1.5" stroke-linecap="round"/>
+</svg>
