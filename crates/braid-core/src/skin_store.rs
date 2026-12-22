@@ -1081,6 +1081,7 @@ mod tests {
             icons: BTreeMap::new(),
             icon_stroke_width: None,
             custom_css_path: None,
+            effects: None,
         };
 
         let mut cursor = Cursor::new(Vec::new());
@@ -2035,6 +2036,13 @@ mod tests {
                 .await
                 .expect("get installed skin");
             if let Some(background) = &detail.manifest.background {
+                if let Some(app_layer) = &background.app {
+                    assert_eq!(
+                        summary.preview_asset.as_deref(),
+                        Some(app_layer.asset.as_str()),
+                        "{id} should expose background.app.asset as previewAsset"
+                    );
+                }
                 for layer in [
                     background.app.as_ref(),
                     background.sidebar.as_ref(),

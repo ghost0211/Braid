@@ -20,4 +20,8 @@ installedAt?: number | null,
 /**
  * Deterministic SHA-256 hex digest of the validated package contents.
  */
-sha256?: string | null, };
+sha256?: string | null, 
+/**
+ * Auto-selected preview/background asset path for installed skin cards.
+ */
+previewAsset?: string | null, };

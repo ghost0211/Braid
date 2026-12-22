@@ -3,13 +3,15 @@
   "id": "midnight-sakura",
   "name": "Midnight Sakura",
   "author": "Braid Community",
-  "version": "1.2.1",
+  "version": "1.3.0",
   "description": "Soft plum dark workspace with subtle sakura glow and frosted glass accents.",
   "tags": [
     "dark",
     "background",
     "glass",
-    "icons"
+    "icons",
+    "animated",
+    "petals"
   ],
   "previewSwatches": [
     "#14101c",
@@ -77,7 +79,12 @@
       "scrimOpacity": 0.18
     },
     "panelOpacity": 0.68,
-    "panelBlurPx": 8
+    "panelBlurPx": 8,
+    "motion": {
+      "kind": "petals",
+      "intensity": 0.55,
+      "speed": 0.9
+    }
   },
   "fonts": [],
   "icons": {
@@ -85,5 +92,10 @@
     "emptyStateEmblem": "assets/icons/sakura.svg"
   },
   "iconStrokeWidth": 1.8,
-  "customCssPath": null
+  "customCssPath": null,
+  "effects": {
+    "runningEffect": "sparkle",
+    "dockStyle": "glow",
+    "folderStyle": "tinted"
+  }
 }
