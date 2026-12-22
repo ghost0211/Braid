@@ -382,6 +382,12 @@ export interface BraidApi {
     input: SaveCustomWorkflowTemplateInput,
   ): Promise<CustomWorkflowTemplate>;
   workflowTemplateDelete(templateId: string): Promise<void>;
+  workflowTemplateExport(templateId: string): Promise<string>;
+  workflowTemplateImport(json: string): Promise<CustomWorkflowTemplate>;
+  workflowRunStageCheck(
+    workflowId: string,
+    stageId: string,
+  ): Promise<WorkflowRun>;
   agentQualityReport(query: AgentQualityQuery): Promise<AgentQualityReport>;
   skinList(): Promise<SkinSummary[]>;
   skinGet(skinId: string): Promise<SkinDetail>;

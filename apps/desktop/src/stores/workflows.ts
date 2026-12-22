@@ -47,15 +47,21 @@ interface WorkflowsState {
   loading: boolean;
   ready: boolean;
   templatesReady: boolean;
+  /** Optional existing idle task prefilled for Stage 1 reuse when promoted from TaskRow. */
+  pendingSourceTaskId: string | null;
   load: () => Promise<WorkflowRun[]>;
   loadTemplates: () => Promise<CustomWorkflowTemplate[]>;
   saveTemplate: (
     input: SaveCustomWorkflowTemplateInput,
   ) => Promise<CustomWorkflowTemplate>;
   removeTemplate: (templateId: string) => Promise<void>;
+  exportTemplate: (templateId: string) => Promise<string>;
+  importTemplate: (json: string) => Promise<CustomWorkflowTemplate>;
   create: (input: CreateWorkflowRunInput) => Promise<WorkflowRun>;
   advance: (input: AdvanceWorkflowStageInput) => Promise<WorkflowRun>;
+  runStageCheck: (workflowId: string, stageId: string) => Promise<WorkflowRun>;
   remove: (workflowId: string) => Promise<void>;
+  setPendingSourceTaskId: (taskId: string | null) => void;
   upsert: (workflow: WorkflowRun) => void;
 }
 
@@ -85,6 +91,7 @@ export const useWorkflowsStore = create<WorkflowsState>((set) => {
     loading: false,
     ready: false,
     templatesReady: false,
+    pendingSourceTaskId: null,
 
     load: async () => {
       set({ loading: true });
@@ -126,6 +133,15 @@ export const useWorkflowsStore = create<WorkflowsState>((set) => {
       }));
     },
 
+    exportTemplate: async (templateId) =>
+      api.workflowTemplateExport(templateId),
+
+    importTemplate: async (json) => {
+      const imported = await api.workflowTemplateImport(json);
+      upsertTemplate(imported);
+      return imported;
+    },
+
     create: async (input) => {
       const created = await api.workflowCreate(input);
       upsert(created);
@@ -140,6 +156,12 @@ export const useWorkflowsStore = create<WorkflowsState>((set) => {
       return updated;
     },
 
+    runStageCheck: async (workflowId, stageId) => {
+      const updated = await api.workflowRunStageCheck(workflowId, stageId);
+      upsert(updated);
+      return updated;
+    },
+
     remove: async (workflowId) => {
       await api.workflowDelete(workflowId);
       set((state) => ({
@@ -149,6 +171,9 @@ export const useWorkflowsStore = create<WorkflowsState>((set) => {
         useUiStore.getState().selectWorkflow(null);
       }
     },
+
+    setPendingSourceTaskId: (pendingSourceTaskId) =>
+      set({ pendingSourceTaskId }),
 
     upsert,
   };

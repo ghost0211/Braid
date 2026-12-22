@@ -3702,6 +3702,69 @@ export const en: Record<MessageKey, string> = {
     "At least 1 entry stage without dependencies is required",
   "workflows.customTemplate.validation.cycle":
     "Stage dependencies contain a cycle; remove the circular reference",
+  "workflows.customTemplate.importBtn": "Import Template",
+  "workflows.customTemplate.exportJsonBtn": "Export JSON",
+  "workflows.customTemplate.copyJsonBtn": "Copy JSON",
+  "workflows.customTemplate.exportJsonAria": 'Export template "{name}" as JSON',
+  "workflows.customTemplate.copyJsonAria": 'Copy JSON for template "{name}"',
+  "workflows.customTemplate.copiedJsonToast":
+    "Copied template JSON to clipboard",
+  "workflows.customTemplate.exportedJsonToast": "Exported template JSON file",
+  "workflows.customTemplate.importDialogTitle":
+    "Import Custom Workflow Template",
+  "workflows.customTemplate.importDialogDesc":
+    "Paste exported portable JSON or pick a .json file. Stage dependencies are validated for cycles and a fresh ID is assigned without overwriting existing templates.",
+  "workflows.customTemplate.importFileBtn": "Choose .json File",
+  "workflows.customTemplate.importFileAria":
+    "Choose workflow template JSON file",
+  "workflows.customTemplate.importJsonLabel": "Template JSON",
+  "workflows.customTemplate.importJsonPlaceholder":
+    "Paste a schemaVersion: 1 braid-workflow-template JSON document…",
+  "workflows.customTemplate.importConfirmBtn": "Validate & Import",
+  "workflows.customTemplate.importing": "Importing…",
+  "workflows.customTemplate.importedToast":
+    'Imported workflow template "{name}"',
+  "workflows.customTemplate.importFileTooLarge":
+    "Template file must not exceed 256 KiB",
+  "workflows.customTemplate.importInvalidJson":
+    "Invalid JSON syntax; please check and retry",
+  "workflows.customTemplate.stageWorktreeLabel": "Isolated Git Worktree",
+  "workflows.customTemplate.stageWorktreeHint":
+    "Run write edits in an isolated branch and directory",
+  "workflows.customTemplate.stageWorktreeReadOnlyHint":
+    "Disabled automatically while read-only guard is enabled",
+  "workflows.promote.menuItem": "Promote to Workflow",
+  "workflows.launcher.sourceTaskLabel":
+    "Continue from Existing Session as Stage 1 (optional)",
+  "workflows.launcher.sourceTaskAria":
+    "Select an existing idle session to reuse as Stage 1",
+  "workflows.launcher.sourceTaskNone": "Start fresh (launch Stage 1 normally)",
+  "workflows.launcher.sourceTaskEmpty":
+    "No eligible idle sessions in this project",
+  "workflows.launcher.sourceTaskBanner":
+    'Stage 1 will directly reuse "{title}" as already completed without sending another prompt; downstream stages will automatically inherit its summary and latest diff.',
+  "workflows.launcher.sourceTaskClearBtn": "Clear",
+  "workflows.launcher.reusedStageTag": "Reusing Session",
+  "workflows.launcher.reusedStageHint":
+    'Reusing "{title}" directly (no duplicate prompt)',
+  "workflows.launcher.worktreeTag": "Worktree",
+  "workflows.launcher.worktreeToggleLabel": "Isolated Worktree",
+  "workflows.launcher.worktreeToggleAria":
+    "Enable isolated Git worktree for stage {stage}",
+  "workflows.launcher.worktreeReadOnlyDisabledHint":
+    "Worktree is disabled for read-only stages",
+  "workflows.detail.worktreeBadge": "Worktree · {branch}",
+  "workflows.detail.worktreePlanned": "Will use isolated Worktree",
+  "workflows.detail.runCheckBtn": "Run Stage Check",
+  "workflows.detail.runningCheck": "Running Check…",
+  "workflows.detail.checkPassedBadge": "Check Passed",
+  "workflows.detail.checkFailedBadge": "Check Failed",
+  "workflows.detail.checkCommandHint": "Check command: {command}",
+  "workflows.detail.checkLogShow": "Show Check Log",
+  "workflows.detail.checkLogHide": "Hide Check Log",
+  "workflows.detail.checkPassedToast": 'Stage "{stage}" verification passed',
+  "workflows.detail.checkFailedToast":
+    'Stage "{stage}" verification failed; failure log will be injected into downstream stages',
 
   // Agent Quality Telemetry & Recommendations (WP-120)
   "telemetry.sectionTitle": "Agent Quality Telemetry",

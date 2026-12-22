@@ -2,9 +2,13 @@ import type { Task, WorkflowRun, WorkflowStageState } from "@braid/protocol-ts";
 import {
   AlertCircle,
   ArrowDown,
+  CheckCheck,
   CheckCircle2,
+  ChevronDown,
+  ChevronUp,
   Clock,
   ExternalLink,
+  GitBranch,
   Loader2,
   Play,
   Plus,
@@ -14,6 +18,7 @@ import {
   Send,
   Trash2,
   Workflow,
+  XCircle,
 } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
 import { reportError } from "../../app/actions";
@@ -30,6 +35,7 @@ import {
   WorkspaceHeader,
 } from "../../components/ui";
 import { formatElapsedCompact, useT } from "../../i18n";
+import { api } from "../../lib/ipc";
 import { useProvidersStore } from "../../stores/providers";
 import { useTasksStore } from "../../stores/tasks";
 import { useUiStore } from "../../stores/ui";
@@ -273,11 +279,14 @@ interface StageCardProps {
   stageNumber: number;
   tasksById: ReadonlyMap<string, Task>;
   providerName: string;
+  projectCheckCommand: string | null;
   advancingStageId: string | null;
+  checkingStageId: string | null;
   noteValue: string;
   onNoteChange: (value: string) => void;
   onOpenTask: (taskId: string) => void;
   onAdvance: (stageId: string) => void;
+  onRunStageCheck: (stageId: string) => void;
 }
 
 function WorkflowStageCard({
@@ -286,16 +295,28 @@ function WorkflowStageCard({
   stageNumber,
   tasksById,
   providerName,
+  projectCheckCommand,
   advancingStageId,
+  checkingStageId,
   noteValue,
   onNoteChange,
   onOpenTask,
   onAdvance,
+  onRunStageCheck,
 }: StageCardProps) {
   const t = useT();
+  const [checkLogExpanded, setCheckLogExpanded] = useState(false);
   const status = effectiveStageStatus(stage, tasksById);
   const advanceState = getStageAdvanceState(run, stage, tasksById);
   const isAdvancing = advancingStageId === stage.spec.id;
+  const isChecking = checkingStageId === stage.spec.id;
+  const liveTask = stage.taskId ? tasksById.get(stage.taskId) : undefined;
+  const worktreeBranch = liveTask?.worktree?.branch ?? null;
+  const canRunStageCheck = Boolean(
+    projectCheckCommand && stage.taskId && status === "completed",
+  );
+  const hasCheckResult =
+    stage.checkPassed !== null && stage.checkPassed !== undefined;
 
   const durationText = useMemo(() => {
     if (!stage.startedAt) return null;
@@ -365,6 +386,22 @@ function WorkflowStageCard({
             {effortLabels[stage.spec.effort]}
           </span>
         )}
+        {worktreeBranch ? (
+          <span
+            className="workflow-chip workflow-chip--worktree"
+            data-testid={`workflow-stage-worktree-${stage.spec.id}`}
+          >
+            <GitBranch size={11} aria-hidden="true" />
+            <span>
+              {t("workflows.detail.worktreeBadge", { branch: worktreeBranch })}
+            </span>
+          </span>
+        ) : stage.spec.useWorktree && !stage.taskId ? (
+          <span className="workflow-chip workflow-chip--worktree">
+            <GitBranch size={11} aria-hidden="true" />
+            <span>{t("workflows.detail.worktreePlanned")}</span>
+          </span>
+        ) : null}
         {durationText && (
           <span className="workflow-stage-duration">{durationText}</span>
         )}
@@ -392,6 +429,59 @@ function WorkflowStageCard({
         <p className="workflow-stage-hint">
           {t("workflows.detail.waitingUpstream")}
         </p>
+      )}
+
+      {hasCheckResult && (
+        <div
+          className="workflow-stage-check-box"
+          data-passed={stage.checkPassed ? "true" : "false"}
+          data-testid={`workflow-stage-check-result-${stage.spec.id}`}
+        >
+          <div className="workflow-stage-check-head">
+            <span
+              className="workflow-check-badge"
+              data-passed={stage.checkPassed ? "true" : "false"}
+              data-testid={`workflow-stage-check-badge-${stage.spec.id}`}
+            >
+              {stage.checkPassed ? (
+                <CheckCircle2 size={12} aria-hidden="true" />
+              ) : (
+                <XCircle size={12} aria-hidden="true" />
+              )}
+              <span>
+                {stage.checkPassed
+                  ? t("workflows.detail.checkPassedBadge")
+                  : t("workflows.detail.checkFailedBadge")}
+              </span>
+            </span>
+            {stage.checkSummary && (
+              <Button
+                variant="ghost"
+                aria-expanded={checkLogExpanded}
+                onClick={() => setCheckLogExpanded((prev) => !prev)}
+              >
+                {checkLogExpanded ? (
+                  <ChevronUp size={13} aria-hidden="true" />
+                ) : (
+                  <ChevronDown size={13} aria-hidden="true" />
+                )}
+                <span>
+                  {checkLogExpanded
+                    ? t("workflows.detail.checkLogHide")
+                    : t("workflows.detail.checkLogShow")}
+                </span>
+              </Button>
+            )}
+          </div>
+          {checkLogExpanded && stage.checkSummary && (
+            <pre
+              className="workflow-stage-check-log"
+              data-testid={`workflow-stage-check-log-${stage.spec.id}`}
+            >
+              {stage.checkSummary}
+            </pre>
+          )}
+        </div>
       )}
 
       {advanceState.action && advanceState.canRun && (
@@ -425,10 +515,44 @@ function WorkflowStageCard({
           </Button>
         )}
 
+        {canRunStageCheck && (
+          <Button
+            variant="default"
+            title={
+              projectCheckCommand
+                ? t("workflows.detail.checkCommandHint", {
+                    command: projectCheckCommand,
+                  })
+                : undefined
+            }
+            disabled={checkingStageId !== null || advancingStageId !== null}
+            onClick={() => onRunStageCheck(stage.spec.id)}
+          >
+            {isChecking ? (
+              <Loader2
+                size={13}
+                className="workflow-spin-icon"
+                aria-hidden="true"
+              />
+            ) : (
+              <CheckCheck size={13} aria-hidden="true" />
+            )}
+            <span>
+              {isChecking
+                ? t("workflows.detail.runningCheck")
+                : t("workflows.detail.runCheckBtn")}
+            </span>
+          </Button>
+        )}
+
         {advanceState.action && (
           <Button
             variant={advanceState.canRun ? "primary" : "default"}
-            disabled={!advanceState.canRun || advancingStageId !== null}
+            disabled={
+              !advanceState.canRun ||
+              advancingStageId !== null ||
+              checkingStageId !== null
+            }
             onClick={() => onAdvance(stage.spec.id)}
           >
             <ActionIcon size={13} aria-hidden="true" />
@@ -457,6 +581,7 @@ export function WorkflowsView() {
   const loading = useWorkflowsStore((state) => state.loading);
   const loadWorkflows = useWorkflowsStore((state) => state.load);
   const advanceWorkflow = useWorkflowsStore((state) => state.advance);
+  const runStageCheck = useWorkflowsStore((state) => state.runStageCheck);
   const removeWorkflow = useWorkflowsStore((state) => state.remove);
   const tasks = useTasksStore((state) => state.tasks);
   const providers = useProvidersStore((state) => state.providers);
@@ -466,6 +591,10 @@ export function WorkflowsView() {
   const selectTask = useUiStore((state) => state.selectTask);
 
   const [advancingStageId, setAdvancingStageId] = useState<string | null>(null);
+  const [checkingStageId, setCheckingStageId] = useState<string | null>(null);
+  const [projectCheckCommand, setProjectCheckCommand] = useState<string | null>(
+    null,
+  );
   const [notesByStage, setNotesByStage] = useState<Record<string, string>>({});
   const [deleteDialogOpen, setDeleteDialogOpen] = useState(false);
   const [deleting, setDeleting] = useState(false);
@@ -498,6 +627,43 @@ export function WorkflowsView() {
     [workspaces],
   );
 
+  const activeWorkspace = activeWorkflow
+    ? workspacesById.get(activeWorkflow.workspaceId)
+    : undefined;
+  const isLocalProjectWorkflow = Boolean(
+    activeWorkflow &&
+      !isScratchWorkspace(activeWorkflow.workspaceId) &&
+      !activeWorkspace?.sshHostId,
+  );
+  const sampleCheckTaskId = useMemo(
+    () =>
+      activeWorkflow?.stages.find((stage) => Boolean(stage.taskId))?.taskId ??
+      null,
+    [activeWorkflow],
+  );
+
+  // Read-only probe of braid.json scripts.check availability; NEVER executes any script automatically.
+  useEffect(() => {
+    if (!isLocalProjectWorkflow || !sampleCheckTaskId) {
+      setProjectCheckCommand(null);
+      return;
+    }
+    let cancelled = false;
+    void api
+      .workspaceProjectConfig(sampleCheckTaskId)
+      .then((cfg) => {
+        if (!cancelled) {
+          setProjectCheckCommand(cfg?.checkCommand ?? null);
+        }
+      })
+      .catch(() => {
+        if (!cancelled) setProjectCheckCommand(null);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [isLocalProjectWorkflow, sampleCheckTaskId]);
+
   if (!activeWorkflow) {
     return <WorkflowLauncher />;
   }
@@ -528,6 +694,34 @@ export function WorkflowsView() {
       reportError(error);
     } finally {
       setAdvancingStageId(null);
+    }
+  }
+
+  async function handleRunStageCheck(stageId: string) {
+    if (
+      !activeWorkflow ||
+      checkingStageId !== null ||
+      advancingStageId !== null
+    ) {
+      return;
+    }
+    setCheckingStageId(stageId);
+    try {
+      const updated = await runStageCheck(activeWorkflow.id, stageId);
+      const stage = updated.stages.find((item) => item.spec.id === stageId);
+      const stageTitle = stage?.spec.title ?? stageId;
+      if (stage?.checkPassed) {
+        toast(t("workflows.detail.checkPassedToast", { stage: stageTitle }));
+      } else {
+        toast(
+          t("workflows.detail.checkFailedToast", { stage: stageTitle }),
+          "error",
+        );
+      }
+    } catch (error) {
+      reportError(error);
+    } finally {
+      setCheckingStageId(null);
     }
   }
 
@@ -632,7 +826,9 @@ export function WorkflowsView() {
                             providerNameById.get(stage.spec.provider) ??
                             stage.spec.provider
                           }
+                          projectCheckCommand={projectCheckCommand}
                           advancingStageId={advancingStageId}
+                          checkingStageId={checkingStageId}
                           noteValue={notesByStage[stage.spec.id] ?? ""}
                           onNoteChange={(value) =>
                             setNotesByStage((prev) => ({
@@ -642,6 +838,9 @@ export function WorkflowsView() {
                           }
                           onOpenTask={(taskId) => selectTask(taskId)}
                           onAdvance={(stageId) => void handleAdvance(stageId)}
+                          onRunStageCheck={(stageId) =>
+                            void handleRunStageCheck(stageId)
+                          }
                         />
                       );
                     })}

@@ -6373,7 +6373,17 @@ export function createMockApi(options?: MockApiOptions): BraidApi {
     },
     workspaceProjectConfig: async (taskId) => {
       const task = requireTask(taskId);
-      if (!task.worktree && taskId !== "task-idle-unread") return null;
+      const ws = workspaces.get(task.workspaceId);
+      const isWorkflowTask = [...workflows.values()].some((run) =>
+        run.stages.some((st) => st.taskId === taskId),
+      );
+      if (
+        !task.worktree &&
+        taskId !== "task-idle-unread" &&
+        !(isWorkflowTask && ws && !ws.sshHostId && !isScratchWorkspaceId(ws.id))
+      ) {
+        return null;
+      }
       return {
         sha256: "a".repeat(64),
         setupCommand: "pnpm install --frozen-lockfile",
@@ -6691,6 +6701,43 @@ export function createMockApi(options?: MockApiOptions): BraidApi {
         ? scratchWorkspace
         : requireWorkspace(input.workspaceId);
 
+      const sourceTaskId = input.sourceTaskId?.trim() || null;
+      let sourceTask: Task | null = null;
+      if (sourceTaskId) {
+        const found = tasks.get(sourceTaskId);
+        if (!found) {
+          throw makeError("not_found", `源会话任务 '${sourceTaskId}' 不存在。`);
+        }
+        if (found.archived) {
+          throw makeError(
+            "conflict",
+            "已归档的会话不能直接转入跨 Agent 协作流，请先取消归档。",
+          );
+        }
+        if (isMockTaskActive(found)) {
+          throw makeError(
+            "conflict",
+            "源会话正在运行或等待审批，请等待本轮结束后再转入协作流。",
+          );
+        }
+        if (found.status === "failed" || found.status === "cancelled") {
+          throw makeError(
+            "conflict",
+            "源会话处于失败或已取消状态，请先完成有效轮次后再转入协作流。",
+          );
+        }
+        const sourceWsId = isScratchWorkspaceId(found.workspaceId)
+          ? scratchWorkspace.id
+          : found.workspaceId;
+        if (sourceWsId !== ws.id) {
+          throw makeError(
+            "conflict",
+            "源会话与目标协作工作区不一致，请选择源会话所属的工作区。",
+          );
+        }
+        sourceTask = found;
+      }
+
       const seenIds = new Set<string>();
       const normalizedSpecs: WorkflowStageSpec[] = input.stages.map((spec) => {
         const id = spec.id.trim();
@@ -6698,11 +6745,11 @@ export function createMockApi(options?: MockApiOptions): BraidApi {
           throw makeError("conflict", `阶段 ID '${id}' 无效或重复。`);
         }
         seenIds.add(id);
-        validateMockWorkflowProvider(
-          spec.provider.trim(),
-          isScratch,
-          ws.sshHostId ?? null,
-        );
+        const readOnly = spec.readOnly ?? null;
+        const normalizedUseWorktree =
+          readOnly === true && spec.useWorktree === true
+            ? false
+            : (spec.useWorktree ?? null);
         return {
           ...spec,
           id,
@@ -6716,19 +6763,39 @@ export function createMockApi(options?: MockApiOptions): BraidApi {
           ],
           parallelGroup: spec.parallelGroup?.trim() || null,
           promptTemplate: spec.promptTemplate.trim(),
-          readOnly: spec.readOnly ?? null,
+          readOnly,
+          useWorktree: normalizedUseWorktree,
         };
       });
 
-      const entryStages = normalizedSpecs.filter(
+      const firstEntryIdx = normalizedSpecs.findIndex(
         (spec) => spec.dependsOn.length === 0,
       );
-      if (entryStages.length === 0) {
+      if (firstEntryIdx < 0) {
         throw makeError(
           "conflict",
           "协作流水线至少需要一个无前置依赖的首阶段。",
         );
       }
+
+      if (sourceTask) {
+        normalizedSpecs[firstEntryIdx] = {
+          ...normalizedSpecs[firstEntryIdx],
+          provider: sourceTask.provider,
+          model: sourceTask.model ?? null,
+          effort: sourceTask.effort ?? null,
+          useWorktree: Boolean(sourceTask.worktree),
+        };
+      }
+
+      normalizedSpecs.forEach((spec, idx) => {
+        if (sourceTask && idx === firstEntryIdx) return;
+        validateMockWorkflowProvider(
+          spec.provider,
+          isScratch,
+          ws.sshHostId ?? null,
+        );
+      });
 
       const now = Date.now();
       const templateId = input.templateId?.trim() || null;
@@ -6748,10 +6815,24 @@ export function createMockApi(options?: MockApiOptions): BraidApi {
         summaryExcerpt: null,
         error: null,
         runCount: 0,
+        checkPassed: null,
+        checkSummary: null,
       }));
 
-      for (const stage of stages) {
-        if (stage.spec.dependsOn.length > 0) continue;
+      stages.forEach((stage, idx) => {
+        if (stage.spec.dependsOn.length > 0) return;
+        if (sourceTask && idx === firstEntryIdx) {
+          stage.taskId = sourceTask.id;
+          stage.status = "completed";
+          stage.startedAt = sourceTask.createdAt;
+          stage.completedAt = sourceTask.updatedAt;
+          stage.runCount = 1;
+          stage.summaryExcerpt =
+            extractMockLatestReply(sourceTask.id) ??
+            sourceTask.lastActivity ??
+            null;
+          return;
+        }
         const promptText = [
           `# 跨 Agent 协作阶段：${stage.spec.title}`,
           `- 协作任务：${title}`,
@@ -6764,15 +6845,21 @@ export function createMockApi(options?: MockApiOptions): BraidApi {
         ]
           .filter(Boolean)
           .join("\n");
-        const effectivePolicy =
-          stage.spec.readOnly === true
-            ? "ask"
-            : (input.approvalPolicy ?? "ask");
+        const isReadOnly = stage.spec.readOnly === true;
+        const effectivePolicy = isReadOnly
+          ? "ask"
+          : (input.approvalPolicy ?? "ask");
+        const useWorktree =
+          !isReadOnly &&
+          stage.spec.useWorktree === true &&
+          !isScratch &&
+          ws.isGit;
         const task = createMockWorkflowTask(
           ws,
           title,
           stage.spec,
           effectivePolicy,
+          useWorktree,
           promptText,
           buildMockWorkflowStageReply(stage.spec, goal, 1),
         );
@@ -6782,7 +6869,7 @@ export function createMockApi(options?: MockApiOptions): BraidApi {
         stage.completedAt = task.updatedAt;
         stage.runCount = 1;
         stage.summaryExcerpt = extractMockLatestReply(task.id);
-      }
+      });
 
       const run: WorkflowRun = {
         id: ulid(),
@@ -6873,16 +6960,24 @@ export function createMockApi(options?: MockApiOptions): BraidApi {
 
       const nextRunNumber = target.runCount + 1;
       const upstreamBlocks = upstreamStages.map((up) => {
+        const upTask = up.taskId ? tasks.get(up.taskId) : undefined;
         const reply =
           (up.taskId ? extractMockLatestReply(up.taskId) : null) ??
           up.summaryExcerpt ??
           "（无摘录）";
         const diff = up.taskId ? diffsByTask.get(up.taskId) : undefined;
+        const wtNote = upTask?.worktree
+          ? `\n- 独立 Worktree 分支：\`${upTask.worktree.branch}\``
+          : "";
+        const checkNote =
+          up.checkPassed !== null && up.checkPassed !== undefined
+            ? `\n\n#### 上游阶段自动验收结果（braid.json scripts.check）\n- 验收状态：${up.checkPassed ? "通过" : "未通过"}${up.checkSummary ? `\n\`\`\`text\n${up.checkSummary}\n\`\`\`` : ""}`
+            : "";
         const filesNote =
           diff && diff.summaries.length > 0
             ? `\n改动文件：${diff.summaries.map((f) => f.path).join(", ")}`
             : "";
-        return `### ${up.spec.title}（${up.spec.provider}）\n${reply}${filesNote}`;
+        return `### ${up.spec.title}（${up.spec.provider}）${wtNote}\n${reply}${checkNote}${filesNote}`;
       });
       const note = input.customPrompt?.trim() || "";
       const promptText = [
@@ -6912,11 +7007,18 @@ export function createMockApi(options?: MockApiOptions): BraidApi {
         appendMockWorkflowTurn(existingTask, promptText, replyText);
         task = existingTask;
       } else {
+        const isReadOnly = target.spec.readOnly === true;
+        const useWorktree =
+          !isReadOnly &&
+          target.spec.useWorktree === true &&
+          !isScratch &&
+          ws.isGit;
         task = createMockWorkflowTask(
           ws,
           run.title,
           target.spec,
           "ask",
+          useWorktree,
           promptText,
           replyText,
         );
@@ -6927,6 +7029,8 @@ export function createMockApi(options?: MockApiOptions): BraidApi {
       target.completedAt = task.updatedAt;
       target.status = "completed";
       target.error = null;
+      target.checkPassed = null;
+      target.checkSummary = null;
       target.runCount = nextRunNumber;
       target.summaryExcerpt = extractMockLatestReply(task.id);
       run.updatedAt = now;
@@ -6970,7 +7074,8 @@ export function createMockApi(options?: MockApiOptions): BraidApi {
       const seenIds = new Set<string>();
       const normalizedStages: CustomWorkflowStageTemplate[] = input.stages.map(
         (stage, idx) => {
-          const id = stage.id.trim();
+          const raw = stage as Partial<CustomWorkflowStageTemplate>;
+          const id = typeof raw.id === "string" ? raw.id.trim() : "";
           if (!id) {
             throw makeError(
               "conflict",
@@ -6981,23 +7086,47 @@ export function createMockApi(options?: MockApiOptions): BraidApi {
             throw makeError("conflict", `存在重复的阶段 ID '${id}'。`);
           }
           seenIds.add(id);
-          const title = stage.title.trim();
+          const title = typeof raw.title === "string" ? raw.title.trim() : "";
           if (!title) {
             throw makeError("conflict", `第 ${idx + 1} 个阶段标题不能为空。`);
           }
+          const readOnly = Boolean(raw.readOnly);
+          const rawDeps = Array.isArray(raw.dependsOn) ? raw.dependsOn : [];
           return {
             id,
-            role: stage.role.trim() || "custom",
+            role:
+              typeof raw.role === "string" && raw.role.trim()
+                ? raw.role.trim()
+                : "custom",
             title,
-            readOnly: Boolean(stage.readOnly),
-            defaultProvider: stage.defaultProvider?.trim() || null,
-            defaultModel: stage.defaultModel?.trim() || null,
-            defaultEffort: stage.defaultEffort ?? null,
+            readOnly,
+            defaultProvider:
+              typeof raw.defaultProvider === "string" &&
+              raw.defaultProvider.trim()
+                ? raw.defaultProvider.trim()
+                : null,
+            defaultModel:
+              typeof raw.defaultModel === "string" && raw.defaultModel.trim()
+                ? raw.defaultModel.trim()
+                : null,
+            defaultEffort: raw.defaultEffort ?? null,
             dependsOn: [
-              ...new Set(stage.dependsOn.map((d) => d.trim()).filter(Boolean)),
+              ...new Set(
+                rawDeps
+                  .filter((d): d is string => typeof d === "string")
+                  .map((d) => d.trim())
+                  .filter(Boolean),
+              ),
             ],
-            parallelGroup: stage.parallelGroup?.trim() || null,
-            promptTemplate: stage.promptTemplate.trim(),
+            parallelGroup:
+              typeof raw.parallelGroup === "string" && raw.parallelGroup.trim()
+                ? raw.parallelGroup.trim()
+                : null,
+            promptTemplate:
+              typeof raw.promptTemplate === "string"
+                ? raw.promptTemplate.trim()
+                : "",
+            useWorktree: readOnly ? false : (raw.useWorktree ?? null),
           };
         },
       );
@@ -7070,6 +7199,125 @@ export function createMockApi(options?: MockApiOptions): BraidApi {
       if (!customWorkflowTemplates.delete(templateId)) {
         throw makeError("not_found", `自定义协作模板 '${templateId}' 不存在。`);
       }
+    },
+    workflowTemplateExport: async (templateId: string): Promise<string> => {
+      const tpl = customWorkflowTemplates.get(templateId);
+      if (!tpl) {
+        throw makeError("not_found", `自定义协作模板 '${templateId}' 不存在。`);
+      }
+      const payload: Record<string, unknown> = {
+        schemaVersion: 1,
+        kind: "braid-workflow-template",
+        name: tpl.name,
+        description: tpl.description,
+        stages: tpl.stages,
+      };
+      if (tpl.badge) payload.badge = tpl.badge;
+      return JSON.stringify(payload, null, 2);
+    },
+    workflowTemplateImport: async (
+      rawJson: string,
+    ): Promise<CustomWorkflowTemplate> => {
+      if (rawJson.length > 256 * 1024) {
+        throw makeError(
+          "conflict",
+          "导入的协作模板 JSON 体积超过 256 KiB 上限。",
+        );
+      }
+      const cleaned = rawJson.replace(/^\uFEFF/, "").trim();
+      if (!cleaned) {
+        throw makeError("conflict", "请先粘贴或选择要导入的协作模板 JSON。");
+      }
+      let parsed: Record<string, unknown>;
+      try {
+        const value = JSON.parse(cleaned) as unknown;
+        if (!value || typeof value !== "object" || Array.isArray(value)) {
+          throw new Error("expected JSON object");
+        }
+        parsed = value as Record<string, unknown>;
+      } catch (error) {
+        throw makeError(
+          "conflict",
+          `无法解析协作模板 JSON（请检查格式与必填字段）：${String(error)}`,
+        );
+      }
+      if (parsed.kind !== "braid-workflow-template") {
+        throw makeError(
+          "conflict",
+          `不支持的模板类型 '${String(parsed.kind ?? "")}'（期望 "braid-workflow-template"）。`,
+        );
+      }
+      if (parsed.schemaVersion !== 1) {
+        throw makeError(
+          "conflict",
+          `不支持的协作模板版本 schemaVersion=${String(parsed.schemaVersion ?? "")}（仅支持 v1）。`,
+        );
+      }
+      if (typeof parsed.name !== "string" || !Array.isArray(parsed.stages)) {
+        throw makeError("conflict", "模板 JSON 缺少必填字段 name 或 stages。");
+      }
+      return mockApi.workflowTemplateSave({
+        id: null,
+        name: parsed.name,
+        description:
+          typeof parsed.description === "string" ? parsed.description : "",
+        badge: typeof parsed.badge === "string" ? parsed.badge : null,
+        stages: parsed.stages as CustomWorkflowStageTemplate[],
+      });
+    },
+    workflowRunStageCheck: async (
+      workflowId: string,
+      stageId: string,
+    ): Promise<WorkflowRun> => {
+      const run = workflows.get(workflowId);
+      if (!run) {
+        throw makeError("not_found", `协作流水线 '${workflowId}' 不存在。`);
+      }
+      syncMockWorkflowRun(run);
+      const stage = run.stages.find((item) => item.spec.id === stageId);
+      if (!stage) {
+        throw makeError("not_found", `阶段 '${stageId}' 不存在。`);
+      }
+      if (!stage.taskId || stage.status === "pending") {
+        throw makeError(
+          "conflict",
+          `阶段「${stage.spec.title}」尚未启动，无法运行验收脚本。`,
+        );
+      }
+      const task = tasks.get(stage.taskId);
+      if (!task) {
+        throw makeError("not_found", `阶段关联任务 '${stage.taskId}' 不存在。`);
+      }
+      if (stage.status === "running" || isMockTaskActive(task)) {
+        throw makeError(
+          "conflict",
+          `阶段「${stage.spec.title}」仍在运行中，请等待完成后再运行验收。`,
+        );
+      }
+      const isScratch = isScratchWorkspaceId(run.workspaceId);
+      const ws = isScratch
+        ? scratchWorkspace
+        : requireWorkspace(run.workspaceId);
+      if (isScratch || ws.sshHostId) {
+        throw makeError(
+          "conflict",
+          "仅本地项目支持运行 braid.json 阶段验收脚本。",
+        );
+      }
+      const cfg = await mockApi.workspaceProjectConfig(task.id);
+      if (!cfg?.checkCommand) {
+        throw makeError(
+          "conflict",
+          "项目 braid.json 未配置 scripts.check 验收脚本。",
+        );
+      }
+      const shouldFail = run.goal.includes("FAIL_CHECK");
+      stage.checkPassed = !shouldFail;
+      stage.checkSummary = shouldFail
+        ? `未通过（exit 1，610ms）\n$ ${cfg.checkCommand}\nFAIL tests/auth.spec.ts — expected 200, received 401`
+        : `通过（exit 0，420ms）\n$ ${cfg.checkCommand}\n✓ 全部 24 条自动化检查通过（0 errors）`;
+      run.updatedAt = Date.now();
+      return structuredClone(run);
     },
     agentQualityReport: async (
       query: AgentQualityQuery,
@@ -7547,11 +7795,25 @@ export function createMockApi(options?: MockApiOptions): BraidApi {
     workflowTitle: string,
     spec: WorkflowStageSpec,
     approvalPolicy: CreateTaskInput["approvalPolicy"],
+    useWorktree: boolean,
     promptText: string,
     replyText: string,
   ): Task {
     const now = Date.now();
     const taskId = ulid();
+    const slug = taskId.slice(-8).toLowerCase();
+    const currentWsBranch = workspaceBranches.get(ws.id)?.current ?? "main";
+    const worktree =
+      useWorktree && !isScratchWorkspaceId(ws.id) && ws.isGit
+        ? {
+            path: ws.sshHostId
+              ? `/home/dev/.local/share/braid/worktrees/${ws.name}-${slug}/wf-${spec.id}-${slug}`
+              : `C:\\Users\\demo\\AppData\\Local\\Braid\\worktrees\\${ws.name}-${slug}\\wf-${spec.id}-${slug}`,
+            branch: `braid/wf-${spec.id}-${slug}`,
+            baseBranch: currentWsBranch,
+            baseCommit: "a1b2c3d4",
+          }
+        : null;
     const models =
       seed.modelsByProvider[providerKind(spec.provider)] ??
       seed.modelsByProvider.mock;
@@ -7570,8 +7832,8 @@ export function createMockApi(options?: MockApiOptions): BraidApi {
       approvalPolicy,
       status: "idle",
       unread: false,
-      cwd: ws.path,
-      worktree: null,
+      cwd: worktree?.path ?? ws.path,
+      worktree,
       providerSessionId: `mock-wf-${taskId.slice(-6)}`,
       diffStats: { files: 0, additions: 0, deletions: 0 },
       pinned: false,
