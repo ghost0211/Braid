@@ -646,6 +646,7 @@ export function PromptEditor({
         onCompositionStart={() => setComposing(true)}
         onCompositionEnd={() => setComposing(false)}
         onChange={(event) => {
+          if (readOnly) return;
           resetHistoryNav();
           const { value, selectionStart } = event.currentTarget;
           update((current) => ({ ...current, text: value }));
@@ -655,6 +656,7 @@ export function PromptEditor({
         }}
         onKeyDown={keyDown}
         onPaste={(event) => {
+          if (readOnly) return;
           resetHistoryNav();
           const images = Array.from(event.clipboardData.files).filter((file) =>
             file.type.startsWith("image/"),

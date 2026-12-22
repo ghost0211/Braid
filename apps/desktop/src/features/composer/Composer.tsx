@@ -15,7 +15,7 @@ import {
   Pencil,
   X,
 } from "lucide-react";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
   Button,
   DropdownMenu,
@@ -155,6 +155,7 @@ function TaskComposer({ task }: { task: Task }) {
     value: Effort | null;
   } | null>(null);
   const [steering, setSteering] = useState(false);
+  const steeringRef = useRef(false);
   const [steerableTurn, setSteerableTurn] = useState<string | null>(null);
   // Bind the control to the visible turn, even if the task starts a new turn
   // before the capability probe or the steer RPC returns.
@@ -184,26 +185,28 @@ function TaskComposer({ task }: { task: Task }) {
   }, [task.id, visibleTurn]);
 
   async function steer() {
+    const liveDraft = useDraftsStore.getState().drafts[task.id] ?? draft;
     if (
       !visibleTurn ||
       steerableTurn !== visibleTurn ||
-      steering ||
-      draft.images.length > 0 ||
-      draft.files?.length ||
-      !draft.text.trim() ||
-      draft.text.trimStart().startsWith("/")
+      steeringRef.current ||
+      liveDraft.images.length > 0 ||
+      liveDraft.files?.length ||
+      !liveDraft.text.trim() ||
+      liveDraft.text.trimStart().startsWith("/")
     )
       return;
-    const expectedDraft = draft;
-    const text = draft.text;
+    const text = liveDraft.text;
+    steeringRef.current = true;
     setSteering(true);
     setError("");
     try {
       await api.taskSteer(task.id, visibleTurn, text);
-      useDraftsStore.getState().clear(task.id, expectedDraft);
+      useDraftsStore.getState().clear(task.id, liveDraft);
     } catch (failure) {
       setError(t("composer.task.steerFailed", { error: promptError(failure) }));
     } finally {
+      steeringRef.current = false;
       setSteering(false);
     }
   }
@@ -323,16 +326,21 @@ function TaskComposer({ task }: { task: Task }) {
   }
 
   async function submit(next: PromptDraft) {
-    if (!task.archived && next.images.length === 0 && !next.files?.length) {
-      const btw = parseBtwCommand(next.text);
+    const liveDraft = useDraftsStore.getState().drafts[task.id] ?? next;
+    if (
+      !task.archived &&
+      liveDraft.images.length === 0 &&
+      !liveDraft.files?.length
+    ) {
+      const btw = parseBtwCommand(liveDraft.text);
       if (btw) {
         setError("");
-        useDraftsStore.getState().clear(task.id, next);
+        useDraftsStore.getState().clear(task.id, liveDraft);
         triggerSideQuestion(task.id, btw.question);
         return;
       }
     }
-    if (hasPendingPromptQuestion && next.images.length > 0) {
+    if (hasPendingPromptQuestion && liveDraft.images.length > 0) {
       setError(t("composer.question.imageBlocked"));
       return;
     }
@@ -340,28 +348,33 @@ function TaskComposer({ task }: { task: Task }) {
     const latest = useTasksStore
       .getState()
       .tasks.find(({ id }) => id === task.id);
-    if (store.direct[task.id]) return;
+    if (store.direct[task.id] || steeringRef.current) return;
 
     const pendingComments =
       useReviewCommentsStore.getState().byTask[task.id] ??
       EMPTY_REVIEW_COMMENTS;
     const sentCommentIds = pendingComments.map((item) => item.id);
     const commentsBlock = formatReviewCommentsForPrompt(pendingComments);
-    const mergedText = [next.text.trim(), commentsBlock]
+    const mergedText = [liveDraft.text.trim(), commentsBlock]
       .filter(Boolean)
       .join("\n\n");
     const effectiveDraft: PromptDraft = commentsBlock
-      ? { ...next, text: mergedText }
-      : next;
+      ? { ...liveDraft, text: mergedText }
+      : liveDraft;
 
     setError("");
     try {
-      const accepted =
-        latest && canPrompt(latest.status) && !store.queues[task.id]
-          ? await store.sendDirect(task.id, effectiveDraft)
-          : store.enqueue(task.id, effectiveDraft);
+      const useDirect = Boolean(
+        latest && canPrompt(latest.status) && !store.queues[task.id],
+      );
+      let accepted = useDirect
+        ? await store.sendDirect(task.id, effectiveDraft)
+        : store.enqueue(task.id, effectiveDraft);
+      if (!accepted && useDirect && !useQueueStore.getState().direct[task.id]) {
+        accepted = useQueueStore.getState().enqueue(task.id, effectiveDraft);
+      }
       if (accepted) {
-        useDraftsStore.getState().clear(task.id, next);
+        useDraftsStore.getState().clear(task.id, liveDraft);
         if (sentCommentIds.length > 0) {
           useReviewCommentsStore
             .getState()
@@ -648,7 +661,11 @@ function TaskComposer({ task }: { task: Task }) {
         sending={sendingDirect}
         kind="task"
         draft={draft}
-        update={(change) => useDraftsStore.getState().update(task.id, change)}
+        update={(change) => {
+          if (useQueueStore.getState().direct[task.id] || steeringRef.current)
+            return;
+          useDraftsStore.getState().update(task.id, change);
+        }}
         workspaceId={isScratch ? null : task.workspaceId}
         cwd={task.cwd}
         imageSupport={imageSupport && !hasPendingPromptQuestion}
@@ -663,6 +680,7 @@ function TaskComposer({ task }: { task: Task }) {
             : undefined
         }
         disabled={!editable || changingModel || changingPolicy || sendingDirect}
+        readOnly={sendingDirect || steering}
         onSteer={
           visibleTurn && steerableTurn === visibleTurn ? steer : undefined
         }

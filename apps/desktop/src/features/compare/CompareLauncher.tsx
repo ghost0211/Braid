@@ -428,13 +428,14 @@ export function CompareLauncher() {
 
   async function handleSubmit(nextDraft: PromptDraft) {
     if (creatingRef.current || slots.length < 2) return;
-    if (buildPrompt(nextDraft).length === 0) return;
+    const liveDraft = useDraftsStore.getState().drafts[draftId] ?? nextDraft;
+    if (buildPrompt(liveDraft).length === 0) return;
     creatingRef.current = true;
     setPending(true);
     setError("");
-    let prepared = nextDraft;
+    let prepared = liveDraft;
     try {
-      prepared = await prepareDraftForSshHost(nextDraft, sshHostId, {
+      prepared = await prepareDraftForSshHost(liveDraft, sshHostId, {
         onProgress: (updated) => {
           prepared = updated;
         },
@@ -454,10 +455,10 @@ export function CompareLauncher() {
           label: slot.label,
         })),
       });
-      useDraftsStore.getState().clear(draftId, nextDraft);
+      useDraftsStore.getState().clear(draftId, liveDraft);
       selectComparison(comparison.id);
     } catch (failure) {
-      if (prepared !== nextDraft) {
+      if (prepared !== liveDraft) {
         useDraftsStore
           .getState()
           .update(draftId, (current) =>
@@ -754,9 +755,10 @@ export function CompareLauncher() {
               workspaceId={workspace?.id ?? null}
               imageSupport={anyImageSupport}
               draft={draft}
-              update={(change) =>
-                useDraftsStore.getState().update(draftId, change)
-              }
+              update={(change) => {
+                if (creatingRef.current) return;
+                useDraftsStore.getState().update(draftId, change);
+              }}
               disabled={readyProviders.length === 0 || slots.length < 2}
               readOnly={pending}
               onSubmit={(next) => void handleSubmit(next)}

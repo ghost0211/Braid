@@ -37,3 +37,27 @@ test("only clears the submitted snapshot when newer typing exists", () => {
   clear("task-a", submitted);
   expect(useDraftsStore.getState().drafts["task-a"]?.text).toBe("新增文字");
 });
+
+test("ignores no-op updates and clears content-equivalent draft copies", () => {
+  const { update, clear } = useDraftsStore.getState();
+  update("task-a", (draft) => ({
+    ...draft,
+    text: "你好世界",
+    files: [{ id: "f1", path: "src/app.ts", name: "app.ts" }],
+  }));
+  const first = useDraftsStore.getState().drafts["task-a"];
+  expect(first).toBeDefined();
+
+  // Identical text/attachments update must keep the exact same object reference.
+  update("task-a", (draft) => ({ ...draft, text: "你好世界" }));
+  expect(useDraftsStore.getState().drafts["task-a"]).toBe(first);
+
+  // Even when clear receives a structurally equal copy (different reference), it still clears.
+  const clonedCopy = {
+    text: "你好世界",
+    images: [],
+    files: [{ id: "f1", path: "src/app.ts", name: "app.ts" }],
+  };
+  clear("task-a", clonedCopy);
+  expect(useDraftsStore.getState().drafts["task-a"]).toBeUndefined();
+});

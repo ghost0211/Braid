@@ -2969,3 +2969,89 @@ test("WP-125 Composer avoids re-rendering on streaming deltas while keeping Arro
   fireEvent.keyDown(input, { key: "ArrowUp" });
   expect(input.value).toBe("历史提问 120");
 });
+
+test("locks composer readOnly during in-flight sendDirect so stray edits cannot leave sent text behind", async () => {
+  const task = await api.taskCreate({
+    workspaceId: SCRATCH_WORKSPACE_ID,
+    provider: "agy",
+    model: null,
+    mode: null,
+    effort: null,
+    approvalPolicy: "ask",
+    useWorktree: false,
+    title: "发送中锁定输入框测试",
+    initialPrompt: [],
+  });
+  useTasksStore.setState({ tasks: [{ ...task, status: "idle" }], ready: true });
+  useUiStore.getState().selectTask(task.id);
+
+  let resolveSend!: (turnId: string) => void;
+  const promptSpy = vi
+    .spyOn(api, "taskPrompt")
+    .mockReturnValueOnce(
+      new Promise<string>((resolve) => {
+        resolveSend = resolve;
+      }),
+    )
+    .mockRejectedValueOnce(new Error("网络中断"));
+
+  try {
+    render(
+      <TooltipProvider>
+        <Composer />
+      </TooltipProvider>,
+    );
+
+    const input = await screen.findByRole<HTMLTextAreaElement>(
+      "textbox",
+      { name: "继续输入" },
+      waitOptions,
+    );
+    type(input, "待发送消息");
+    expect(input.value).toBe("待发送消息");
+
+    // Pressing Enter starts sendDirect and immediately locks input readOnly.
+    enter(input);
+    await waitFor(() => expect(input.readOnly).toBe(true), waitOptions);
+
+    // Stray change / IME / ArrowUp events while sendDirect is in flight must not corrupt the draft.
+    fireEvent.change(input, {
+      target: { value: "待发送消息 ", selectionStart: 6, selectionEnd: 6 },
+    });
+    fireEvent.keyDown(input, { key: "ArrowUp" });
+    expect(useDraftsStore.getState().drafts[task.id]?.text).toBe("待发送消息");
+
+    // Once taskPrompt resolves, the draft is guaranteed to clear and input unlocks.
+    await act(async () => {
+      resolveSend("turn-sent-1");
+      await Promise.resolve();
+    });
+    await waitFor(() => {
+      expect(input.value).toBe("");
+      expect(input.readOnly).toBe(false);
+    }, waitOptions);
+    expect(useDraftsStore.getState().drafts[task.id]).toBeUndefined();
+
+    // On send failure, input unlocks and preserves the unsent draft cleanly.
+    act(() => {
+      const current = useTasksStore
+        .getState()
+        .tasks.find(({ id }) => id === task.id);
+      if (current) {
+        useTasksStore.getState().upsert({
+          ...current,
+          status: "idle",
+          lastEventSeq: current.lastEventSeq + 1,
+        });
+      }
+    });
+    type(input, "失败保留文本");
+    enter(input);
+    await screen.findByText(/无法发送消息/, {}, waitOptions);
+    expect(input.readOnly).toBe(false);
+    expect(input.value).toBe("失败保留文本");
+    expect(promptSpy).toHaveBeenCalledTimes(2);
+  } finally {
+    promptSpy.mockRestore();
+  }
+});

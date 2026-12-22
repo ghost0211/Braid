@@ -316,7 +316,8 @@ export function NewTaskView() {
 
   async function submit(next: PromptDraft, keepOpen: boolean) {
     if (!provider || creating.current) return;
-    if (!hasPrompt(next)) return;
+    const liveDraft = useDraftsStore.getState().drafts[draftId] ?? next;
+    if (!hasPrompt(liveDraft)) return;
     creating.current = true;
     setPending(true);
     setError("");
@@ -327,19 +328,22 @@ export function NewTaskView() {
       provider.id,
       workspaces,
     );
-    let prepared = next;
-    const needsUpload = hasPendingSshLocalAttachments(next, targetSshHostId);
+    let prepared = liveDraft;
+    const needsUpload = hasPendingSshLocalAttachments(
+      liveDraft,
+      targetSshHostId,
+    );
     if (needsUpload) setUploading(true);
     try {
       if (needsUpload) {
-        prepared = await prepareDraftForSshHost(next, targetSshHostId, {
+        prepared = await prepareDraftForSshHost(liveDraft, targetSshHostId, {
           onProgress: (updated) => {
             prepared = updated;
           },
         });
         setUploading(false);
       } else {
-        prepared = resolveDraftPathsSync(next, targetSshHostId);
+        prepared = resolveDraftPathsSync(liveDraft, targetSshHostId);
       }
       const initialPrompt = buildPrompt(prepared);
       if (!initialPrompt.length) return;
@@ -357,9 +361,9 @@ export function NewTaskView() {
         initialPrompt,
       });
       useTasksStore.getState().upsert(task);
-      useDraftsStore.getState().clear(draftId, next);
-      if (next.text.trim()) {
-        setRecentPrompts((prev) => recordNewTaskHistory(prev, next.text));
+      useDraftsStore.getState().clear(draftId, liveDraft);
+      if (liveDraft.text.trim()) {
+        setRecentPrompts((prev) => recordNewTaskHistory(prev, liveDraft.text));
       }
       const ui = useUiStore.getState();
       if (
@@ -370,7 +374,7 @@ export function NewTaskView() {
       )
         ui.selectTask(task.id);
     } catch (failure) {
-      if (prepared !== next) {
+      if (prepared !== liveDraft) {
         useDraftsStore
           .getState()
           .update(draftId, (current) =>
@@ -480,7 +484,10 @@ export function NewTaskView() {
           history={recentPrompts}
           historyKey={draftId}
           draft={draft}
-          update={(change) => useDraftsStore.getState().update(draftId, change)}
+          update={(change) => {
+            if (creating.current) return;
+            useDraftsStore.getState().update(draftId, change);
+          }}
           disabled={!provider}
           readOnly={pending}
           onSubmit={(next, keepOpen) => void submit(next, keepOpen)}
