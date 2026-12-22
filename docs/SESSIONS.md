@@ -45,6 +45,8 @@
 | v0.6.0-W4 | 4（并行） | WP-117、WP-118、WP-119、WP-120 | 已全部合入本地 `main` 并通过全量 `pnpm check`（73 文件 616 前端用例 + Rust 全 workspace 与 CI 空环境回归；契约 `v1.41` / `v1.42` / `v1.43`） |
 | v0.6.0-Skins | 2（串行） | WP-121 → WP-122 | 全部合入本地 `main` 并通过全量 `pnpm check`（75 文件 627 前端用例 + Rust 全 workspace 与 CI 空环境回归；契约 `v1.44` / `v1.45`） |
 | v0.6.2-Polish | 4（并行） | WP-123、WP-124、WP-125、WP-126 | 已全部零冲突合入 `main` 并清理 worktree（SSH 文档自动上传契约 `v1.46`、额度空档核验忽略、长会话发送卡顿根治、六大工作区视觉风格统一与看板表格排版修复） |
+| v0.6.3–v0.6.4 | 2（市场皮肤） | WP-127、WP-128 | 已全部合入并推送 `origin/main`（`v0.6.4` 已发布；官方皮肤市场扩至 15 套，含模型选择器 SSH 标签页、自定义协作模板 `v1.47`、壁纸毛玻璃透底与单极性皮肤主题锁定） |
+| v0.7.0-W1 | 4（零冲突并行） | WP-129、WP-130、WP-131、WP-132 | 进行中（基于最新 `main` 创建 4 路独立 worktree，详见第 38 节直接复制提示词） |
 
 建议同时运行的开发会话不超过 5 个，否则合并与审阅跟不上。agy 与 Codex 桌面版可以混用来分摊配额，任务卡对工具没有要求。
 
@@ -165,6 +167,12 @@ git worktree add ..\Braid-wp15 -b wp/15-shell main
 | WP-124 | `/home/chentao/projects/Braid-wp124` | `wp/124-usage-gap-filter` |
 | WP-125 | `/home/chentao/projects/Braid-wp125` | `wp/125-long-session-perf` |
 | WP-126 | `/home/chentao/projects/Braid-wp126` | `wp/126-unified-workspace-chrome` |
+| WP-127 | `/home/chentao/projects/Braid-wp127` | `wp/127-skin-marketplace` |
+| WP-128 | `/home/chentao/projects/Braid-wp128` | `wp/128-anime-skins` |
+| WP-129 | `/home/chentao/projects/Braid-wp129` | `wp/129-skin-expressive` |
+| WP-130 | `/home/chentao/projects/Braid-wp130` | `wp/130-multi-model-arena` |
+| WP-131 | `/home/chentao/projects/Braid-wp131` | `wp/131-universal-btw` |
+| WP-132 | `/home/chentao/projects/Braid-wp132` | `wp/132-workflows-advanced` |
 
 每个 worktree 有独立的 `node_modules` 和 Rust `target`，首次构建较慢，也较占磁盘。
 
@@ -2911,4 +2919,91 @@ WP-46（SSH 远程 Agent 与完整远程工作区）已合入 `main` 并全绿�
 - 设计系统与测试兼容红线：所有样式 100% 仅使用 styles/tokens.css 变量（零硬编码色值），深浅双主题与皮肤毛玻璃自然兼容；保留既有 ARIA 角色、label 与测试语义，确保 tokens.test.ts、i18n.test.ts、a11y.test.tsx、BoardView/compare/workflows/schedules/UsageDashboardView/App 测试全绿。
 - 不要推送远端、不要合并 main、不要打 tag；按阶段在本分支提交。
 - 完成后补全 WorkspaceHeader 与看板表格防换行/防裁切及统一侧栏样式单测，运行完整 pnpm check 全绿，编写 docs/handoff/WP-126.md，向我汇报分支名、验收摘要与遗留问题。
+```
+
+## 38. `v0.7.0-W1` 皮肤进阶、多模型竞技场、通用 `/btw` 与协作流进阶（4 路独立 worktree 并行，零业务文件冲突）
+
+四路任务已按文件边界与协议模块彻底隔离（`WP-129` 独占 `skins.rs` + `features/skins/**` + `FolderIcons.tsx` + `status.tsx` + `AppShell.tsx`、`WP-130` 独占 `compare.rs` + `features/compare/**`、`WP-131` 独占新 `side_question.rs` + `SideQuestion.tsx` + `ConversationHeader.tsx` + `Composer.tsx`、`WP-132` 独占 `workflow.rs` + `features/workflows/**` + `TaskRow.tsx`），均严守零 SQLite 迁移、零新增依赖、不触碰 `ipc.rs`/`events.rs`。直接按对应目录打开 4 个会话并粘贴下方提示词即可同时并行开发：
+
+### WP-129 皮肤引擎进阶表达力（工作区 `/home/chentao/projects/Braid-wp129`）
+
+```text
+你负责 Braid 项目的工作包 WP-129（皮肤引擎进阶表达力：1. 会话执行中 6 种动效 spinner/pulse/orbit/wave/beam/sparkle + statusRunning 图标插槽；2. 项目文件夹 4 种样式与 4 枚自定义图标插槽 folderClosed/folderOpen/folderRemote/folderScheduled；3. 左侧 Dock 栏 5 种风格与补齐底部 navThemeToggle/navQuota 实现 10 槽全量自定义图标；4. 零脚本 GPU 动态背景 aurora/particles/petals/grid/ripples 与安全 .gif 动图放行；5. 可视化皮肤工坊动效/样式编辑实时预览与社区商店大图预览弹窗）。
+当前工作区是该工作包专用的 git worktree（/home/chentao/projects/Braid-wp129），分支 wp/129-skin-expressive，已基于最新 main，兼容追加契约 v1.48（仅修改独立模块 crates/braid-protocol/src/skins.rs 与 export-types.rs），零 SQLite 迁移、零新增依赖。请不要自动派生子代理。
+
+开工前：
+1. 阅读 AGENTS.md、docs/02-architecture.md、docs/03-ui-design.md、docs/tasks/WP-129-skin-expressive.md。
+2. 查看关键源码：
+   - Rust：crates/braid-protocol/src/{skins.rs, bin/export-types.rs}、crates/braid-core/src/{skins.rs, skin_store.rs}
+   - 前端：apps/desktop/src/stores/skins.ts、apps/desktop/src/features/skins/{runtime.ts, SkinIcon.tsx, SkinsSection.tsx, SkinStudioDialog.tsx, skins.css}、apps/desktop/src/features/sidebar/FolderIcons.tsx、apps/desktop/src/components/ui/status.tsx、apps/desktop/src/app/AppShell.tsx
+3. 读完任务卡和相关源码后直接连续推进实现，无需停下来等确认。
+
+规则与红线：
+- 严格守住任务卡第 2 节文件边界：绝不修改 ipc.rs、events.rs、workflow.rs、compare_verify.rs、braid-store/**、session.rs、compare.rs、features/{compare,workflows,conversation,composer}/**、TaskRow.tsx、docs/STATUS.md 及依赖文件；修改 AppShell.tsx 时仅挂载 <SkinDynamicBackdrop /> 与底部 2 枚 Dock <SkinIcon>，保持既有主题锁定逻辑。
+- 安全与无障碍红线：绝对零皮肤 JS 执行；.gif 严格校验 GIF87a/GIF89a 文件头与体积上限（单图 <= 8 MiB、总包 <= 25 MiB）；动态背景与执行动效在 prefers-reduced-motion: reduce 或窗口失焦时自动暂停/退化；CSS 100% 仅使用 styles/tokens.css 变量。
+- 契约变更后务必运行 pnpm gen:types 并在 docs/contracts/CHANGELOG.md 末尾追加 v1.48；若升级 2–3 套社区样例皮肤，务必运行 node scripts/build-skin-marketplace.mjs 并确保 cargo test -p braid-core --lib skin_store 全绿。
+- 不要推送远端、不要合并 main、不要打 tag；按阶段在本分支提交。
+- 完成后补全 Rust 与前端专项单测，运行完整 pnpm check 全绿，编写 docs/handoff/WP-129.md，向我汇报分支名、验收摘要与遗留问题。
+```
+
+### WP-130 多模型对比分屏竞技场升级（工作区 `/home/chentao/projects/Braid-wp130`）
+
+```text
+你负责 Braid 项目的工作包 WP-130（多模型对比分屏竞技场升级：1. 后端与 Mock 放宽候选上限至 2–8 并保障多候选同基线并发创建与回滚；2. 新建对比页支持「同 Agent 批量多模型快选」一键追加多个模型；3. 弹性分屏布局切换——并排滚动 2/3/4 列与多行网格、单列聚焦放大与 Esc 退出、候选列隐藏/恢复、基准列固定置左、同步滚动开关；4. 候选 1–5 星快速评分与评测备注持久化（兼容盲评模式）及一键导出干净 Markdown 评测报告）。
+当前工作区是该工作包专用的 git worktree（/home/chentao/projects/Braid-wp130），分支 wp/130-multi-model-arena，已基于最新 main，零契约变更、零 SQLite 迁移、零新增依赖。请不要自动派生子代理。
+
+开工前：
+1. 阅读 AGENTS.md、docs/03-ui-design.md、docs/tasks/WP-130-multi-model-arena.md。
+2. 查看关键源码：
+   - Rust：crates/braid-core/src/compare.rs
+   - 前端：apps/desktop/src/lib/ipc/mock.ts（仅 compareCreate 处）、apps/desktop/src/stores/compare.ts、apps/desktop/src/features/compare/{CompareLauncher.tsx, CompareView.tsx, CompareColumn.tsx, CompareVerifyBar.tsx, compare.css, compare.test.tsx}
+3. 读完任务卡和相关源码后直接连续推进实现，无需停下来等确认。
+
+规则与红线：
+- 严格守住任务卡第 2 节文件边界：绝不修改 braid-protocol/**、packages/protocol-ts/**、braid-store/**、session.rs、skins.rs、workflow.rs、core.rs、features/{skins,workflows,conversation,composer,sidebar}/**、AppShell.tsx、docs/STATUS.md 及依赖文件。
+- 设计与体验红线：这是面向同一任务多模型能力横评的竞技场升级，不是通用异任务分屏；CSS 100% 仅使用 styles/tokens.css 变量并自然兼容深浅主题与皮肤毛玻璃；评分/备注按 comparisonId 隔离落盘且删除对比时同步清理；盲评模式下隐藏真实模型身份直到揭晓。
+- 不要推送远端、不要合并 main、不要打 tag；按阶段在本分支提交。
+- 完成后补全 Rust 6–8 候选并发/超限/回滚单测与前端批量选模型/布局切换/聚焦/隐藏/固定/评分/导出专项单测，运行完整 pnpm check 全绿，编写 docs/handoff/WP-130.md，向我汇报分支名、验收摘要与遗留问题。
+```
+
+### WP-131 全 Agent 通用 `/btw` 旁路提问（工作区 `/home/chentao/projects/Braid-wp131`）
+
+```text
+你负责 Braid 项目的工作包 WP-131（全 Agent 通用 /btw 旁路提问：1. 新增独立协议模块 side_question.rs 契约 v1.49 与 task_side_question_v2，保持旧 task_side_question 完全兼容；2. 新建 crates/braid-core/src/side_question.rs 双轨引擎——优先原生 mcode/session/btw，无原生/休眠/切其他 Agent 时走隔离只读一次性临时会话，有界 6,000 字符上下文快照、强制 Ask 自动拒签审批、90s 超时与退出必 shutdown()、绝不污染主会话与阻塞主轮次；3. 前端全 Agent 顶栏开放旁路提问入口，支持 Composer 输入框键入 /btw <问题> 即刻直达旁路提问而不入队/不打断运行中主轮次，展示 10 条会话历史、Markdown 渲染、模式徽章与可选切 Agent 答疑）。
+当前工作区是该工作包专用的 git worktree（/home/chentao/projects/Braid-wp131），分支 wp/131-universal-btw，已基于最新 main，兼容追加契约 v1.49（独立模块 side_question.rs），零 SQLite 迁移、零新增依赖。请不要自动派生子代理。
+
+开工前：
+1. 阅读 AGENTS.md、docs/02-architecture.md、docs/03-ui-design.md、docs/tasks/WP-131-universal-btw.md。
+2. 查看关键源码：
+   - Rust：crates/braid-protocol/src/{lib.rs, bin/export-types.rs}、crates/braid-core/src/{lib.rs, core.rs, session.rs}、apps/desktop/src-tauri/src/commands/mod.rs
+   - 前端：apps/desktop/src/lib/ipc/{types.ts, tauri.ts, mock.ts}、apps/desktop/src/features/conversation/{SideQuestion.tsx, side-question.css, ConversationHeader.tsx, ConversationHeader.test.tsx}、apps/desktop/src/features/composer/Composer.tsx
+3. 读完任务卡和相关源码后直接连续推进实现，无需停下来等确认。
+
+规则与红线：
+- 严格守住任务卡第 2 节文件边界：绝不修改 ipc.rs、events.rs、skins.rs、workflow.rs、braid-store/**、skins.rs/compare.rs/workflow.rs（braid-core）、features/{skins,compare,workflows,sidebar}/**、AppShell.tsx、docs/STATUS.md 及依赖文件；修改 session.rs 时仅增供 side_question.rs 读取活跃句柄的极简只读辅助方法，严禁改动主轮次/流式/审批核心逻辑。
+- 安全与隔离红线：隔离只读路径绝不向 SQLite tasks/turns/events 写入任何记录、绝不持有主任务锁、审批回调一律自动拒绝、无论成功/报错/超时都必须调用 session.shutdown() 杜绝僵尸进程泄漏；校验 SSH/本地主机隔离。
+- 契约变更后务必运行 pnpm gen:types 并在 docs/contracts/CHANGELOG.md 末尾追加 v1.49。
+- 不要推送远端、不要合并 main、不要打 tag；按阶段在本分支提交。
+- 完成后补全 Rust 双轨/隔离/拒签/防泄漏/主机校验离线单测与前端全 Agent 入口及 Composer /btw 拦截单测，运行完整 pnpm check 全绿，编写 docs/handoff/WP-131.md，向我汇报分支名、验收摘要与遗留问题。
+```
+
+### WP-132 跨 Agent 协作流（Workflows）与编排进阶（工作区 `/home/chentao/projects/Braid-wp132`）
+
+```text
+你负责 Braid 项目的工作包 WP-132（跨 Agent 协作流与编排进阶：1. 自定义协作模板便携 JSON 导出与安全导入——复用 DAG 无环与上限校验、分配新 ULID 绝不覆盖旧模板；2. 单会话一键「转入跨 Agent 协作流」——CreateWorkflowRunInput 新增 source_task_id 将已有空闲会话直接作为 Stage 1 已完成节点复用成果不重复提问，并在 WorkflowLauncher 下拉选择器 + 侧栏 TaskRow 右键菜单提供双入口；3. 阶段级独立 Git Worktree 隔离开关与只读保护联动；4. 显式人工触发阶段 braid.json scripts.check 自动验收，将 check_passed/check_summary 持久化展示并自动注入下游阶段提示词）。
+当前工作区是该工作包专用的 git worktree（/home/chentao/projects/Braid-wp132），分支 wp/132-workflows-advanced，已基于最新 main，兼容追加契约 v1.50（仅修改独立模块 crates/braid-protocol/src/workflow.rs 与 export-types.rs），零 SQLite 迁移、零新增依赖。请不要自动派生子代理。
+
+开工前：
+1. 阅读 AGENTS.md、docs/02-architecture.md、docs/03-ui-design.md、docs/tasks/WP-132-workflows-advanced.md。
+2. 查看关键源码：
+   - Rust：crates/braid-protocol/src/{workflow.rs, bin/export-types.rs}、crates/braid-core/src/{workflow.rs, project_hooks.rs, core.rs}、apps/desktop/src-tauri/src/commands/{workflow.rs, mod.rs}
+   - 前端：apps/desktop/src/lib/ipc/{types.ts, tauri.ts, mock.ts}、apps/desktop/src/stores/workflows.ts、apps/desktop/src/features/workflows/{templates.ts, WorkflowLauncher.tsx, WorkflowsView.tsx, WorkflowTemplateEditorDialog.tsx, workflows.css, workflows.test.tsx}、apps/desktop/src/features/sidebar/TaskRow.tsx
+3. 读完任务卡和相关源码后直接连续推进实现，无需停下来等确认。
+
+规则与红线：
+- 严格守住任务卡第 2 节文件边界：绝不修改 ipc.rs、events.rs、skins.rs、side_question.rs、braid-store/**、session.rs、skins.rs/compare.rs（braid-core）、features/{skins,compare,conversation,composer}/**、AppShell.tsx、FolderIcons.tsx、docs/STATUS.md 及依赖文件；修改 TaskRow.tsx 时仅追加右键菜单「转入跨 Agent 协作」项。
+- 正确性与安全红线：阶段验收必须复用 project_hooks::run_project_script 并在用户显式点击按钮时执行（严禁静默自动跑命令）；source_task_id 必须校验任务存在、未归档、非运行态且同工作区，且绝不向原会话重复发首轮提示词；CSS 100% 仅使用 styles/tokens.css 变量并兼容皮肤毛玻璃。
+- 契约变更后务必运行 pnpm gen:types 并在 docs/contracts/CHANGELOG.md 末尾追加 v1.50。
+- 不要推送远端、不要合并 main、不要打 tag；按阶段在本分支提交。
+- 完成后补全 Rust 导入导出/source_task_id/Worktree/阶段验收注入单测与前端全链路单测，运行完整 pnpm check 全绿，编写 docs/handoff/WP-132.md，向我汇报分支名、验收摘要与遗留问题。
 ```
