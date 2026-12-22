@@ -62,3 +62,31 @@ pub(super) async fn workflow_template_delete(
 ) -> Result<()> {
     state.core().workflow_template_delete(&template_id).await
 }
+
+#[tauri::command]
+pub(super) async fn workflow_template_export(
+    state: State<'_, Arc<AppState>>,
+    template_id: String,
+) -> Result<String> {
+    state.core().workflow_template_export(&template_id).await
+}
+
+#[tauri::command]
+pub(super) async fn workflow_template_import(
+    state: State<'_, Arc<AppState>>,
+    json: String,
+) -> Result<CustomWorkflowTemplate> {
+    state.core().workflow_template_import(&json).await
+}
+
+#[tauri::command]
+pub(super) async fn workflow_run_stage_check(
+    state: State<'_, Arc<AppState>>,
+    workflow_id: String,
+    stage_id: String,
+) -> Result<WorkflowRun> {
+    state
+        .core()
+        .workflow_run_stage_check(&workflow_id, &stage_id)
+        .await
+}

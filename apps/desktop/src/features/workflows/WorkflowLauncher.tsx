@@ -4,17 +4,23 @@ import type {
   Effort,
   ProviderInfo,
   SaveCustomWorkflowTemplateInput,
+  Task,
   WorkflowStageSpec,
 } from "@braid/protocol-ts";
 import {
   ArrowRight,
+  ClipboardCopy,
   Copy,
+  Download,
+  GitBranch,
   Layers,
+  Link2,
   Pencil,
   Play,
   Plus,
   ShieldCheck,
   Trash2,
+  Upload,
   Workflow,
 } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
@@ -28,6 +34,7 @@ import {
   ProviderDot,
   ScrollArea,
   Select,
+  Switch,
   Textarea,
   toast,
   WorkspaceHeader,
@@ -35,6 +42,7 @@ import {
 import { useT } from "../../i18n";
 import { useProvidersStore } from "../../stores/providers";
 import { useSettingsStore } from "../../stores/settings";
+import { useTasksStore } from "../../stores/tasks";
 import { useUiStore } from "../../stores/ui";
 import { useWorkflowsStore } from "../../stores/workflows";
 import {
@@ -56,15 +64,19 @@ import {
   buildStageSpecsFromCustomTemplate,
   cloneBuiltinToCustomTemplateDraft,
   createBlankCustomTemplateDraft,
+  downloadWorkflowTemplateJson,
   getWorkflowRoleLabel,
   getWorkflowTemplate,
+  isTaskEligibleForWorkflowPromote,
   WORKFLOW_TEMPLATES,
 } from "./templates";
 import { WorkflowTemplateEditorDialog } from "./WorkflowTemplateEditorDialog";
+import { WorkflowTemplateImportDialog } from "./WorkflowTemplateImportDialog";
 import "./workflows.css";
 
 const DEFAULT_MODEL_VALUE = "__default__";
 const DEFAULT_EFFORT_VALUE = "__default__";
+const NONE_SOURCE_TASK_VALUE = "__none__";
 
 type SelectedTemplateRef =
   | { kind: BuiltinWorkflowTemplateKind }
@@ -76,6 +88,9 @@ interface StageAssignmentRowProps {
   allStages: readonly WorkflowStageSpec[];
   roleLabel: string;
   readOnly: boolean;
+  isGitWorkspace: boolean;
+  reusedSourceTask: Task | null;
+  reusedProviderName?: string;
   readyProviders: readonly ProviderInfo[];
   disabled: boolean;
   onChange: (next: WorkflowStageSpec) => void;
@@ -87,6 +102,9 @@ function StageAssignmentRow({
   allStages,
   roleLabel,
   readOnly,
+  isGitWorkspace,
+  reusedSourceTask,
+  reusedProviderName,
   readyProviders,
   disabled,
   onChange,
@@ -173,6 +191,21 @@ function StageAssignmentRow({
                 {t("workflows.launcher.readOnlyTag")}
               </span>
             )}
+            {reusedSourceTask && (
+              <span className="workflow-chip workflow-chip--accent">
+                <Link2 size={11} aria-hidden="true" />
+                <span>{t("workflows.launcher.reusedStageTag")}</span>
+              </span>
+            )}
+            {!reusedSourceTask &&
+              isGitWorkspace &&
+              !readOnly &&
+              Boolean(stage.useWorktree) && (
+                <span className="workflow-chip workflow-chip--worktree">
+                  <GitBranch size={11} aria-hidden="true" />
+                  <span>{t("workflows.launcher.worktreeTag")}</span>
+                </span>
+              )}
           </div>
           {depLabels.length > 0 && (
             <span className="workflow-stage-assign-deps">
@@ -184,63 +217,124 @@ function StageAssignmentRow({
         </div>
       </div>
 
-      <div className="workflow-stage-assign-controls">
-        <div className="workflow-provider-select-wrap">
-          {stage.provider && <ProviderDot provider={stage.provider} />}
-          <Select
-            label={t("workflows.launcher.providerAria", {
-              stage: stage.title,
+      {reusedSourceTask ? (
+        <div
+          className="workflow-stage-reused-row"
+          data-testid={`workflow-stage-reused-${stage.id}`}
+        >
+          <span className="workflow-agent-pill">
+            <ProviderDot provider={reusedSourceTask.provider} />
+            <span>{reusedProviderName ?? reusedSourceTask.provider}</span>
+          </span>
+          {reusedSourceTask.worktree?.branch && (
+            <span className="workflow-chip workflow-chip--worktree">
+              <GitBranch size={11} aria-hidden="true" />
+              <span>{reusedSourceTask.worktree.branch}</span>
+            </span>
+          )}
+          <span className="workflow-stage-reused-hint">
+            {t("workflows.launcher.reusedStageHint", {
+              title: reusedSourceTask.title,
             })}
-            value={stage.provider}
-            disabled={disabled || providerOptions.length === 0}
-            options={providerOptions}
-            onValueChange={(nextProvider) =>
-              onChange({
-                ...stage,
-                provider: nextProvider,
-                model: null,
-                effort: null,
-              })
-            }
-          />
+          </span>
         </div>
+      ) : (
+        <>
+          <div className="workflow-stage-assign-controls">
+            <div className="workflow-provider-select-wrap">
+              {stage.provider && <ProviderDot provider={stage.provider} />}
+              <Select
+                label={t("workflows.launcher.providerAria", {
+                  stage: stage.title,
+                })}
+                value={stage.provider}
+                disabled={disabled || providerOptions.length === 0}
+                options={providerOptions}
+                onValueChange={(nextProvider) =>
+                  onChange({
+                    ...stage,
+                    provider: nextProvider,
+                    model: null,
+                    effort: null,
+                  })
+                }
+              />
+            </div>
 
-        <Select
-          label={t("workflows.launcher.modelAria", { stage: stage.title })}
-          value={stage.model ?? DEFAULT_MODEL_VALUE}
-          disabled={disabled || providerOptions.length === 0}
-          options={modelOptions}
-          onValueChange={(nextModel) => {
-            const picked = nextModel === DEFAULT_MODEL_VALUE ? null : nextModel;
-            const targetModel = picked
-              ? models.find((item) => item.id === picked)
-              : (models.find((item) => item.isDefault) ?? models[0]);
-            onChange({
-              ...stage,
-              model: picked,
-              effort: alignEffortForModel(stage.effort, targetModel),
-            });
-          }}
-        />
+            <Select
+              label={t("workflows.launcher.modelAria", { stage: stage.title })}
+              value={stage.model ?? DEFAULT_MODEL_VALUE}
+              disabled={disabled || providerOptions.length === 0}
+              options={modelOptions}
+              onValueChange={(nextModel) => {
+                const picked =
+                  nextModel === DEFAULT_MODEL_VALUE ? null : nextModel;
+                const targetModel = picked
+                  ? models.find((item) => item.id === picked)
+                  : (models.find((item) => item.isDefault) ?? models[0]);
+                onChange({
+                  ...stage,
+                  model: picked,
+                  effort: alignEffortForModel(stage.effort, targetModel),
+                });
+              }}
+            />
 
-        {effortOptions.length > 0 && (
-          <Select
-            label={t("workflows.launcher.effortAria", { stage: stage.title })}
-            value={alignedEffort ?? DEFAULT_EFFORT_VALUE}
-            disabled={disabled}
-            options={effortOptions}
-            onValueChange={(nextEffort) =>
-              onChange({
-                ...stage,
-                effort:
-                  nextEffort === DEFAULT_EFFORT_VALUE
-                    ? null
-                    : (nextEffort as Effort),
-              })
-            }
-          />
-        )}
-      </div>
+            {effortOptions.length > 0 && (
+              <Select
+                label={t("workflows.launcher.effortAria", {
+                  stage: stage.title,
+                })}
+                value={alignedEffort ?? DEFAULT_EFFORT_VALUE}
+                disabled={disabled}
+                options={effortOptions}
+                onValueChange={(nextEffort) =>
+                  onChange({
+                    ...stage,
+                    effort:
+                      nextEffort === DEFAULT_EFFORT_VALUE
+                        ? null
+                        : (nextEffort as Effort),
+                  })
+                }
+              />
+            )}
+          </div>
+
+          {isGitWorkspace && (
+            <div
+              className="workflow-stage-worktree-row"
+              data-disabled={readOnly || undefined}
+            >
+              <div className="workflow-stage-worktree-label">
+                <GitBranch size={12} aria-hidden="true" />
+                <label htmlFor={`wf-launch-wt-${stage.id}`}>
+                  {t("workflows.launcher.worktreeToggleLabel")}
+                </label>
+                {readOnly && (
+                  <span className="workflow-stage-worktree-hint">
+                    {t("workflows.launcher.worktreeReadOnlyDisabledHint")}
+                  </span>
+                )}
+              </div>
+              <Switch
+                id={`wf-launch-wt-${stage.id}`}
+                checked={Boolean(!readOnly && stage.useWorktree)}
+                disabled={disabled || readOnly}
+                aria-label={t("workflows.launcher.worktreeToggleAria", {
+                  stage: stage.title,
+                })}
+                onCheckedChange={(checked) =>
+                  onChange({
+                    ...stage,
+                    useWorktree: readOnly ? false : checked,
+                  })
+                }
+              />
+            </div>
+          )}
+        </>
+      )}
     </div>
   );
 }
@@ -253,13 +347,21 @@ export function WorkflowLauncher() {
   const activeWorkspaceId = useWorkspacesStore(
     (state) => state.activeWorkspaceId,
   );
+  const tasks = useTasksStore((state) => state.tasks);
   const defaultApprovalPolicy = useSettingsStore(
     (state) => state.settings.defaultApprovalPolicy,
   );
   const customTemplates = useWorkflowsStore((state) => state.templates);
   const templatesReady = useWorkflowsStore((state) => state.templatesReady);
+  const pendingSourceTaskId = useWorkflowsStore(
+    (state) => state.pendingSourceTaskId,
+  );
+  const setPendingSourceTaskId = useWorkflowsStore(
+    (state) => state.setPendingSourceTaskId,
+  );
   const loadTemplates = useWorkflowsStore((state) => state.loadTemplates);
   const removeTemplate = useWorkflowsStore((state) => state.removeTemplate);
+  const exportTemplate = useWorkflowsStore((state) => state.exportTemplate);
   const createWorkflow = useWorkflowsStore((state) => state.create);
   const selectWorkflow = useUiStore((state) => state.selectWorkflow);
 
@@ -272,6 +374,14 @@ export function WorkflowLauncher() {
     kind: "implementReviewFix",
   });
   const [workspaceId, setWorkspaceId] = useState<string>(() => {
+    if (pendingSourceTaskId) {
+      const pendingTask = tasks.find((item) => item.id === pendingSourceTaskId);
+      if (pendingTask && isTaskEligibleForWorkflowPromote(pendingTask)) {
+        return isScratchWorkspace(pendingTask.workspaceId)
+          ? SCRATCH_WORKSPACE_ID
+          : pendingTask.workspaceId;
+      }
+    }
     if (
       activeWorkspaceId &&
       visibleWorkspaces.some((ws) => ws.id === activeWorkspaceId)
@@ -280,8 +390,34 @@ export function WorkflowLauncher() {
     }
     return visibleWorkspaces[0]?.id ?? SCRATCH_WORKSPACE_ID;
   });
+  const [sourceTaskId, setSourceTaskId] = useState<string | null>(() => {
+    if (pendingSourceTaskId) {
+      const pendingTask = tasks.find((item) => item.id === pendingSourceTaskId);
+      if (pendingTask && isTaskEligibleForWorkflowPromote(pendingTask)) {
+        return pendingTask.id;
+      }
+    }
+    return null;
+  });
   const [title, setTitle] = useState("");
-  const [goal, setGoal] = useState("");
+  const [autoFilledGoal, setAutoFilledGoal] = useState<string | null>(() => {
+    if (pendingSourceTaskId) {
+      const pendingTask = tasks.find((item) => item.id === pendingSourceTaskId);
+      if (pendingTask && isTaskEligibleForWorkflowPromote(pendingTask)) {
+        return pendingTask.title;
+      }
+    }
+    return null;
+  });
+  const [goal, setGoal] = useState<string>(() => {
+    if (pendingSourceTaskId) {
+      const pendingTask = tasks.find((item) => item.id === pendingSourceTaskId);
+      if (pendingTask && isTaskEligibleForWorkflowPromote(pendingTask)) {
+        return pendingTask.title;
+      }
+    }
+    return "";
+  });
   const [approvalPolicy, setApprovalPolicy] = useState<ApprovalPolicy>(
     defaultApprovalPolicy,
   );
@@ -291,6 +427,7 @@ export function WorkflowLauncher() {
   const [editorDraft, setEditorDraft] =
     useState<SaveCustomWorkflowTemplateInput | null>(null);
   const [editorIsEditing, setEditorIsEditing] = useState(false);
+  const [importOpen, setImportOpen] = useState(false);
   const [deleteTarget, setDeleteTarget] =
     useState<CustomWorkflowTemplate | null>(null);
   const [deletingTemplate, setDeletingTemplate] = useState(false);
@@ -301,12 +438,66 @@ export function WorkflowLauncher() {
     }
   }, [templatesReady, loadTemplates]);
 
+  // Consume one-shot promote request triggered from sidebar TaskRow context menu.
+  useEffect(() => {
+    if (!pendingSourceTaskId) return;
+    const found = tasks.find((item) => item.id === pendingSourceTaskId);
+    setPendingSourceTaskId(null);
+    if (!found || !isTaskEligibleForWorkflowPromote(found)) return;
+    const nextWsId = isScratchWorkspace(found.workspaceId)
+      ? SCRATCH_WORKSPACE_ID
+      : found.workspaceId;
+    setWorkspaceId(nextWsId);
+    setSourceTaskId(found.id);
+    setGoal((prev) => {
+      if (
+        !prev.trim() ||
+        (autoFilledGoal !== null && prev === autoFilledGoal)
+      ) {
+        setAutoFilledGoal(found.title);
+        return found.title;
+      }
+      return prev;
+    });
+  }, [pendingSourceTaskId, tasks, setPendingSourceTaskId, autoFilledGoal]);
+
   const selectedWorkspace = useMemo(
     () => visibleWorkspaces.find((ws) => ws.id === workspaceId) ?? null,
     [visibleWorkspaces, workspaceId],
   );
   const targetHostId = selectedWorkspace?.sshHostId ?? null;
   const isScratch = isScratchWorkspace(workspaceId);
+  const isGitWorkspace = Boolean(!isScratch && selectedWorkspace?.isGit);
+
+  const providerNameById = useMemo(
+    () =>
+      new Map(
+        providers.map((provider) => [provider.id, providerLabel(provider)]),
+      ),
+    [providers],
+  );
+
+  const eligibleSourceTasks = useMemo(
+    () =>
+      tasks
+        .filter((task) => {
+          if (!isTaskEligibleForWorkflowPromote(task)) return false;
+          const taskWsId = isScratchWorkspace(task.workspaceId)
+            ? SCRATCH_WORKSPACE_ID
+            : task.workspaceId;
+          return taskWsId === workspaceId;
+        })
+        .sort((a, b) => b.updatedAt - a.updatedAt),
+    [tasks, workspaceId],
+  );
+
+  const selectedSourceTask = useMemo(
+    () =>
+      sourceTaskId
+        ? (eligibleSourceTasks.find((item) => item.id === sourceTaskId) ?? null)
+        : null,
+    [eligibleSourceTasks, sourceTaskId],
+  );
 
   const readyProviders = useMemo(
     () =>
@@ -377,6 +568,45 @@ export function WorkflowLauncher() {
     setEditorOpen(true);
   }
 
+  async function handleExportCustomTemplate(
+    template: CustomWorkflowTemplate,
+    mode: "copy" | "download",
+  ) {
+    try {
+      const json = await exportTemplate(template.id);
+      if (mode === "copy") {
+        await navigator.clipboard.writeText(json);
+        toast(t("workflows.customTemplate.copiedJsonToast"));
+      } else {
+        downloadWorkflowTemplateJson(template.name, json);
+        toast(t("workflows.customTemplate.exportedJsonToast"));
+      }
+    } catch (error) {
+      reportError(error);
+    }
+  }
+
+  function handleSelectSourceTask(nextValue: string) {
+    if (nextValue === NONE_SOURCE_TASK_VALUE) {
+      setSourceTaskId(null);
+      if (autoFilledGoal !== null && goal === autoFilledGoal) {
+        setGoal("");
+      }
+      setAutoFilledGoal(null);
+      return;
+    }
+    const picked = eligibleSourceTasks.find((item) => item.id === nextValue);
+    if (!picked) {
+      setSourceTaskId(null);
+      return;
+    }
+    setSourceTaskId(picked.id);
+    if (!goal.trim() || (autoFilledGoal !== null && goal === autoFilledGoal)) {
+      setGoal(picked.title);
+      setAutoFilledGoal(picked.title);
+    }
+  }
+
   async function handleConfirmDeleteTemplate() {
     if (!deleteTarget || deletingTemplate) return;
     setDeletingTemplate(true);
@@ -431,6 +661,8 @@ export function WorkflowLauncher() {
         const nextRole = def?.role ?? stage.role;
         const nextPrompt = def?.promptTemplate ?? stage.promptTemplate;
         const nextReadOnly = def?.readOnly ?? stage.readOnly ?? null;
+        const nextUseWorktree =
+          nextReadOnly === true ? false : (stage.useWorktree ?? null);
         const nextParallel = def?.parallelGroup ?? null;
         const nextDeps = def?.dependsOn ?? stage.dependsOn;
         const depsChanged =
@@ -442,6 +674,7 @@ export function WorkflowLauncher() {
           nextRole === stage.role &&
           nextPrompt === stage.promptTemplate &&
           nextReadOnly === (stage.readOnly ?? null) &&
+          nextUseWorktree === (stage.useWorktree ?? null) &&
           nextParallel === (stage.parallelGroup ?? null) &&
           !depsChanged
         ) {
@@ -454,6 +687,7 @@ export function WorkflowLauncher() {
           role: nextRole,
           promptTemplate: nextPrompt,
           readOnly: nextReadOnly,
+          useWorktree: nextUseWorktree,
           parallelGroup: nextParallel,
           dependsOn: [...nextDeps],
           provider: nextProvider,
@@ -493,12 +727,39 @@ export function WorkflowLauncher() {
     [],
   );
 
+  const sourceTaskOptions = useMemo(
+    () => [
+      {
+        value: NONE_SOURCE_TASK_VALUE,
+        label: t("workflows.launcher.sourceTaskNone"),
+      },
+      ...eligibleSourceTasks.map((task) => ({
+        value: task.id,
+        label: `${task.title} (${providerNameById.get(task.provider) ?? task.provider})`,
+      })),
+    ],
+    [eligibleSourceTasks, providerNameById, t],
+  );
+
+  const firstEntryStageId = useMemo(
+    () => stages.find((stage) => stage.dependsOn.length === 0)?.id ?? null,
+    [stages],
+  );
+
+  const nonReusedStages = useMemo(
+    () =>
+      stages.filter(
+        (stage) => !(selectedSourceTask && stage.id === firstEntryStageId),
+      ),
+    [stages, selectedSourceTask, firstEntryStageId],
+  );
+
   const canSubmit =
     !submitting &&
     goal.trim().length > 0 &&
-    readyProviders.length > 0 &&
     stages.length > 0 &&
-    stages.every((stage) => Boolean(stage.provider.trim()));
+    (nonReusedStages.length === 0 || readyProviders.length > 0) &&
+    nonReusedStages.every((stage) => Boolean(stage.provider.trim()));
 
   async function handleLaunch() {
     if (!canSubmit) return;
@@ -519,6 +780,7 @@ export function WorkflowLauncher() {
         goal: goal.trim(),
         stages,
         approvalPolicy,
+        sourceTaskId: selectedSourceTask?.id ?? null,
       });
       toast(t("workflows.launcher.createdToast"));
       selectWorkflow(created.id);
@@ -557,14 +819,24 @@ export function WorkflowLauncher() {
               >
                 {t("workflows.launcher.chooseTemplate")}
               </h2>
-              <Button
-                variant="ghost"
-                disabled={submitting}
-                onClick={handleOpenCreateTemplate}
-              >
-                <Plus size={14} aria-hidden="true" />
-                <span>{t("workflows.customTemplate.newBtn")}</span>
-              </Button>
+              <div className="workflow-section-actions">
+                <Button
+                  variant="ghost"
+                  disabled={submitting}
+                  onClick={() => setImportOpen(true)}
+                >
+                  <Upload size={14} aria-hidden="true" />
+                  <span>{t("workflows.customTemplate.importBtn")}</span>
+                </Button>
+                <Button
+                  variant="ghost"
+                  disabled={submitting}
+                  onClick={handleOpenCreateTemplate}
+                >
+                  <Plus size={14} aria-hidden="true" />
+                  <span>{t("workflows.customTemplate.newBtn")}</span>
+                </Button>
+              </div>
             </div>
             <div className="workflow-template-grid">
               {WORKFLOW_TEMPLATES.map((item, itemIdx) => {
@@ -690,6 +962,28 @@ export function WorkflowLauncher() {
                     </button>
                     <div className="workflow-template-card-actions">
                       <IconButton
+                        label={t("workflows.customTemplate.copyJsonAria", {
+                          name: tpl.name,
+                        })}
+                        disabled={submitting}
+                        onClick={() =>
+                          void handleExportCustomTemplate(tpl, "copy")
+                        }
+                      >
+                        <ClipboardCopy size={13} aria-hidden="true" />
+                      </IconButton>
+                      <IconButton
+                        label={t("workflows.customTemplate.exportJsonAria", {
+                          name: tpl.name,
+                        })}
+                        disabled={submitting}
+                        onClick={() =>
+                          void handleExportCustomTemplate(tpl, "download")
+                        }
+                      >
+                        <Download size={13} aria-hidden="true" />
+                      </IconButton>
+                      <IconButton
                         label={t("workflows.customTemplate.editAria", {
                           name: tpl.name,
                         })}
@@ -725,7 +1019,18 @@ export function WorkflowLauncher() {
                 value={workspaceId}
                 options={workspaceOptions}
                 disabled={submitting}
-                onValueChange={(nextWs) => setWorkspaceId(nextWs)}
+                onValueChange={(nextWs) => {
+                  setWorkspaceId(nextWs);
+                  setSourceTaskId((prev) => {
+                    if (!prev) return null;
+                    const found = tasks.find((item) => item.id === prev);
+                    if (!found) return null;
+                    const taskWs = isScratchWorkspace(found.workspaceId)
+                      ? SCRATCH_WORKSPACE_ID
+                      : found.workspaceId;
+                    return taskWs === nextWs ? prev : null;
+                  });
+                }}
               />
             </div>
 
@@ -743,6 +1048,49 @@ export function WorkflowLauncher() {
                   setApprovalPolicy(next as ApprovalPolicy)
                 }
               />
+            </div>
+
+            <div className="workflow-field workflow-field--full">
+              <label htmlFor="workflow-source-task-select">
+                {t("workflows.launcher.sourceTaskLabel")}
+              </label>
+              <Select
+                id="workflow-source-task-select"
+                label={t("workflows.launcher.sourceTaskAria")}
+                value={selectedSourceTask?.id ?? NONE_SOURCE_TASK_VALUE}
+                options={sourceTaskOptions}
+                disabled={submitting}
+                onValueChange={handleSelectSourceTask}
+              />
+              {eligibleSourceTasks.length === 0 && !selectedSourceTask && (
+                <span className="workflow-source-empty-hint">
+                  {t("workflows.launcher.sourceTaskEmpty")}
+                </span>
+              )}
+              {selectedSourceTask && (
+                <div
+                  className="workflow-source-banner"
+                  data-testid="workflow-source-task-banner"
+                >
+                  <div className="workflow-source-banner-text">
+                    <Link2 size={14} aria-hidden="true" />
+                    <span>
+                      {t("workflows.launcher.sourceTaskBanner", {
+                        title: selectedSourceTask.title,
+                      })}
+                    </span>
+                  </div>
+                  <Button
+                    variant="ghost"
+                    disabled={submitting}
+                    onClick={() =>
+                      handleSelectSourceTask(NONE_SOURCE_TASK_VALUE)
+                    }
+                  >
+                    {t("workflows.launcher.sourceTaskClearBtn")}
+                  </Button>
+                </div>
+              )}
             </div>
 
             <div className="workflow-field workflow-field--full">
@@ -806,6 +1154,8 @@ export function WorkflowLauncher() {
                     : getWorkflowRoleLabel(stage.role, t);
                   const readOnly =
                     stage.readOnly ?? defStage?.readOnly ?? false;
+                  const reusedForThisStage =
+                    stage.id === firstEntryStageId ? selectedSourceTask : null;
                   return (
                     <StageAssignmentRow
                       key={stage.id}
@@ -814,6 +1164,15 @@ export function WorkflowLauncher() {
                       allStages={stages}
                       roleLabel={roleLabel}
                       readOnly={readOnly}
+                      isGitWorkspace={isGitWorkspace}
+                      reusedSourceTask={reusedForThisStage}
+                      reusedProviderName={
+                        reusedForThisStage
+                          ? (providerNameById.get(
+                              reusedForThisStage.provider,
+                            ) ?? reusedForThisStage.provider)
+                          : undefined
+                      }
                       readyProviders={readyProviders}
                       disabled={submitting}
                       onChange={(next) =>
@@ -852,6 +1211,12 @@ export function WorkflowLauncher() {
         readyProviders={readyProviders}
         onOpenChange={setEditorOpen}
         onSaved={(saved) => handleSelectCustom(saved)}
+      />
+
+      <WorkflowTemplateImportDialog
+        open={importOpen}
+        onOpenChange={setImportOpen}
+        onImported={(imported) => handleSelectCustom(imported)}
       />
 
       <Dialog.Root

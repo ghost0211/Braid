@@ -3629,6 +3629,60 @@ export const zhCN = {
     "至少需要 1 个无前置依赖的首阶段",
   "workflows.customTemplate.validation.cycle":
     "阶段前置依赖存在循环，请解除环形引用",
+  "workflows.customTemplate.importBtn": "导入模板",
+  "workflows.customTemplate.exportJsonBtn": "导出 JSON",
+  "workflows.customTemplate.copyJsonBtn": "复制 JSON",
+  "workflows.customTemplate.exportJsonAria": "导出模板「{name}」为 JSON",
+  "workflows.customTemplate.copyJsonAria": "复制模板「{name}」的 JSON",
+  "workflows.customTemplate.copiedJsonToast": "已复制模板 JSON 到剪贴板",
+  "workflows.customTemplate.exportedJsonToast": "已导出模板 JSON 文件",
+  "workflows.customTemplate.importDialogTitle": "导入自定义协作模板",
+  "workflows.customTemplate.importDialogDesc":
+    "粘贴导出的便携 JSON 或选择 .json 文件。系统将校验阶段依赖无环并分配新 ID，绝不覆盖现有模板。",
+  "workflows.customTemplate.importFileBtn": "选择 .json 文件",
+  "workflows.customTemplate.importFileAria": "选择协作模板 JSON 文件",
+  "workflows.customTemplate.importJsonLabel": "模板 JSON 内容",
+  "workflows.customTemplate.importJsonPlaceholder":
+    "粘贴 schemaVersion: 1 的 braid-workflow-template JSON…",
+  "workflows.customTemplate.importConfirmBtn": "校验并导入",
+  "workflows.customTemplate.importing": "正在导入…",
+  "workflows.customTemplate.importedToast": "已导入协作模板「{name}」",
+  "workflows.customTemplate.importFileTooLarge": "模板文件体积不能超过 256 KiB",
+  "workflows.customTemplate.importInvalidJson":
+    "JSON 格式无效，请检查语法后重试",
+  "workflows.customTemplate.stageWorktreeLabel": "独立 Worktree 隔离",
+  "workflows.customTemplate.stageWorktreeHint":
+    "在独立分支与目录中执行写操作，不污染主工作区",
+  "workflows.customTemplate.stageWorktreeReadOnlyHint":
+    "已开启只读保护，独立 Worktree 已自动关闭",
+  "workflows.promote.menuItem": "转入跨 Agent 协作",
+  "workflows.launcher.sourceTaskLabel": "从已有会话作为首阶段续接（可选）",
+  "workflows.launcher.sourceTaskAria": "选择作为首阶段复用的已有空闲会话",
+  "workflows.launcher.sourceTaskNone": "不复用（从头启动首阶段）",
+  "workflows.launcher.sourceTaskEmpty": "当前项目暂无可复用的空闲会话",
+  "workflows.launcher.sourceTaskBanner":
+    "首阶段将直接复用会话「{title}」的已有成果并标记为已完成，不会向原会话重复发送提示词；下游阶段将自动带入该会话结论与最新 Diff。",
+  "workflows.launcher.sourceTaskClearBtn": "取消复用",
+  "workflows.launcher.reusedStageTag": "复用已有会话",
+  "workflows.launcher.reusedStageHint": "直接复用「{title}」成果（不重复提问）",
+  "workflows.launcher.worktreeTag": "Worktree",
+  "workflows.launcher.worktreeToggleLabel": "独立 Worktree",
+  "workflows.launcher.worktreeToggleAria":
+    "为阶段「{stage}」启用独立 Git Worktree 隔离",
+  "workflows.launcher.worktreeReadOnlyDisabledHint":
+    "只读阶段自动关闭 Worktree",
+  "workflows.detail.worktreeBadge": "Worktree · {branch}",
+  "workflows.detail.worktreePlanned": "将使用独立 Worktree",
+  "workflows.detail.runCheckBtn": "运行阶段验收",
+  "workflows.detail.runningCheck": "正在验收…",
+  "workflows.detail.checkPassedBadge": "验收通过",
+  "workflows.detail.checkFailedBadge": "验收未通过",
+  "workflows.detail.checkCommandHint": "验收命令：{command}",
+  "workflows.detail.checkLogShow": "展开验收日志",
+  "workflows.detail.checkLogHide": "收起验收日志",
+  "workflows.detail.checkPassedToast": "阶段「{stage}」自动验收通过",
+  "workflows.detail.checkFailedToast":
+    "阶段「{stage}」自动验收未通过，下游推进将自动携带失败日志",
 
   // Agent Quality Telemetry & Recommendations (WP-120)
   "telemetry.sectionTitle": "Agent 质量统计",

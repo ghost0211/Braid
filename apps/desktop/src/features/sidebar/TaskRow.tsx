@@ -13,6 +13,7 @@ import {
   Terminal,
   Trash2,
   Triangle,
+  Workflow,
   X,
 } from "lucide-react";
 import { type MouseEvent, useLayoutEffect, useRef, useState } from "react";
@@ -31,6 +32,8 @@ import { t, useT } from "../../i18n";
 import { useCompareStore } from "../../stores/compare";
 import { useProvidersStore } from "../../stores/providers";
 import { useTasksStore } from "../../stores/tasks";
+import { useUiStore } from "../../stores/ui";
+import { useWorkflowsStore } from "../../stores/workflows";
 import {
   isScratchWorkspace,
   useWorkspacesStore,
@@ -225,6 +228,13 @@ export function TaskRow({
     void update(task.id, { archived: !task.archived }).catch(reportError);
   };
   const cliMenu = getCliResumeMenuState(task, workspace, resumeInfo);
+  const canPromoteToWorkflow =
+    !task.archived &&
+    (task.status === "idle" || task.status === "disconnected");
+  const promoteToWorkflow = () => {
+    useWorkflowsStore.getState().setPendingSourceTaskId(task.id);
+    useUiStore.getState().openWorkflows(null);
+  };
   const primaryActions = [
     {
       label: tr("common.rename"),
@@ -414,6 +424,14 @@ export function TaskRow({
                       {label}
                     </DropdownMenu.Item>
                   ))}
+                  <DropdownMenu.Item
+                    className="ui-menu-item"
+                    disabled={!canPromoteToWorkflow}
+                    onSelect={promoteToWorkflow}
+                  >
+                    <Workflow size={14} aria-hidden="true" />
+                    {tr("workflows.promote.menuItem")}
+                  </DropdownMenu.Item>
                   <DropdownMenu.Separator className="ui-menu-separator" />
                   <DropdownMenu.Label className="ui-menu-label">
                     {tr("cliResume.menuSection")}
@@ -458,6 +476,14 @@ export function TaskRow({
                   {label}
                 </ContextMenu.Item>
               ))}
+              <ContextMenu.Item
+                className="ui-menu-item"
+                disabled={!canPromoteToWorkflow}
+                onSelect={promoteToWorkflow}
+              >
+                <Workflow size={14} aria-hidden="true" />
+                {tr("workflows.promote.menuItem")}
+              </ContextMenu.Item>
               <ContextMenu.Separator className="ui-menu-separator" />
               <ContextMenu.Label className="ui-menu-label">
                 {tr("cliResume.menuSection")}

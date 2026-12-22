@@ -303,6 +303,7 @@ export function buildDefaultStageSpecs(
     parallelGroup: stage.parallelGroup,
     promptTemplate: translate(stage.promptKey),
     readOnly: stage.readOnly,
+    useWorktree: false,
   }));
 }
 
@@ -329,6 +330,7 @@ export function buildStageSpecsFromCustomTemplate(
       parallelGroup: stage.parallelGroup ?? null,
       promptTemplate: stage.promptTemplate,
       readOnly: stage.readOnly,
+      useWorktree: stage.readOnly ? false : Boolean(stage.useWorktree),
     };
   });
 }
@@ -356,6 +358,7 @@ export function createBlankCustomTemplateDraft(
         promptTemplate: translate(
           "workflows.customTemplate.defaultStage1Prompt",
         ),
+        useWorktree: false,
       },
       {
         id: "stage_2",
@@ -370,6 +373,7 @@ export function createBlankCustomTemplateDraft(
         promptTemplate: translate(
           "workflows.customTemplate.defaultStage2Prompt",
         ),
+        useWorktree: false,
       },
     ],
   };
@@ -404,6 +408,7 @@ export function cloneBuiltinToCustomTemplateDraft(
       dependsOn: [...stage.dependsOn],
       parallelGroup: stage.parallelGroup,
       promptTemplate: translate(stage.promptKey),
+      useWorktree: false,
     })),
   };
 }
@@ -435,7 +440,45 @@ export function createNextStageDraft(
     dependsOn: prevStage ? [prevStage.id] : [],
     parallelGroup: null,
     promptTemplate: "",
+    useWorktree: false,
   };
+}
+
+/** Returns whether an existing task can be bound directly as Stage 1 of a workflow. */
+export function isTaskEligibleForWorkflowPromote(
+  task: Pick<Task, "archived" | "status">,
+): boolean {
+  return (
+    !task.archived && (task.status === "idle" || task.status === "disconnected")
+  );
+}
+
+/** Builds a safe cross-platform filename for an exported portable workflow template JSON file. */
+export function sanitizeWorkflowTemplateFilename(name: string): string {
+  const cleaned = name
+    .trim()
+    .replace(/[<>:"/\\|?*]+/g, "-")
+    .replace(/\s+/g, "-")
+    .replace(/-+/g, "-")
+    .replace(/^-|-$/g, "")
+    .slice(0, 64);
+  return `${cleaned || "workflow-template"}.braid-workflow.json`;
+}
+
+/** Triggers a local JSON file download in the desktop WebView or browser environment. */
+export function downloadWorkflowTemplateJson(
+  templateName: string,
+  json: string,
+): void {
+  const blob = new Blob([json], { type: "application/json;charset=utf-8" });
+  const url = URL.createObjectURL(blob);
+  const anchor = document.createElement("a");
+  anchor.href = url;
+  anchor.download = sanitizeWorkflowTemplateFilename(templateName);
+  document.body.appendChild(anchor);
+  anchor.click();
+  anchor.remove();
+  URL.revokeObjectURL(url);
 }
 
 /** Client-side DAG and field validation matching the Rust core custom template guards. */

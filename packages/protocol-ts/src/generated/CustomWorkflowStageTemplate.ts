@@ -4,4 +4,9 @@ import type { Effort } from "./Effort.js";
 /**
  * Reusable stage definition stored inside a user-defined [`CustomWorkflowTemplate`] (v1.47).
  */
-export type CustomWorkflowStageTemplate = { id: string, role: string, title: string, readOnly: boolean, defaultProvider?: string | null, defaultModel?: string | null, defaultEffort?: Effort | null, dependsOn: Array<string>, parallelGroup?: string | null, promptTemplate: string, };
+export type CustomWorkflowStageTemplate = { id: string, role: string, title: string, readOnly: boolean, defaultProvider?: string | null, defaultModel?: string | null, defaultEffort?: Effort | null, dependsOn: Array<string>, parallelGroup?: string | null, promptTemplate: string, 
+/**
+ * Optional default isolated Git worktree flag for this stage (v1.50).
+ * Automatically disabled when `read_only` is `true`.
+ */
+useWorktree?: boolean | null, };

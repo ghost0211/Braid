@@ -18,6 +18,7 @@ import { useTasksStore } from "../../stores/tasks";
 import { useUiStore } from "../../stores/ui";
 import { useWorkflowsStore } from "../../stores/workflows";
 import { useWorkspacesStore } from "../../stores/workspaces";
+import { TaskRow } from "../sidebar/TaskRow";
 import { groupStagesForDisplay, WorkflowSidebar, WorkflowsView } from "./index";
 
 async function readLocalText(relativePath: string): Promise<string> {
@@ -83,6 +84,7 @@ describe("Cross-Agent Collaboration Workflows (WP-118)", () => {
       loading: false,
       ready: true,
       templatesReady: true,
+      pendingSourceTaskId: null,
     });
     useUiStore.setState({
       view: "workflows",
@@ -109,6 +111,7 @@ describe("Cross-Agent Collaboration Workflows (WP-118)", () => {
       loading: false,
       ready: false,
       templatesReady: false,
+      pendingSourceTaskId: null,
     });
     useUiStore.setState({
       view: "main",
@@ -411,15 +414,18 @@ describe("Cross-Agent Collaboration Workflows (WP-118)", () => {
     const wfBtn = within(rail).getByRole("button", { name: "协作" });
     fireEvent.click(wfBtn);
 
-    await waitFor(() => {
-      expect(useUiStore.getState().view).toBe("workflows");
-      expect(
-        screen.getByRole("complementary", { name: "协作流水线侧栏" }),
-      ).toBeTruthy();
-      expect(
-        screen.getByRole("heading", { name: "发起跨 Agent 协作" }),
-      ).toBeTruthy();
-    });
+    await waitFor(
+      () => {
+        expect(useUiStore.getState().view).toBe("workflows");
+        expect(
+          screen.getByRole("complementary", { name: "协作流水线侧栏" }),
+        ).toBeTruthy();
+        expect(
+          screen.getByRole("heading", { name: "发起跨 Agent 协作" }),
+        ).toBeTruthy();
+      },
+      { timeout: 4000 },
+    );
   });
 
   test("creates, edits, launches, and deletes a custom workflow template and validates dependency cycles", async () => {
@@ -580,6 +586,430 @@ describe("Cross-Agent Collaboration Workflows (WP-118)", () => {
     expect(useWorkflowsStore.getState().workflows[0]?.templateName).toBe(
       "安全审计 → 精准修复 → 回归",
     );
+  });
+
+  test("WP-132: exports custom template JSON from card & editor, imports via paste/file safely without overwriting, and rejects invalid/cyclic payloads", async () => {
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, "clipboard", {
+      configurable: true,
+      value: { writeText },
+    });
+    const createObjectUrlSpy = vi
+      .spyOn(URL, "createObjectURL")
+      .mockReturnValue("blob:mock-template");
+    const revokeObjectUrlSpy = vi
+      .spyOn(URL, "revokeObjectURL")
+      .mockImplementation(() => undefined);
+    const anchorClickSpy = vi
+      .spyOn(HTMLAnchorElement.prototype, "click")
+      .mockImplementation(() => undefined);
+
+    const original = await useWorkflowsStore.getState().saveTemplate({
+      id: null,
+      name: "团队安全审查流",
+      description: "隔离实现并由独立审阅者把关",
+      badge: "便携分享",
+      stages: [
+        {
+          id: "impl",
+          role: "implementer",
+          title: "隔离实现",
+          readOnly: false,
+          useWorktree: true,
+          defaultProvider: "agy",
+          defaultModel: null,
+          defaultEffort: null,
+          dependsOn: [],
+          parallelGroup: null,
+          promptTemplate: "在独立分支中实现功能",
+        },
+        {
+          id: "audit",
+          role: "reviewer",
+          title: "安全审阅",
+          readOnly: true,
+          useWorktree: false,
+          defaultProvider: "codex",
+          defaultModel: null,
+          defaultEffort: null,
+          dependsOn: ["impl"],
+          parallelGroup: null,
+          promptTemplate: "只读审阅全部改动",
+        },
+      ],
+    });
+
+    renderWorkflowsWorkspace();
+
+    const card = await screen.findByTestId(
+      `workflow-custom-template-card-${original.id}`,
+    );
+
+    // 1. Copy JSON from custom template card.
+    fireEvent.click(
+      within(card).getByRole("button", {
+        name: "复制模板「团队安全审查流」的 JSON",
+      }),
+    );
+    await waitFor(() => expect(writeText).toHaveBeenCalledTimes(1));
+    const exportedJson = writeText.mock.calls[0][0] as string;
+    const parsedExport = JSON.parse(exportedJson) as Record<string, unknown>;
+    expect(parsedExport.schemaVersion).toBe(1);
+    expect(parsedExport.kind).toBe("braid-workflow-template");
+    expect(parsedExport.id).toBeUndefined();
+    expect(parsedExport.name).toBe("团队安全审查流");
+
+    // 2. Export JSON file download from custom template card.
+    fireEvent.click(
+      within(card).getByRole("button", {
+        name: "导出模板「团队安全审查流」为 JSON",
+      }),
+    );
+    await waitFor(() => expect(anchorClickSpy).toHaveBeenCalledTimes(1));
+    expect(createObjectUrlSpy).toHaveBeenCalledTimes(1);
+    expect(revokeObjectUrlSpy).toHaveBeenCalledTimes(1);
+
+    // 3. Copy JSON from WorkflowTemplateEditorDialog footer as well.
+    fireEvent.click(
+      within(card).getByRole("button", {
+        name: "编辑自定义模板「团队安全审查流」",
+      }),
+    );
+    const editorDialog = await screen.findByTestId(
+      "workflow-template-editor-dialog",
+    );
+    fireEvent.click(
+      within(editorDialog).getByRole("button", { name: "复制 JSON" }),
+    );
+    await waitFor(() => expect(writeText).toHaveBeenCalledTimes(2));
+    fireEvent.click(within(editorDialog).getByRole("button", { name: "取消" }));
+
+    // 4. Open Import Template dialog: reject cyclic JSON first, then import valid JSON without overwriting original.
+    fireEvent.click(screen.getByRole("button", { name: "导入模板" }));
+    const importDialog = await screen.findByTestId(
+      "workflow-template-import-dialog",
+    );
+    const jsonBox = within(importDialog).getByLabelText("模板 JSON 内容");
+
+    // Cyclic dependency payload must be rejected with alert.
+    fireEvent.change(jsonBox, {
+      target: {
+        value: JSON.stringify({
+          schemaVersion: 1,
+          kind: "braid-workflow-template",
+          name: "非法环模板",
+          stages: [
+            { id: "a", role: "custom", title: "A", dependsOn: ["b"] },
+            { id: "b", role: "custom", title: "B", dependsOn: ["a"] },
+          ],
+        }),
+      },
+    });
+    fireEvent.click(
+      within(importDialog).getByRole("button", { name: "校验并导入" }),
+    );
+    expect(
+      (await within(importDialog).findByRole("alert")).textContent,
+    ).toMatch(/无前置依赖|循环/);
+    expect(useWorkflowsStore.getState().templates).toHaveLength(1);
+
+    // Paste valid exported JSON -> imports with brand-new ID and preserves original template!
+    fireEvent.change(jsonBox, { target: { value: exportedJson } });
+    fireEvent.click(
+      within(importDialog).getByRole("button", { name: "校验并导入" }),
+    );
+    await waitFor(() => {
+      expect(useWorkflowsStore.getState().templates).toHaveLength(2);
+    });
+    const importedIds = useWorkflowsStore.getState().templates.map((t) => t.id);
+    expect(importedIds).toContain(original.id);
+    expect(new Set(importedIds).size).toBe(2);
+
+    // 5. Also verify picking a .json file in Import dialog loads file text and imports cleanly.
+    fireEvent.click(screen.getByRole("button", { name: "导入模板" }));
+    const importDialog2 = await screen.findByTestId(
+      "workflow-template-import-dialog",
+    );
+    const fileInput = within(importDialog2).getByLabelText(
+      "选择协作模板 JSON 文件",
+    ) as HTMLInputElement;
+    const mockFile = new File([exportedJson], "shared.braid-workflow.json", {
+      type: "application/json",
+    });
+    Object.defineProperty(mockFile, "text", {
+      value: async () => exportedJson,
+    });
+    fireEvent.change(fileInput, { target: { files: [mockFile] } });
+    await waitFor(() => {
+      expect(
+        (
+          within(importDialog2).getByLabelText(
+            "模板 JSON 内容",
+          ) as HTMLTextAreaElement
+        ).value,
+      ).toContain("团队安全审查流");
+    });
+    fireEvent.click(
+      within(importDialog2).getByRole("button", { name: "校验并导入" }),
+    );
+    await waitFor(() => {
+      expect(useWorkflowsStore.getState().templates).toHaveLength(3);
+    });
+  });
+
+  test("WP-132: promotes an existing idle session via Launcher selector and TaskRow context menu without re-prompting Stage 1", async () => {
+    const idleTask = useTasksStore
+      .getState()
+      .tasks.find((task) => task.id === "task-idle-unread");
+    const runningTask = useTasksStore
+      .getState()
+      .tasks.find((task) => task.id === "task-running");
+    expect(idleTask).toBeDefined();
+    expect(runningTask).toBeDefined();
+    if (!idleTask || !runningTask) return;
+
+    // 1. TaskRow context menu disables promote for running task and enables it for idle task.
+    const rowRender = render(
+      <TooltipProvider>
+        <TaskRow
+          task={runningTask}
+          selected={false}
+          onSelect={() => undefined}
+        />
+        <TaskRow task={idleTask} selected={false} onSelect={() => undefined} />
+      </TooltipProvider>,
+    );
+
+    fireEvent.contextMenu(
+      screen.getByRole("button", { name: runningTask.title }),
+    );
+    const disabledItem = await screen.findByRole("menuitem", {
+      name: "转入跨 Agent 协作",
+    });
+    expect(disabledItem.getAttribute("aria-disabled")).toBe("true");
+    fireEvent.keyDown(disabledItem, { key: "Escape" });
+
+    fireEvent.contextMenu(screen.getByRole("button", { name: idleTask.title }));
+    const promoteItem = await screen.findByRole("menuitem", {
+      name: "转入跨 Agent 协作",
+    });
+    expect(promoteItem.getAttribute("aria-disabled")).toBeNull();
+    fireEvent.click(promoteItem);
+
+    expect(useUiStore.getState().view).toBe("workflows");
+    expect(useUiStore.getState().selectedWorkflowId).toBeNull();
+    expect(useWorkflowsStore.getState().pendingSourceTaskId).toBe(idleTask.id);
+    rowRender.unmount();
+
+    // 2. Mounting WorkflowsView consumes pendingSourceTaskId, prefills source selector & goal, and marks Stage 1 reused.
+    const eventsBefore = await api.taskEvents(idleTask.id, 0, 500);
+    renderWorkflowsWorkspace();
+
+    const banner = await screen.findByTestId("workflow-source-task-banner");
+    expect(banner.textContent).toContain(idleTask.title);
+    expect(useWorkflowsStore.getState().pendingSourceTaskId).toBeNull();
+    expect(
+      (screen.getByLabelText("协作目标") as HTMLTextAreaElement).value,
+    ).toBe(idleTask.title);
+    expect(
+      screen.getByTestId("workflow-stage-reused-implement").textContent,
+    ).toContain(idleTask.title);
+
+    // 3. Launch workflow -> Stage 1 directly binds idleTask as Completed without appending any turn to idleTask!
+    fireEvent.click(screen.getByRole("button", { name: "启动协作流水线" }));
+    const stage1Card = await screen.findByTestId(
+      "workflow-stage-card-implement",
+    );
+    expect(within(stage1Card).getByText("已完成")).toBeTruthy();
+
+    const createdRun = useWorkflowsStore.getState().workflows[0];
+    expect(createdRun.stages[0].taskId).toBe(idleTask.id);
+    expect(createdRun.stages[0].runCount).toBe(1);
+    const eventsAfter = await api.taskEvents(idleTask.id, 0, 500);
+    expect(eventsAfter.length).toBe(eventsBefore.length);
+
+    // Stage 2 is immediately ready to advance!
+    const stage2Card = screen.getByTestId("workflow-stage-card-review");
+    const advanceBtn = within(stage2Card).getByRole("button", {
+      name: "推进到下一阶段",
+    }) as HTMLButtonElement;
+    expect(advanceBtn.disabled).toBe(false);
+    fireEvent.click(advanceBtn);
+    await waitFor(() => {
+      expect(within(stage2Card).getByText("已完成")).toBeTruthy();
+    });
+
+    // 4. Also verify selecting and clearing source task directly via WorkflowLauncher dropdown selector.
+    const sidebar = screen.getByRole("complementary", {
+      name: "协作流水线侧栏",
+    });
+    fireEvent.click(within(sidebar).getByRole("button", { name: "新建协作" }));
+    const sourceSelect = await screen.findByRole("combobox", {
+      name: "选择作为首阶段复用的已有空闲会话",
+    });
+    fireEvent.keyDown(sourceSelect, { key: "Enter" });
+    const idleOption = await screen.findByRole("option", {
+      name: new RegExp(`^${idleTask.title}`),
+    });
+    fireEvent.click(idleOption);
+    expect(
+      (await screen.findByTestId("workflow-source-task-banner")).textContent,
+    ).toContain(idleTask.title);
+    fireEvent.click(screen.getByRole("button", { name: "取消复用" }));
+    expect(screen.queryByTestId("workflow-source-task-banner")).toBeNull();
+  });
+
+  test("WP-132: links stage Worktree toggle with Read-only guard and runs explicit stage check with pass/fail badges & expandable log", async () => {
+    const checkSpy = vi.spyOn(api, "workflowRunStageCheck");
+    renderWorkflowsWorkspace();
+
+    // 1. In WorkflowTemplateEditorDialog, enabling Read-only automatically turns off and disables Worktree switch.
+    fireEvent.click(
+      await screen.findByRole("button", { name: "新建自定义模板" }),
+    );
+    const editor = await screen.findByTestId("workflow-template-editor-dialog");
+    fireEvent.change(within(editor).getByLabelText("模板名称"), {
+      target: { value: "隔离开发与验收模板" },
+    });
+
+    // Stage 2 starts as non-read-only ("实现与验证"): enable Worktree, then toggle Read-only ON -> Worktree must auto-turn OFF & disable.
+    const stage2Editor = within(editor).getByTestId("workflow-editor-stage-1");
+    const stage2WorktreeSwitch = within(stage2Editor).getByRole("switch", {
+      name: /独立 Worktree 隔离/,
+    }) as HTMLButtonElement;
+    const stage2ReadOnlySwitch = within(stage2Editor).getByRole("switch", {
+      name: /只读保护/,
+    }) as HTMLButtonElement;
+    expect(stage2WorktreeSwitch.disabled).toBe(false);
+    fireEvent.click(stage2WorktreeSwitch);
+    expect(stage2WorktreeSwitch.getAttribute("aria-checked")).toBe("true");
+
+    fireEvent.click(stage2ReadOnlySwitch);
+    expect(stage2ReadOnlySwitch.getAttribute("aria-checked")).toBe("true");
+    expect(stage2WorktreeSwitch.getAttribute("aria-checked")).toBe("false");
+    expect(stage2WorktreeSwitch.disabled).toBe(true);
+    expect(stage2Editor.textContent).toContain("独立 Worktree 已自动关闭");
+
+    // Turn Read-only back OFF and enable Worktree on Stage 2; save template.
+    fireEvent.click(stage2ReadOnlySwitch);
+    expect(stage2WorktreeSwitch.disabled).toBe(false);
+    fireEvent.click(stage2WorktreeSwitch);
+    fireEvent.click(within(editor).getByRole("button", { name: "保存模板" }));
+
+    await waitFor(() => {
+      expect(useWorkflowsStore.getState().templates).toHaveLength(1);
+    });
+    expect(
+      useWorkflowsStore.getState().templates[0]?.stages[1]?.useWorktree,
+    ).toBe(true);
+
+    // 2. Switch back to Implement -> Review -> Fix in Launcher and enable Worktree on Stage 1 (write stage).
+    fireEvent.click(screen.getByRole("button", { name: /实现 → 审阅 → 修复/ }));
+    const stage1Assign = screen.getByTestId("workflow-stage-assign-implement");
+    const stage1WtSwitch = within(stage1Assign).getByRole("switch", {
+      name: "为阶段「功能实现」启用独立 Git Worktree 隔离",
+    });
+    fireEvent.click(stage1WtSwitch);
+    // Read-only Stage 2 worktree switch must be disabled.
+    const stage2Assign = screen.getByTestId("workflow-stage-assign-review");
+    const stage2WtSwitch = within(stage2Assign).getByRole("switch", {
+      name: "为阶段「独立审阅」启用独立 Git Worktree 隔离",
+    }) as HTMLButtonElement;
+    expect(stage2WtSwitch.disabled).toBe(true);
+
+    fireEvent.change(screen.getByLabelText("协作目标"), {
+      target: { value: "验证独立 Worktree 徽章与显式阶段验收" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "启动协作流水线" }));
+
+    // Stage 1 displays its isolated Git Worktree branch badge.
+    const stage1Card = await screen.findByTestId(
+      "workflow-stage-card-implement",
+    );
+    const wtBadge = await within(stage1Card).findByTestId(
+      "workflow-stage-worktree-implement",
+    );
+    expect(wtBadge.textContent).toContain("braid/wf-implement-");
+
+    // Stage check MUST NOT run automatically!
+    expect(checkSpy).not.toHaveBeenCalled();
+
+    // Explicit click on "运行阶段验收" executes check and displays Passed badge + expandable log.
+    const runCheckBtn = await within(stage1Card).findByRole("button", {
+      name: "运行阶段验收",
+    });
+    fireEvent.click(runCheckBtn);
+
+    await waitFor(() => expect(checkSpy).toHaveBeenCalledTimes(1));
+    const checkBadge = await within(stage1Card).findByTestId(
+      "workflow-stage-check-badge-implement",
+    );
+    expect(checkBadge.getAttribute("data-passed")).toBe("true");
+    expect(checkBadge.textContent).toContain("验收通过");
+
+    // Expand check log and confirm output is shown.
+    const toggleLogBtn = within(stage1Card).getByRole("button", {
+      name: "展开验收日志",
+    });
+    fireEvent.click(toggleLogBtn);
+    const logPre = within(stage1Card).getByTestId(
+      "workflow-stage-check-log-implement",
+    );
+    expect(logPre.textContent).toContain("pnpm check");
+
+    // 3. Also verify failed stage check displays Failed badge and failure log.
+    const failRun = await useWorkflowsStore.getState().create({
+      template: "implementReviewFix",
+      title: "失败验收验证",
+      workspaceId: useWorkspacesStore.getState().workspaces[0].id,
+      goal: "FAIL_CHECK 触发阶段验收失败并检查徽章与日志",
+      stages: [
+        {
+          id: "implement",
+          role: "implementer",
+          title: "功能实现",
+          provider: "agy",
+          model: null,
+          effort: null,
+          dependsOn: [],
+          parallelGroup: null,
+          promptTemplate: "实现",
+          readOnly: false,
+          useWorktree: true,
+        },
+        {
+          id: "review",
+          role: "reviewer",
+          title: "独立审阅",
+          provider: "codex",
+          model: null,
+          effort: null,
+          dependsOn: ["implement"],
+          parallelGroup: null,
+          promptTemplate: "审阅",
+          readOnly: true,
+          useWorktree: false,
+        },
+      ],
+      approvalPolicy: "ask",
+    });
+    act(() => {
+      useUiStore.getState().selectWorkflow(failRun.id);
+    });
+
+    const failStage1Card = await screen.findByTestId(
+      "workflow-stage-card-implement",
+    );
+    fireEvent.click(
+      await within(failStage1Card).findByRole("button", {
+        name: "运行阶段验收",
+      }),
+    );
+    const failBadge = await within(failStage1Card).findByTestId(
+      "workflow-stage-check-badge-implement",
+    );
+    expect(failBadge.getAttribute("data-passed")).toBe("false");
+    expect(failBadge.textContent).toContain("验收未通过");
   });
 
   test("workflows.css strictly uses tokens.css variables with zero hardcoded colors or dead <720px breakpoints", async () => {

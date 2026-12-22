@@ -82,6 +82,7 @@ export type { PermissionKind } from "./PermissionKind.js";
 export type { PermissionOption } from "./PermissionOption.js";
 export type { PlanEntry } from "./PlanEntry.js";
 export type { PlanStatus } from "./PlanStatus.js";
+export type { PortableWorkflowTemplate } from "./PortableWorkflowTemplate.js";
 export type { ProjectConfigInfo } from "./ProjectConfigInfo.js";
 export type { ProjectScriptDef } from "./ProjectScriptDef.js";
 export type { ProjectScriptKind } from "./ProjectScriptKind.js";

@@ -230,6 +230,7 @@ fn generate(out_dir: &Path) -> Result<(), Box<dyn Error>> {
         braid_protocol::CustomWorkflowStageTemplate,
         braid_protocol::CustomWorkflowTemplate,
         braid_protocol::SaveCustomWorkflowTemplateInput,
+        braid_protocol::PortableWorkflowTemplate,
         braid_protocol::TaskCategoryTag,
         braid_protocol::AgentQualityQuery,
         braid_protocol::AgentQualityMetric,

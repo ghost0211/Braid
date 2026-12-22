@@ -612,3 +612,19 @@
 - **新增 IPC Command**：
   - `task_side_question_v2(input: SideQuestionInput) -> SideQuestionResult`（TS：`taskSideQuestionV2`；保留 `task_side_question(taskId, question) -> String` 原样向后兼容）
 - **影响的工作包**：WP-131、协议层 `braid-protocol` / `@braid/protocol-ts`、`braid-core`（独立模块 `side_question.rs`、`session.rs` 只读辅助句柄、`core.rs` 薄代理）、Tauri 桌面宿主（`commands/side_question.rs`、`commands/mod.rs`）与前端 `lib/ipc/{types,tauri,mock}.ts`、`features/conversation/{SideQuestion.tsx, side-question.css, ConversationHeader.tsx}`、`features/composer/Composer.tsx` 及 `i18n/{zh-CN,en}.ts`。均为向后兼容追加。
+
+## v1.50 · 2026-12-22 · WP-132 跨 Agent 协作流与编排进阶（兼容追加）
+
+依据 `02-architecture.md` 第 10 节流程，仅在独立模块 `crates/braid-protocol/src/workflow.rs` 与 `bin/export-types.rs` 中向后兼容追加跨 Agent 协作流进阶能力 DTO、可选字段与 3 个 IPC 命令（不触碰 `ipc.rs` 与 `events.rs`，零 SQLite 表结构迁移，零新增第三方依赖）。
+
+- **动机**：支持自定义协作模板便携 JSON 导出与安全导入（复用 DAG 无环与上限校验并分配全新 ULID 绝不覆盖已有模板）；支持将单会话一键转入跨 Agent 协作流作为已完成的 Stage 1 复用成果且不重复提问；支持阶段级独立 Git Worktree 隔离开关（与只读保护联动）；支持人工显式触发阶段 `braid.json` `scripts.check` 自动验收，将结果持久化展示并自动注入下游阶段提示词。
+- **扩展与新增 DTO（`crates/braid-protocol/src/workflow.rs` → `@braid/protocol-ts`）**：
+  - `WorkflowStageSpec` 与 `CustomWorkflowStageTemplate` 末尾兼容追加可选可空字段 `useWorktree?: boolean | null`（写操作阶段可选启用独立 Git Worktree 隔离，只读阶段始终强制为 `false`）。
+  - `WorkflowStageState` 末尾兼容追加可选可空字段 `checkPassed?: boolean | null` 与 `checkSummary?: string | null`（持久化保存显式阶段验收的通过状态与脱敏截断输出）。
+  - `CreateWorkflowRunInput` 末尾兼容追加可选可空字段 `sourceTaskId?: TaskId | null`（校验源任务存在、未归档、非运行/非失败态且同工作区后，直接作为第一个首阶段已完成节点绑定复用，绝不重复发送首轮提示词）。
+  - 新增 `PortableWorkflowTemplate { schemaVersion, kind, name, description, badge?, stages }`（便携 JSON 导出/导入信封，`schemaVersion: 1`、`kind: "braid-workflow-template"`，剥离本机私有 ID 与时间戳）。
+- **新增 IPC Commands**：
+  - `workflow_template_export(templateId: string) -> string`（TS：`workflowTemplateExport`，导出格式化便携 JSON，不含本机私有 ID）
+  - `workflow_template_import(json: string) -> CustomWorkflowTemplate`（TS：`workflowTemplateImport`，校验格式、DAG 无环、阶段数 `1..=12` 与模板上限 `50`，分配新 ULID 保存绝不覆盖已有模板）
+  - `workflow_run_stage_check(workflowId: string, stageId: string) -> WorkflowRun`（TS：`workflowRunStageCheck`，仅在用户显式触发时复用 `project_config` 安全执行当前阶段目录的 `braid.json` `scripts.check`，将通过状态与脱敏截断输出写入 `WorkflowStageState.{checkPassed, checkSummary}` 并在推进下游阶段时自动注入下游提示词）
+- **影响的工作包**：WP-132、`crates/braid-protocol/src/{workflow.rs, bin/export-types.rs}`、`packages/protocol-ts`、`crates/braid-core/src/{workflow.rs, core.rs}`、`apps/desktop/src-tauri/src/commands/{workflow.rs, mod.rs}` 与前端 `lib/ipc/{types,tauri,mock}.ts`、`stores/workflows.ts`、`features/workflows/**`、`features/sidebar/TaskRow.tsx` 及 `i18n/{zh-CN,en}.ts`。均为向后兼容追加。

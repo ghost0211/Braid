@@ -44,4 +44,9 @@ promptTemplate: string,
 /**
  * Optional explicit read-only guard enforcing `ApprovalPolicy::Ask` on this stage (v1.47).
  */
-readOnly?: boolean | null, };
+readOnly?: boolean | null, 
+/**
+ * Optional flag to run this write-capable stage inside an isolated Git worktree (v1.50).
+ * Read-only stages always resolve to `false`.
+ */
+useWorktree?: boolean | null, };

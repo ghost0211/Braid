@@ -9,6 +9,8 @@ import {
   ArrowDown,
   ArrowRight,
   ArrowUp,
+  ClipboardCopy,
+  Download,
   Plus,
   Trash2,
 } from "lucide-react";
@@ -30,6 +32,7 @@ import { useWorkflowsStore } from "../../stores/workflows";
 import { providerLabel } from "../composer/options";
 import {
   createNextStageDraft,
+  downloadWorkflowTemplateJson,
   MAX_CUSTOM_WORKFLOW_STAGES,
   validateCustomTemplateDraft,
   WORKFLOW_ROLE_PRESETS,
@@ -57,11 +60,13 @@ export function WorkflowTemplateEditorDialog({
 }: WorkflowTemplateEditorDialogProps) {
   const t = useT();
   const saveTemplate = useWorkflowsStore((state) => state.saveTemplate);
+  const exportTemplate = useWorkflowsStore((state) => state.exportTemplate);
 
   const [draft, setDraft] = useState<SaveCustomWorkflowTemplateInput | null>(
     initialDraft,
   );
   const [saving, setSaving] = useState(false);
+  const [exporting, setExporting] = useState(false);
 
   useEffect(() => {
     if (open && initialDraft) {
@@ -168,6 +173,25 @@ export function WorkflowTemplateEditorDialog({
     });
   }
 
+  async function handleExportJson(mode: "copy" | "download") {
+    if (!draft?.id || exporting) return;
+    setExporting(true);
+    try {
+      const json = await exportTemplate(draft.id);
+      if (mode === "copy") {
+        await navigator.clipboard.writeText(json);
+        toast(t("workflows.customTemplate.copiedJsonToast"));
+      } else {
+        downloadWorkflowTemplateJson(draft.name, json);
+        toast(t("workflows.customTemplate.exportedJsonToast"));
+      }
+    } catch (error) {
+      reportError(error);
+    } finally {
+      setExporting(false);
+    }
+  }
+
   async function handleSave() {
     if (!draft || validationError || saving) return;
     setSaving(true);
@@ -185,6 +209,7 @@ export function WorkflowTemplateEditorDialog({
           defaultModel: stage.defaultModel?.trim() || null,
           parallelGroup: stage.parallelGroup?.trim() || null,
           promptTemplate: stage.promptTemplate.trim(),
+          useWorktree: stage.readOnly ? false : Boolean(stage.useWorktree),
         })),
       });
       toast(t("workflows.customTemplate.savedToast", { name: saved.name }));
@@ -412,13 +437,19 @@ export function WorkflowTemplateEditorDialog({
                             const preset = WORKFLOW_ROLE_PRESETS.find(
                               (item) => item.value === nextRole,
                             );
-                            updateStage(idx, (prev) => ({
-                              ...prev,
-                              role: nextRole,
-                              readOnly: preset
+                            updateStage(idx, (prev) => {
+                              const nextReadOnly = preset
                                 ? preset.defaultReadOnly
-                                : prev.readOnly,
-                            }));
+                                : prev.readOnly;
+                              return {
+                                ...prev,
+                                role: nextRole,
+                                readOnly: nextReadOnly,
+                                useWorktree: nextReadOnly
+                                  ? false
+                                  : prev.useWorktree,
+                              };
+                            });
                           }}
                         />
                       </div>
@@ -488,6 +519,39 @@ export function WorkflowTemplateEditorDialog({
                             updateStage(idx, (prev) => ({
                               ...prev,
                               readOnly: checked,
+                              useWorktree: checked ? false : prev.useWorktree,
+                            }))
+                          }
+                        />
+                      </div>
+
+                      <div
+                        className="workflow-editor-readonly-row workflow-field--full"
+                        data-disabled={stage.readOnly || undefined}
+                      >
+                        <div className="workflow-editor-readonly-text">
+                          <label htmlFor={`wf-stage-wt-${stage.id}`}>
+                            {t("workflows.customTemplate.stageWorktreeLabel")}
+                          </label>
+                          <span>
+                            {stage.readOnly
+                              ? t(
+                                  "workflows.customTemplate.stageWorktreeReadOnlyHint",
+                                )
+                              : t("workflows.customTemplate.stageWorktreeHint")}
+                          </span>
+                        </div>
+                        <Switch
+                          id={`wf-stage-wt-${stage.id}`}
+                          checked={Boolean(
+                            !stage.readOnly && stage.useWorktree,
+                          )}
+                          disabled={saving || stage.readOnly}
+                          aria-label={`${t("workflows.customTemplate.stageWorktreeLabel")} ${stageDisplayTitle}`}
+                          onCheckedChange={(checked) =>
+                            updateStage(idx, (prev) => ({
+                              ...prev,
+                              useWorktree: prev.readOnly ? false : checked,
                             }))
                           }
                         />
@@ -569,23 +633,45 @@ export function WorkflowTemplateEditorDialog({
           )}
         </div>
 
-        <DialogFooter>
-          <Button
-            variant="ghost"
-            disabled={saving}
-            onClick={() => onOpenChange(false)}
-          >
-            {t("common.cancel")}
-          </Button>
-          <Button
-            variant="primary"
-            disabled={saving || Boolean(validationError)}
-            onClick={() => void handleSave()}
-          >
-            {saving
-              ? t("workflows.customTemplate.saving")
-              : t("workflows.customTemplate.saveBtn")}
-          </Button>
+        <DialogFooter className="workflow-editor-footer-row">
+          {isEditing && draft.id && (
+            <div className="workflow-editor-footer-export">
+              <Button
+                variant="ghost"
+                disabled={saving || exporting}
+                onClick={() => void handleExportJson("copy")}
+              >
+                <ClipboardCopy size={13} aria-hidden="true" />
+                <span>{t("workflows.customTemplate.copyJsonBtn")}</span>
+              </Button>
+              <Button
+                variant="ghost"
+                disabled={saving || exporting}
+                onClick={() => void handleExportJson("download")}
+              >
+                <Download size={13} aria-hidden="true" />
+                <span>{t("workflows.customTemplate.exportJsonBtn")}</span>
+              </Button>
+            </div>
+          )}
+          <div className="workflow-editor-footer-primary">
+            <Button
+              variant="ghost"
+              disabled={saving}
+              onClick={() => onOpenChange(false)}
+            >
+              {t("common.cancel")}
+            </Button>
+            <Button
+              variant="primary"
+              disabled={saving || Boolean(validationError)}
+              onClick={() => void handleSave()}
+            >
+              {saving
+                ? t("workflows.customTemplate.saving")
+                : t("workflows.customTemplate.saveBtn")}
+            </Button>
+          </div>
         </DialogFooter>
       </Dialog.Content>
     </Dialog.Root>
