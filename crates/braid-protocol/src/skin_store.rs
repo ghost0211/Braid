@@ -112,7 +112,7 @@ mod tests {
         let source = SkinRegistrySource {
             id: "official".into(),
             name: "Braid Official Registry".into(),
-            url: "https://raw.githubusercontent.com/braid-dev/braid-skins/main/registry.json"
+            url: "https://raw.githubusercontent.com/ghost0211/Braid/main/marketplace/registry.json"
                 .into(),
             enabled: true,
             builtin: true,

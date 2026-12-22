@@ -17,6 +17,7 @@ import {
   ALL_SKIN_ICON_SLOTS,
   getActiveSkinBlobCount,
   inspectCustomCssIssues,
+  SkinIcon,
   SkinsSection,
 } from "./index";
 
@@ -94,7 +95,7 @@ describe("WP-122 Visual Theme Studio & Online Community Skin Store", () => {
       {
         id: "official",
         name: "Braid Official Community Registry",
-        url: "https://raw.githubusercontent.com/braid-dev/braid-skins/main/registry.json",
+        url: "https://raw.githubusercontent.com/ghost0211/Braid/main/marketplace/registry.json",
         enabled: true,
         builtin: true,
       },
@@ -522,6 +523,93 @@ describe("WP-122 Visual Theme Studio & Online Community Skin Store", () => {
       "skin-store-source-errors",
     );
     expect(errBanner.textContent).toContain("Broken Mirror");
+  });
+
+  test("Marketplace ships nine curated styles with verified hashes, rich wallpapers/icons, single-polarity lock, and controlled CSS", async () => {
+    const catalog = await api.skinRegistryFetch();
+    expect(catalog.errors).toEqual([]);
+    const ids = catalog.entries.map((entry) => entry.id);
+    for (const expectedId of [
+      "midnight-sakura",
+      "solar-paper",
+      "cyber-glyphs",
+      "evergreen-mist",
+      "terracotta-dusk",
+      "ink-wash",
+      "neon-arcade",
+      "ocean-abyss",
+      "espresso-latte",
+    ]) {
+      expect(ids).toContain(expectedId);
+    }
+    for (const entry of catalog.entries) {
+      expect(entry.sha256).toMatch(/^[0-9a-f]{64}$/);
+      expect(entry.version.length).toBeGreaterThan(0);
+      expect(entry.previewSwatches.length).toBeGreaterThanOrEqual(4);
+    }
+    const evergreen = catalog.entries.find(
+      (entry) => entry.id === "evergreen-mist",
+    );
+    expect(evergreen?.tags).toEqual(
+      expect.arrayContaining(["dark", "light", "background", "icons"]),
+    );
+
+    // Install & activate rich skin: wallpaper layer + SVG icon slots load from generated assets.
+    await act(async () => {
+      const installed = await api.skinRegistryInstall(
+        "official",
+        "evergreen-mist",
+      );
+      expect(installed.id).toBe("evergreen-mist");
+      expect(installed.hasBackground).toBe(true);
+      expect(installed.hasIcons).toBe(true);
+      await useSkinsStore.getState().load();
+      await useSkinsStore.getState().selectSkin("evergreen-mist");
+    });
+    expect(document.documentElement.dataset.skin).toBe("evergreen-mist");
+    expect(document.documentElement.dataset.skinBgApp).toBe("true");
+    expect(getActiveSkinBlobCount()).toBeGreaterThanOrEqual(2);
+
+    render(<SkinIcon slot="navNewChat" />);
+    await waitFor(() => {
+      expect(
+        document.querySelector('[data-skin-icon="svg"] svg'),
+      ).not.toBeNull();
+    });
+    // Rust-stripped SVG assets omit xmlns; renderer must restore the SVG namespace.
+    expect(
+      document.querySelector('[data-skin-icon="svg"] svg')?.namespaceURI,
+    ).toBe("http://www.w3.org/2000/svg");
+
+    // Controlled custom.css stays off until explicitly enabled.
+    await act(async () => {
+      const installed = await api.skinRegistryInstall("official", "ink-wash");
+      expect(installed.hasCustomCss).toBe(true);
+      await useSkinsStore.getState().load();
+      await useSkinsStore.getState().selectSkin("ink-wash");
+    });
+    expect(document.documentElement.dataset.skin).toBe("ink-wash");
+    expect(
+      document.getElementById(ACTIVE_SKIN_STYLE_ID)?.textContent,
+    ).not.toContain("::selection");
+    await act(async () => {
+      await useSkinsStore.getState().setAllowCustomCss(true);
+    });
+    expect(
+      document.getElementById(ACTIVE_SKIN_STYLE_ID)?.textContent,
+    ).toContain("::selection");
+
+    // Single-polarity dark skin locks data-theme even while user preference is light.
+    await act(async () => {
+      await useSettingsStore
+        .getState()
+        .save({ theme: "light", locale: "zh-CN" });
+      await api.skinRegistryInstall("official", "neon-arcade");
+      await useSkinsStore.getState().load();
+      await useSkinsStore.getState().selectSkin("neon-arcade");
+    });
+    expect(document.documentElement.dataset.skin).toBe("neon-arcade");
+    expect(document.documentElement.dataset.theme).toBe("dark");
   });
 
   test("static CSS inspector detects all forbidden directives and Studio/Store meet English a11y checks", async () => {

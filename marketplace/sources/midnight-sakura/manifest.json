@@ -1,0 +1,89 @@
+{
+  "schemaVersion": 1,
+  "id": "midnight-sakura",
+  "name": "Midnight Sakura",
+  "author": "Braid Community",
+  "version": "1.2.0",
+  "description": "Soft plum dark workspace with subtle sakura glow and frosted glass accents.",
+  "tags": [
+    "dark",
+    "background",
+    "glass",
+    "icons"
+  ],
+  "previewSwatches": [
+    "#14101c",
+    "#1d1729",
+    "#f3e8ff",
+    "#f472b6",
+    "#4ade80"
+  ],
+  "variants": {
+    "dark": {
+      "--bg-app": "#14101c",
+      "--bg-rail": "#14101c",
+      "--bg-sidebar": "#14101c",
+      "--bg-panel": "#1d1729",
+      "--bg-elevated": "#251e34",
+      "--bg-subtle": "#2a223b",
+      "--bg-hover": "#312845",
+      "--bg-selected": "#3b3054",
+      "--border": "#332a47",
+      "--border-subtle": "rgba(243, 232, 255, 0.07)",
+      "--border-strong": "#493d64",
+      "--text-primary": "#f3e8ff",
+      "--text-secondary": "#d8c7ec",
+      "--text-tertiary": "#b5a0cf",
+      "--accent": "#f472b6",
+      "--text-on-accent": "#14101c",
+      "--bg-send": "#f3e8ff",
+      "--text-on-send": "#14101c",
+      "--status-running": "#c4b5fd",
+      "--status-approval": "#fbbf24",
+      "--status-approval-text": "#fbbf24",
+      "--status-approval-bg": "rgba(251, 191, 36, 0.14)",
+      "--status-approval-bg-hover": "rgba(251, 191, 36, 0.22)",
+      "--status-done": "#4ade80",
+      "--status-error": "#fb7185",
+      "--diff-add-bg": "rgba(74, 222, 128, 0.16)",
+      "--diff-del-bg": "rgba(251, 113, 133, 0.18)",
+      "--bg-code": "#120e1a",
+      "--text-code": "#ecdfff",
+      "--p-agy": "#8b9dff",
+      "--p-codex": "#5fd6b0",
+      "--p-claude": "#f08f72",
+      "--p-opencode": "#63d7ea",
+      "--p-pi": "#f2c76a",
+      "--p-kimi": "#9b9bff",
+      "--p-minimax": "#fb7185",
+      "--p-acp": "#c4a6ff",
+      "--radius-chip": "6px",
+      "--radius-control": "9px",
+      "--radius-panel": "12px",
+      "--radius-frame": "14px",
+      "--radius-composer": "18px"
+    }
+  },
+  "codeTheme": {
+    "dark": "rose-pine"
+  },
+  "background": {
+    "app": {
+      "asset": "assets/backgrounds/midnight-sakura.png",
+      "fit": "cover",
+      "position": "center top",
+      "opacity": 0.55,
+      "blurPx": 0,
+      "scrimOpacity": 0.6
+    },
+    "panelOpacity": 0.9,
+    "panelBlurPx": 10
+  },
+  "fonts": [],
+  "icons": {
+    "appLogo": "assets/icons/sakura.svg",
+    "emptyStateEmblem": "assets/icons/sakura.svg"
+  },
+  "iconStrokeWidth": 1.8,
+  "customCssPath": null
+}

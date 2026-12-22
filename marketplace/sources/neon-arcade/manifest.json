@@ -1,0 +1,93 @@
+{
+  "schemaVersion": 1,
+  "id": "neon-arcade",
+  "name": "Neon Arcade",
+  "author": "Neon Forge",
+  "version": "1.0.0",
+  "description": "Synthwave arcade night with neon grid horizon, vivid cyan-magenta accents, and pixel-art icon glyphs.",
+  "tags": [
+    "dark",
+    "background",
+    "glass",
+    "icons"
+  ],
+  "previewSwatches": [
+    "#090414",
+    "#140a2a",
+    "#f3e9ff",
+    "#22d3ee",
+    "#f472b6"
+  ],
+  "variants": {
+    "dark": {
+      "--bg-app": "#090414",
+      "--bg-rail": "#090414",
+      "--bg-sidebar": "#0c0620",
+      "--bg-panel": "#140a2a",
+      "--bg-elevated": "#1b0f38",
+      "--bg-subtle": "#201344",
+      "--bg-hover": "#291a55",
+      "--bg-selected": "#342168",
+      "--border": "#2b1b58",
+      "--border-subtle": "rgba(226, 196, 255, 0.08)",
+      "--border-strong": "#432d88",
+      "--text-primary": "#f3e9ff",
+      "--text-secondary": "#c9b1f5",
+      "--text-tertiary": "#a98ce0",
+      "--accent": "#22d3ee",
+      "--text-on-accent": "#031118",
+      "--bg-send": "#f472b6",
+      "--text-on-send": "#1b0614",
+      "--status-running": "#22d3ee",
+      "--status-approval": "#fde047",
+      "--status-approval-text": "#fde047",
+      "--status-approval-bg": "rgba(253, 224, 71, 0.14)",
+      "--status-approval-bg-hover": "rgba(253, 224, 71, 0.22)",
+      "--status-done": "#4ade80",
+      "--status-error": "#fb7185",
+      "--diff-add-bg": "rgba(74, 222, 128, 0.16)",
+      "--diff-del-bg": "rgba(251, 113, 133, 0.18)",
+      "--bg-code": "#05020d",
+      "--text-code": "#e9d5ff",
+      "--p-agy": "#7aa7ff",
+      "--p-codex": "#43c6a2",
+      "--p-claude": "#e58b6d",
+      "--p-opencode": "#54d6e8",
+      "--p-pi": "#e7bb54",
+      "--p-kimi": "#8b8ff5",
+      "--p-minimax": "#fb7185",
+      "--p-acp": "#b79cf5",
+      "--font-sans": "\"Segoe UI Variable Display\", \"Segoe UI\", \"PingFang SC\", sans-serif",
+      "--font-mono": "\"JetBrains Mono\", \"Cascadia Code\", Consolas, monospace",
+      "--radius-chip": "3px",
+      "--radius-control": "5px",
+      "--radius-panel": "8px",
+      "--radius-frame": "8px",
+      "--radius-composer": "12px"
+    }
+  },
+  "codeTheme": {
+    "dark": "dracula"
+  },
+  "background": {
+    "app": {
+      "asset": "assets/backgrounds/neon-arcade.png",
+      "fit": "cover",
+      "position": "center bottom",
+      "opacity": 0.62,
+      "blurPx": 0,
+      "scrimOpacity": 0.55
+    },
+    "panelOpacity": 0.84,
+    "panelBlurPx": 16
+  },
+  "fonts": [],
+  "icons": {
+    "appLogo": "assets/icons/arcade-bolt.svg",
+    "navWorkflows": "assets/icons/arcade-bolt.svg",
+    "composerSend": "assets/icons/arcade-send.svg",
+    "emptyStateEmblem": "assets/icons/arcade-invader.svg"
+  },
+  "iconStrokeWidth": 2.2,
+  "customCssPath": null
+}

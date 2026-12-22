@@ -1,0 +1,236 @@
+{
+  "schemaVersion": 1,
+  "generator": "scripts/build-skin-marketplace.mjs",
+  "baseUrl": "https://raw.githubusercontent.com/ghost0211/Braid/main/marketplace",
+  "skins": [
+    {
+      "id": "midnight-sakura",
+      "name": "Midnight Sakura",
+      "author": "Braid Community",
+      "version": "1.2.0",
+      "description": "Soft plum dark workspace with subtle sakura glow and frosted glass accents.",
+      "tags": [
+        "dark",
+        "background",
+        "glass",
+        "icons"
+      ],
+      "previewSwatches": [
+        "#14101c",
+        "#1d1729",
+        "#f3e8ff",
+        "#f472b6",
+        "#4ade80"
+      ],
+      "previewImageUrl": "https://raw.githubusercontent.com/ghost0211/Braid/main/marketplace/previews/midnight-sakura.png",
+      "downloadUrl": "https://raw.githubusercontent.com/ghost0211/Braid/main/marketplace/packages/midnight-sakura-1.2.0.braid-skin",
+      "sha256": "3edcdbbcbf2b1d11c586ecedcd34df122eb214978c1853c7fbdf0d644b712fd7",
+      "sizeBytes": 61378,
+      "minAppVersion": "0.6.0"
+    },
+    {
+      "id": "solar-paper",
+      "name": "Solar Paper",
+      "author": "Studio Kana",
+      "version": "1.1.0",
+      "description": "Warm archival daylight palette with crisp editorial typography and high-contrast ink.",
+      "tags": [
+        "light",
+        "fonts"
+      ],
+      "previewSwatches": [
+        "#f7f3e8",
+        "#fffdf7",
+        "#24211b",
+        "#1d4ed8",
+        "#15803d"
+      ],
+      "previewImageUrl": "https://raw.githubusercontent.com/ghost0211/Braid/main/marketplace/previews/solar-paper.png",
+      "downloadUrl": "https://raw.githubusercontent.com/ghost0211/Braid/main/marketplace/packages/solar-paper-1.1.0.braid-skin",
+      "sha256": "a2f893f3b0e750ba4319a10592a43dd13acaba244dc186217b88cdd17e01af46",
+      "sizeBytes": 955,
+      "minAppVersion": "0.6.0"
+    },
+    {
+      "id": "cyber-glyphs",
+      "name": "Cyber Glyphs",
+      "author": "Neon Forge",
+      "version": "2.0.0",
+      "description": "High-contrast dual dark/light skin featuring geometric icon styling and vivid cyan focus rings.",
+      "tags": [
+        "dark",
+        "light",
+        "icons"
+      ],
+      "previewSwatches": [
+        "#0b111c",
+        "#121b2b",
+        "#e6f1ff",
+        "#06b6d4",
+        "#22c55e"
+      ],
+      "previewImageUrl": "https://raw.githubusercontent.com/ghost0211/Braid/main/marketplace/previews/cyber-glyphs.png",
+      "downloadUrl": "https://raw.githubusercontent.com/ghost0211/Braid/main/marketplace/packages/cyber-glyphs-2.0.0.braid-skin",
+      "sha256": "8ab980485cccdfceeb62a2756f681f0677479fa4a756f9cc8a48e69277d4c0d9",
+      "sizeBytes": 2416,
+      "minAppVersion": "0.6.0"
+    },
+    {
+      "id": "evergreen-mist",
+      "name": "Evergreen Mist",
+      "author": "Studio Moss",
+      "version": "1.0.0",
+      "description": "Misty pine-forest palette with soft mint light shafts, frosted glass panels, and botanical icon glyphs.",
+      "tags": [
+        "dark",
+        "light",
+        "background",
+        "glass",
+        "icons",
+        "fonts"
+      ],
+      "previewSwatches": [
+        "#0d1a14",
+        "#14261d",
+        "#e8f3ec",
+        "#6ee7b7",
+        "#7dd3fc"
+      ],
+      "previewImageUrl": "https://raw.githubusercontent.com/ghost0211/Braid/main/marketplace/previews/evergreen-mist.png",
+      "downloadUrl": "https://raw.githubusercontent.com/ghost0211/Braid/main/marketplace/packages/evergreen-mist-1.0.0.braid-skin",
+      "sha256": "347006d6d8929ad1798f1d74cf18878e01d801a042e34b17de8f7be8b3f2028f",
+      "sizeBytes": 20261,
+      "minAppVersion": "0.6.0"
+    },
+    {
+      "id": "terracotta-dusk",
+      "name": "Terracotta Dusk",
+      "author": "Atelier Sienna",
+      "version": "1.0.0",
+      "description": "Warm desert-dusk tones, sun-baked dunes wallpaper, and rounded editorial typography.",
+      "tags": [
+        "dark",
+        "light",
+        "background",
+        "glass",
+        "fonts"
+      ],
+      "previewSwatches": [
+        "#1c1411",
+        "#281d18",
+        "#f6ede6",
+        "#f59e6c",
+        "#8fd694"
+      ],
+      "previewImageUrl": "https://raw.githubusercontent.com/ghost0211/Braid/main/marketplace/previews/terracotta-dusk.png",
+      "downloadUrl": "https://raw.githubusercontent.com/ghost0211/Braid/main/marketplace/packages/terracotta-dusk-1.0.0.braid-skin",
+      "sha256": "82fdaa70083df3dfc7649aecb5cfa3b0ee414e905ee24d08074efe5599dec698",
+      "sizeBytes": 43610,
+      "minAppVersion": "0.6.0"
+    },
+    {
+      "id": "ink-wash",
+      "name": "Ink Wash",
+      "author": "Studio Sumi",
+      "version": "1.0.0",
+      "description": "Rice-paper and sumi-ink aesthetic with brush-drawn icons, serif typography, and subtle cinnabar accents.",
+      "tags": [
+        "dark",
+        "light",
+        "background",
+        "icons",
+        "fonts"
+      ],
+      "previewSwatches": [
+        "#121212",
+        "#1c1c1c",
+        "#f2efe8",
+        "#e0654f",
+        "#7fc08b"
+      ],
+      "previewImageUrl": "https://raw.githubusercontent.com/ghost0211/Braid/main/marketplace/previews/ink-wash.png",
+      "downloadUrl": "https://raw.githubusercontent.com/ghost0211/Braid/main/marketplace/packages/ink-wash-1.0.0.braid-skin",
+      "sha256": "87cdd18e5f675a5737351638ded70d0986a2b9a83700ccaeae2c66cddf3f63cf",
+      "sizeBytes": 78062,
+      "minAppVersion": "0.6.0"
+    },
+    {
+      "id": "neon-arcade",
+      "name": "Neon Arcade",
+      "author": "Neon Forge",
+      "version": "1.0.0",
+      "description": "Synthwave arcade night with neon grid horizon, vivid cyan-magenta accents, and pixel-art icon glyphs.",
+      "tags": [
+        "dark",
+        "background",
+        "glass",
+        "icons"
+      ],
+      "previewSwatches": [
+        "#090414",
+        "#140a2a",
+        "#f3e9ff",
+        "#22d3ee",
+        "#f472b6"
+      ],
+      "previewImageUrl": "https://raw.githubusercontent.com/ghost0211/Braid/main/marketplace/previews/neon-arcade.png",
+      "downloadUrl": "https://raw.githubusercontent.com/ghost0211/Braid/main/marketplace/packages/neon-arcade-1.0.0.braid-skin",
+      "sha256": "afe40909cced323b701b2642e8849d2a24216be90e9b67ebde6533164d82c2f1",
+      "sizeBytes": 29089,
+      "minAppVersion": "0.6.0"
+    },
+    {
+      "id": "ocean-abyss",
+      "name": "Ocean Abyss",
+      "author": "Tidal Studio",
+      "version": "1.0.0",
+      "description": "Deep-sea teal workspace with caustic light rays, glass panels, and calm high-contrast code colors.",
+      "tags": [
+        "dark",
+        "light",
+        "background",
+        "glass",
+        "fonts"
+      ],
+      "previewSwatches": [
+        "#06131c",
+        "#0d2231",
+        "#e5f4fc",
+        "#2dd4bf",
+        "#38bdf8"
+      ],
+      "previewImageUrl": "https://raw.githubusercontent.com/ghost0211/Braid/main/marketplace/previews/ocean-abyss.png",
+      "downloadUrl": "https://raw.githubusercontent.com/ghost0211/Braid/main/marketplace/packages/ocean-abyss-1.0.0.braid-skin",
+      "sha256": "7662ba0c9826bf134b9b2971d804683ed56ffc348b9c059932bdb57c7f322dfc",
+      "sizeBytes": 37894,
+      "minAppVersion": "0.6.0"
+    },
+    {
+      "id": "espresso-latte",
+      "name": "Espresso Latte",
+      "author": "Roast & Co.",
+      "version": "1.0.0",
+      "description": "Cozy café palette with woven linen texture, caramel accents, and warm rounded surfaces.",
+      "tags": [
+        "dark",
+        "light",
+        "background",
+        "glass",
+        "fonts",
+        "icons"
+      ],
+      "previewSwatches": [
+        "#17110d",
+        "#231a14",
+        "#f4e9de",
+        "#e3a15c",
+        "#9ad6a2"
+      ],
+      "previewImageUrl": "https://raw.githubusercontent.com/ghost0211/Braid/main/marketplace/previews/espresso-latte.png",
+      "downloadUrl": "https://raw.githubusercontent.com/ghost0211/Braid/main/marketplace/packages/espresso-latte-1.0.0.braid-skin",
+      "sha256": "211b613cf0a47cbc2f84ffd3003d5391134004af75fe6b364f92756626c65817",
+      "sizeBytes": 36611,
+      "minAppVersion": "0.6.0"
+    }
+  ]
+}

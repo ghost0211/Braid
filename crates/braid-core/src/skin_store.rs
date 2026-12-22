@@ -37,9 +37,10 @@ pub const SKIN_REGISTRY_SOURCES_KEY: &str = "skin_registry_sources";
 pub const OFFICIAL_REGISTRY_ID: &str = "official";
 /// Display name of the built-in official Braid community skin registry.
 pub const OFFICIAL_REGISTRY_NAME: &str = "Braid Official Community Registry";
-/// Default static GitHub raw `registry.json` URL for the official community skin store.
+/// Default static GitHub raw `registry.json` URL for the official community skin store,
+/// published from the Braid repository's `marketplace/` directory.
 pub const OFFICIAL_REGISTRY_URL: &str =
-    "https://raw.githubusercontent.com/braid-dev/braid-skins/main/registry.json";
+    "https://raw.githubusercontent.com/ghost0211/Braid/main/marketplace/registry.json";
 
 /// Maximum number of configured registry sources (including the built-in official source).
 pub const MAX_REGISTRY_SOURCES: usize = 16;
@@ -1026,6 +1027,7 @@ mod tests {
     use std::collections::BTreeMap;
     use std::sync::Arc;
 
+    use base64::Engine as _;
     use braid_protocol::{SkinManifest, SkinVariants};
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio::net::TcpListener;
@@ -1857,6 +1859,213 @@ mod tests {
         );
         assert!(skins::get_skin(&store, "other-skin-id").await.is_err());
 
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn bundled_marketplace_registry_installs_all_real_packages_end_to_end() {
+        let (_dir, store) = test_store().await;
+        let marketplace_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../marketplace");
+        let registry_raw = fs::read_to_string(marketplace_dir.join("registry.json"))
+            .expect("read marketplace/registry.json");
+        let mut registry_value: serde_json::Value =
+            serde_json::from_str(&registry_raw).expect("parse marketplace registry");
+        assert_eq!(registry_value["schemaVersion"], 1);
+        assert!(OFFICIAL_REGISTRY_URL.starts_with("https://"));
+        assert!(OFFICIAL_REGISTRY_URL.ends_with("/marketplace/registry.json"));
+
+        // Bind the loopback test server first so catalog download URLs can point at it.
+        let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let base_url = format!("http://127.0.0.1:{}", listener.local_addr().unwrap().port());
+
+        let mut expected = Vec::new();
+        let mut routes: HashMap<String, MockRoute> = HashMap::new();
+        let entries = registry_value["skins"]
+            .as_array_mut()
+            .expect("registry skins array");
+        assert!(
+            entries.len() >= 9,
+            "marketplace should ship at least 9 curated skins (found {})",
+            entries.len()
+        );
+        for entry in entries.iter_mut() {
+            let id = entry["id"].as_str().expect("skin id").to_owned();
+            let version = entry["version"].as_str().expect("skin version").to_owned();
+            let file_name = entry["downloadUrl"]
+                .as_str()
+                .expect("downloadUrl")
+                .rsplit('/')
+                .next()
+                .expect("package filename")
+                .to_owned();
+            let bytes = fs::read(marketplace_dir.join("packages").join(&file_name))
+                .unwrap_or_else(|err| panic!("read package {file_name}: {err}"));
+            assert_eq!(entry["sha256"].as_str().unwrap(), sha256_of(&bytes));
+            assert_eq!(entry["sizeBytes"].as_u64().unwrap() as usize, bytes.len());
+            let preview_name = entry["previewImageUrl"]
+                .as_str()
+                .expect("previewImageUrl")
+                .rsplit('/')
+                .next()
+                .expect("preview filename")
+                .to_owned();
+            let preview = fs::read(marketplace_dir.join("previews").join(&preview_name))
+                .unwrap_or_else(|err| panic!("read preview {preview_name}: {err}"));
+            assert_eq!(&preview[..8], b"\x89PNG\r\n\x1a\n", "preview must be a PNG");
+            routes.insert(
+                format!("/packages/{file_name}"),
+                MockRoute {
+                    status: "200 OK",
+                    content_type: "application/octet-stream",
+                    body: bytes,
+                },
+            );
+            entry["downloadUrl"] =
+                serde_json::Value::String(format!("{base_url}/packages/{file_name}"));
+            expected.push((id, version));
+        }
+        routes.insert(
+            "/registry.json".into(),
+            MockRoute {
+                status: "200 OK",
+                content_type: "application/json",
+                body: serde_json::to_vec(&registry_value).unwrap(),
+            },
+        );
+
+        let routes = Arc::new(routes);
+        let server = tokio::spawn(async move {
+            loop {
+                let Ok((mut socket, _)) = listener.accept().await else {
+                    break;
+                };
+                let routes = Arc::clone(&routes);
+                tokio::spawn(async move {
+                    let mut req_buf = [0u8; 4096];
+                    let Ok(n) = socket.read(&mut req_buf).await else {
+                        return;
+                    };
+                    let req = String::from_utf8_lossy(&req_buf[..n]);
+                    let path = req
+                        .lines()
+                        .next()
+                        .and_then(|line| line.split_whitespace().nth(1))
+                        .unwrap_or("/");
+                    let (status, ct, body) = match routes.get(path) {
+                        Some(r) => (r.status, r.content_type, r.body.as_slice()),
+                        None => ("404 Not Found", "text/plain", b"Not Found".as_slice()),
+                    };
+                    let hdr = format!(
+                        "HTTP/1.1 {status}\r\nContent-Type: {ct}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                        body.len()
+                    );
+                    let _ = socket.write_all(hdr.as_bytes()).await;
+                    let _ = socket.write_all(body).await;
+                    let _ = socket.shutdown().await;
+                });
+            }
+        });
+
+        save_registry_sources_with_policy(
+            &store,
+            vec![
+                SkinRegistrySource {
+                    id: OFFICIAL_REGISTRY_ID.into(),
+                    name: OFFICIAL_REGISTRY_NAME.into(),
+                    url: OFFICIAL_REGISTRY_URL.into(),
+                    enabled: false,
+                    builtin: true,
+                },
+                SkinRegistrySource {
+                    id: "local-market".into(),
+                    name: "Bundled Marketplace Test".into(),
+                    url: format!("{base_url}/registry.json"),
+                    enabled: true,
+                    builtin: false,
+                },
+            ],
+            true,
+        )
+        .await
+        .expect("save local marketplace source");
+
+        let client = build_http_client(INDEX_FETCH_TIMEOUT, true).expect("client");
+        let catalog =
+            fetch_registry_catalog_internal(&store, None, &client, true, MAX_REGISTRY_INDEX_BYTES)
+                .await
+                .expect("fetch bundled marketplace catalog");
+        assert!(catalog.errors.is_empty(), "{:?}", catalog.errors);
+        assert_eq!(catalog.entries.len(), expected.len());
+
+        for (id, version) in expected {
+            let entry = catalog
+                .entries
+                .iter()
+                .find(|item| item.id == id)
+                .unwrap_or_else(|| panic!("catalog missing {id}"));
+            assert_eq!(entry.version, version);
+            let summary = install_from_registry_internal(
+                &store,
+                "local-market",
+                &id,
+                &client,
+                &client,
+                true,
+                MAX_REGISTRY_INDEX_BYTES,
+                MAX_REMOTE_ARCHIVE_BYTES,
+            )
+            .await
+            .unwrap_or_else(|err| panic!("install {id} from marketplace: {}", err.message));
+            assert_eq!(summary.id, id);
+            assert_eq!(summary.version, version);
+            assert!(!summary.builtin);
+            assert_eq!(
+                summary.contrast_warning_count, 0,
+                "{id} has contrast warnings"
+            );
+
+            let detail = skins::get_skin(&store, &id)
+                .await
+                .expect("get installed skin");
+            if let Some(background) = &detail.manifest.background {
+                for layer in [
+                    background.app.as_ref(),
+                    background.sidebar.as_ref(),
+                    background.conversation.as_ref(),
+                ]
+                .into_iter()
+                .flatten()
+                {
+                    let asset = skins::read_skin_asset(&store, &id, &layer.asset)
+                        .await
+                        .unwrap_or_else(|err| panic!("read background {id}: {}", err.message));
+                    assert_eq!(asset.mime_type, "image/png");
+                    assert!(asset.size > 100);
+                }
+            }
+            if let Some(icon_path) = detail.manifest.icons.values().next() {
+                let asset = skins::read_skin_asset(&store, &id, icon_path)
+                    .await
+                    .unwrap_or_else(|err| panic!("read icon {id}: {}", err.message));
+                assert_eq!(asset.mime_type, "image/svg+xml");
+                let svg = String::from_utf8(
+                    base64::engine::general_purpose::STANDARD
+                        .decode(&asset.data_base64)
+                        .unwrap(),
+                )
+                .expect("icon SVG utf8");
+                assert!(svg.contains("<svg"));
+            }
+            if id == "ink-wash" {
+                assert!(summary.has_custom_css);
+                assert!(
+                    detail
+                        .custom_css
+                        .as_deref()
+                        .is_some_and(|css| css.contains("::selection"))
+                );
+            }
+        }
         server.abort();
     }
 }
