@@ -2454,6 +2454,33 @@ export const en: Record<MessageKey, string> = {
   "artifacts.plan.bannerProgress": "Tasks {done}/{total}",
   "artifacts.plan.bannerAnnotations": "{count} notes",
   "artifacts.plan.openReview": "Open Review",
+  "artifacts.filterTables": "Tables",
+  "artifacts.filterHtml": "HTML",
+  "artifacts.filterDocuments": "PDF/Word",
+  "artifacts.filterData": "Data",
+  "artifacts.emptyFiltered": "No artifacts in this category",
+  "artifacts.openExternal": "Open Externally",
+  "artifacts.oversizedDoc":
+    "File is too large ({size}) and exceeds the 15 MiB preview limit",
+  "artifacts.modeFormatted": "Formatted",
+  "artifacts.modeRaw": "Raw",
+  "artifacts.tableParseFailed": "Unable to parse this table for inline preview",
+  "artifacts.table.sheetsAria": "Excel worksheet tabs",
+  "artifacts.table.searchAria": "Filter table rows",
+  "artifacts.table.searchPlaceholder": "Filter cells…",
+  "artifacts.table.stats": "{rows}/{totalRows} rows · {cols} cols",
+  "artifacts.table.truncatedNotice":
+    "Large table truncated to the first {maxRows} rows (open externally to view all rows).",
+  "artifacts.table.empty": "Sheet is empty",
+  "artifacts.table.noMatch": "No rows match your filter",
+  "artifacts.table.unnamedCol": "Col {index}",
+  "artifacts.html.sandboxNote":
+    "Sandboxed preview (isolated origin with no local permissions)",
+  "artifacts.pdfUnavailable": "Unable to render this PDF inline",
+  "artifacts.docxUnavailable": "Unable to parse this Word (.docx) document",
+  "artifacts.docxEmpty": "Document body is empty",
+  "artifacts.jsonInvalidNotice":
+    "Invalid JSON syntax; showing raw text instead",
 
   // Plan
   "plan.priority.high": "High",

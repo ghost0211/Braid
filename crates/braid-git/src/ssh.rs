@@ -98,7 +98,7 @@ case "$PWD/$3" in */.[sS][sS][hH]/*|*/.[gG][iI][tT]/*|*/.[cC][oO][dD][eE][xX]/[a
 [ -f "$file" ] || exit 45
 size=$(stat -c %s "$file" 2>/dev/null || stat -f %z "$file") || exit 46
 printf '%s\n' "$size"
-limit=2097152
+limit=${4:-2097152}
 [ "$size" -le "$limit" ] || limit=8192
 exec head -c "$limit" "$file""#;
 
@@ -452,6 +452,7 @@ exec find . \( -name .git -o -name .ssh -o -name node_modules -o -name target \)
         if !valid_absolute_path(dir) || !valid_relative_path(relative) {
             return Err(SshError::Invalid("文件路径必须位于远端工作区内。"));
         }
+        let limit = remote_preview_byte_limit(relative).to_string();
         let output = self
             .output(
                 r#"
@@ -468,11 +469,11 @@ case "$PWD/${2##*/}" in */.[sS][sS][hH]/*|*/.[cC][oO][dD][eE][xX]/[aA][uU][tT][h
 [ -f "$file" ] || exit 45
 size=$(stat -c %s "$file" 2>/dev/null || stat -f %z "$file") || exit 46
 printf '%s\n' "$size"
-limit=2097152
+limit=${3:-2097152}
 [ "$size" -le "$limit" ] || limit=8192
 exec head -c "$limit" "$file"
 "#,
-                &[dir, relative],
+                &[dir, relative, &limit],
             )
             .await?;
         match output.status.code() {
@@ -485,7 +486,7 @@ exec head -c "$limit" "$file"
             Some(0) => {}
             _ => return Err(SshError::Failed(failure_message(&output))),
         }
-        parse_file_read_output(&output.stdout).map(Some)
+        parse_file_read_output_for_path(relative, &output.stdout).map(Some)
     }
 
     /// Streams a validated local regular file over SSH `stdin` into the remote user's
@@ -723,8 +724,9 @@ exec head -c "$limit" "$file"
                 "远端附件路径不在受控目录 $HOME/.braid/attachments 内或属于受保护路径。",
             ));
         };
+        let limit = remote_preview_byte_limit(file_seg).to_string();
         let output = self
-            .output(READ_ATTACHMENT_SCRIPT, &[path, ulid_seg, file_seg])
+            .output(READ_ATTACHMENT_SCRIPT, &[path, ulid_seg, file_seg, &limit])
             .await?;
         match output.status.code() {
             Some(44) => return Ok(None),
@@ -736,7 +738,7 @@ exec head -c "$limit" "$file"
             Some(0) => {}
             _ => return Err(SshError::Failed(failure_message(&output))),
         }
-        parse_file_read_output(&output.stdout).map(Some)
+        parse_file_read_output_for_path(file_seg, &output.stdout).map(Some)
     }
 
     /// Executes a remote operation, requiring a successful exit code.
@@ -1018,7 +1020,74 @@ pub fn validate_create_dir_path(path: &str) -> Result<(), SshError> {
     Ok(())
 }
 
-fn parse_file_read_output(stdout: &[u8]) -> Result<FileReadResult, SshError> {
+const REMOTE_TEXT_PREVIEW_BYTES: u64 = 2 * 1024 * 1024;
+const REMOTE_IMAGE_PREVIEW_BYTES: u64 = 10 * 1024 * 1024;
+const REMOTE_DOC_PREVIEW_BYTES: u64 = 15 * 1024 * 1024;
+const SSH_BASE64_TABLE: &[u8; 64] =
+    b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+
+fn remote_binary_preview_meta(path: &str) -> Option<(&'static str, u64)> {
+    let ext = Path::new(path).extension()?.to_str()?.to_ascii_lowercase();
+    match ext.as_str() {
+        "png" => Some(("image/png", REMOTE_IMAGE_PREVIEW_BYTES)),
+        "jpg" | "jpeg" => Some(("image/jpeg", REMOTE_IMAGE_PREVIEW_BYTES)),
+        "gif" => Some(("image/gif", REMOTE_IMAGE_PREVIEW_BYTES)),
+        "webp" => Some(("image/webp", REMOTE_IMAGE_PREVIEW_BYTES)),
+        "bmp" => Some(("image/bmp", REMOTE_IMAGE_PREVIEW_BYTES)),
+        "svg" => Some(("image/svg+xml", REMOTE_IMAGE_PREVIEW_BYTES)),
+        "pdf" => Some(("application/pdf", REMOTE_DOC_PREVIEW_BYTES)),
+        "xlsx" => Some((
+            "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+            REMOTE_DOC_PREVIEW_BYTES,
+        )),
+        "docx" => Some((
+            "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+            REMOTE_DOC_PREVIEW_BYTES,
+        )),
+        _ => None,
+    }
+}
+
+fn remote_preview_byte_limit(path: &str) -> u64 {
+    remote_binary_preview_meta(path)
+        .map(|(_, limit)| limit)
+        .unwrap_or(REMOTE_TEXT_PREVIEW_BYTES)
+}
+
+fn encode_base64_ssh(input: &[u8]) -> String {
+    if input.is_empty() {
+        return String::new();
+    }
+    let mut out = String::with_capacity(input.len().div_ceil(3) * 4);
+    let (chunks, remainder) = input.as_chunks::<3>();
+    for chunk in chunks {
+        let n = ((chunk[0] as u32) << 16) | ((chunk[1] as u32) << 8) | (chunk[2] as u32);
+        out.push(SSH_BASE64_TABLE[((n >> 18) & 0x3f) as usize] as char);
+        out.push(SSH_BASE64_TABLE[((n >> 12) & 0x3f) as usize] as char);
+        out.push(SSH_BASE64_TABLE[((n >> 6) & 0x3f) as usize] as char);
+        out.push(SSH_BASE64_TABLE[(n & 0x3f) as usize] as char);
+    }
+    match remainder {
+        [a] => {
+            let n = (*a as u32) << 16;
+            out.push(SSH_BASE64_TABLE[((n >> 18) & 0x3f) as usize] as char);
+            out.push(SSH_BASE64_TABLE[((n >> 12) & 0x3f) as usize] as char);
+            out.push('=');
+            out.push('=');
+        }
+        [a, b] => {
+            let n = ((*a as u32) << 16) | ((*b as u32) << 8);
+            out.push(SSH_BASE64_TABLE[((n >> 18) & 0x3f) as usize] as char);
+            out.push(SSH_BASE64_TABLE[((n >> 12) & 0x3f) as usize] as char);
+            out.push(SSH_BASE64_TABLE[((n >> 6) & 0x3f) as usize] as char);
+            out.push('=');
+        }
+        _ => {}
+    }
+    out
+}
+
+fn parse_file_read_output_for_path(path: &str, stdout: &[u8]) -> Result<FileReadResult, SshError> {
     let end = stdout
         .iter()
         .position(|byte| *byte == b'\n')
@@ -1029,10 +1098,45 @@ fn parse_file_read_output(stdout: &[u8]) -> Result<FileReadResult, SshError> {
         .ok()
         .and_then(|s| s.parse::<u64>().ok())
         .ok_or(SshError::Invalid("远端文件大小无效。"))?;
+
+    if let Some((mime_type, max_bytes)) = remote_binary_preview_meta(path) {
+        if size > max_bytes || bytes.len() as u64 != size {
+            return Ok(FileReadResult {
+                text: None,
+                binary: true,
+                size,
+                data_base64: None,
+                mime_type: Some(mime_type.to_owned()),
+            });
+        }
+        let encoded = encode_base64_ssh(bytes);
+        if mime_type == "image/svg+xml" {
+            let decoded = (!bytes.contains(&0))
+                .then(|| std::str::from_utf8(bytes).ok())
+                .flatten();
+            return Ok(FileReadResult {
+                text: decoded
+                    .filter(|_| size <= REMOTE_TEXT_PREVIEW_BYTES)
+                    .map(str::to_owned),
+                binary: decoded.is_none(),
+                size,
+                data_base64: Some(encoded),
+                mime_type: Some(mime_type.to_owned()),
+            });
+        }
+        return Ok(FileReadResult {
+            text: None,
+            binary: true,
+            size,
+            data_base64: Some(encoded),
+            mime_type: Some(mime_type.to_owned()),
+        });
+    }
+
     let decoded = std::str::from_utf8(bytes).ok();
-    let binary = bytes.contains(&0) || (size <= 2_097_152 && decoded.is_none());
+    let binary = bytes.contains(&0) || (size <= REMOTE_TEXT_PREVIEW_BYTES && decoded.is_none());
     Ok(FileReadResult {
-        text: if !binary && size <= 2_097_152 {
+        text: if !binary && size <= REMOTE_TEXT_PREVIEW_BYTES {
             decoded.map(str::to_owned)
         } else {
             None

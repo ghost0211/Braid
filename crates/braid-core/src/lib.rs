@@ -12,6 +12,7 @@ mod github;
 mod handoff;
 pub mod inventory;
 pub mod lifecycle;
+mod office_preview;
 pub mod process;
 mod project_config;
 pub mod provider;

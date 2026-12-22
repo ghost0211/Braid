@@ -4,6 +4,7 @@ use std::collections::{BTreeSet, HashMap};
 use std::path::{Component, Path};
 use std::sync::Arc;
 
+use base64::Engine as _;
 use braid_git::{DiffTarget, Git};
 use braid_protocol::{
     DiffStats, FileChangeKind, FileDiff, FileDiffSummary, FileReadResult, GitStatus, NoticeLevel,
@@ -15,6 +16,9 @@ use tracing::warn;
 
 use crate::error::{BraidError, Result};
 use crate::event_bus::EventBus;
+use crate::office_preview::{
+    DOCX_PREVIEW_MIME, XLSX_PREVIEW_MIME, extract_docx_preview_markdown, extract_xlsx_preview_json,
+};
 use crate::support::{
     map_git_error, map_store_error, repo_relative_path, resolve_readonly_task_or_artifact_path,
     resolve_task_path,
@@ -25,6 +29,11 @@ use crate::workspace_backend::{WorkspaceBackend, remote_file_relative, remote_re
 const MAX_PREVIEW_BYTES: u64 = 2 * 1024 * 1024;
 /// Maximum image file size (10 MiB) for inline Base64 previews in `file_read`.
 const MAX_IMAGE_PREVIEW_BYTES: u64 = 10 * 1024 * 1024;
+/// Maximum PDF / Office document size (15 MiB) for inline previews in `file_read`.
+const MAX_DOCUMENT_PREVIEW_BYTES: u64 = 15 * 1024 * 1024;
+const MIME_PDF: &str = "application/pdf";
+const MIME_XLSX: &str = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet";
+const MIME_DOCX: &str = "application/vnd.openxmlformats-officedocument.wordprocessingml.document";
 /// Number of leading bytes inspected to classify large files as binary or text.
 const BINARY_SNIFF_BYTES: usize = 8 * 1024;
 const BASE64_TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
@@ -201,28 +210,108 @@ pub(crate) async fn restore_turn_files(git: &Git, cwd: &Path, turns: &[Turn]) ->
     .map_err(map_git_error)
 }
 
+/// Maps supported binary document extensions (`.pdf`, `.xlsx`, `.docx`) to their MIME type.
+fn document_mime_type(path: &Path) -> Option<&'static str> {
+    let ext = path.extension()?.to_str()?;
+    match ext.to_ascii_lowercase().as_str() {
+        "pdf" => Some(MIME_PDF),
+        "xlsx" => Some(MIME_XLSX),
+        "docx" => Some(MIME_DOCX),
+        _ => None,
+    }
+}
+
+fn build_document_preview_result(mime_type: &str, bytes: &[u8], size: u64) -> FileReadResult {
+    match mime_type {
+        MIME_PDF => FileReadResult {
+            text: None,
+            binary: true,
+            size,
+            data_base64: Some(encode_base64(bytes)),
+            mime_type: Some(MIME_PDF.to_owned()),
+        },
+        MIME_XLSX => match extract_xlsx_preview_json(bytes) {
+            Ok(json) => FileReadResult {
+                text: Some(json),
+                binary: false,
+                size,
+                data_base64: None,
+                mime_type: Some(XLSX_PREVIEW_MIME.to_owned()),
+            },
+            Err(_) => FileReadResult {
+                text: None,
+                binary: true,
+                size,
+                data_base64: None,
+                mime_type: Some(MIME_XLSX.to_owned()),
+            },
+        },
+        MIME_DOCX => match extract_docx_preview_markdown(bytes) {
+            Ok(markdown) => FileReadResult {
+                text: Some(markdown),
+                binary: false,
+                size,
+                data_base64: None,
+                mime_type: Some(DOCX_PREVIEW_MIME.to_owned()),
+            },
+            Err(_) => FileReadResult {
+                text: None,
+                binary: true,
+                size,
+                data_base64: None,
+                mime_type: Some(MIME_DOCX.to_owned()),
+            },
+        },
+        _ => FileReadResult {
+            text: None,
+            binary: true,
+            size,
+            data_base64: None,
+            mime_type: None,
+        },
+    }
+}
+
+fn enrich_remote_office_preview(mut res: FileReadResult) -> FileReadResult {
+    let Some(mime) = res.mime_type.as_deref() else {
+        return res;
+    };
+    if mime != MIME_XLSX && mime != MIME_DOCX {
+        return res;
+    }
+    let Some(encoded) = res.data_base64.take() else {
+        return res;
+    };
+    let Ok(bytes) = base64::engine::general_purpose::STANDARD.decode(encoded.as_bytes()) else {
+        return res;
+    };
+    build_document_preview_result(mime, &bytes, res.size)
+}
+
 async fn read_remote_file(
     ssh: &braid_git::ssh::Ssh,
     cwd: &str,
     path: &str,
 ) -> Result<FileReadResult> {
     if let Ok(relative) = remote_file_relative(cwd, path) {
-        return ssh
+        let res = ssh
             .read_file(cwd, &relative)
             .await
             .map_err(crate::ssh::map_ssh_error)?
             .ok_or_else(|| {
                 BraidError::new(BraidError::NOT_FOUND, format!("远端文件不存在：{path}"))
-            });
+            })?;
+        return Ok(enrich_remote_office_preview(res));
     }
     if braid_git::ssh::is_remote_attachment_path(path) {
-        return ssh
+        let res = ssh
             .read_attachment_file(path)
             .await
             .map_err(crate::ssh::map_ssh_error)?
             .ok_or_else(|| {
                 BraidError::new(BraidError::NOT_FOUND, format!("远端附件不存在：{path}"))
-            });
+            })?;
+        return Ok(enrich_remote_office_preview(res));
     }
     Err(BraidError::new(
         BraidError::INVALID_PATH,
@@ -628,6 +717,39 @@ impl DiffService {
                 data_base64: Some(encoded),
                 mime_type: Some(mime_type.to_owned()),
             });
+        }
+
+        if let Some(mime_type) = document_mime_type(&resolved) {
+            if size > MAX_DOCUMENT_PREVIEW_BYTES {
+                return Ok(FileReadResult {
+                    text: None,
+                    binary: true,
+                    size,
+                    data_base64: None,
+                    mime_type: Some(mime_type.to_owned()),
+                });
+            }
+            let bytes = tokio::fs::read(&resolved).await.map_err(|err| {
+                BraidError::new(
+                    BraidError::INTERNAL,
+                    format!("Failed to read file '{path}': {err}"),
+                )
+            })?;
+            let actual_size = bytes.len() as u64;
+            if actual_size > MAX_DOCUMENT_PREVIEW_BYTES {
+                return Ok(FileReadResult {
+                    text: None,
+                    binary: true,
+                    size: actual_size,
+                    data_base64: None,
+                    mime_type: Some(mime_type.to_owned()),
+                });
+            }
+            return Ok(build_document_preview_result(
+                mime_type,
+                &bytes,
+                actual_size,
+            ));
         }
 
         if size > MAX_PREVIEW_BYTES {
@@ -1490,5 +1612,73 @@ exec /bin/sh -c "$remote_cmd"
             .await
             .expect_err("missing attachment must return NOT_FOUND");
         assert_eq!(err.code, BraidError::NOT_FOUND);
+    }
+
+    #[tokio::test]
+    async fn file_read_returns_inline_preview_for_pdf_xlsx_and_docx() {
+        use std::io::{Cursor, Write};
+        use zip::write::SimpleFileOptions;
+
+        let (_dir, ws, core, id) = setup_task_workspace().await;
+
+        // 1. PDF returns application/pdf base64
+        let pdf_bytes = b"%PDF-1.4\n1 0 obj\n<<>>\nendobj\n%%EOF\n";
+        std::fs::write(ws.join("audit.pdf"), pdf_bytes).unwrap();
+        let pdf_res = core.file_read(&id, "audit.pdf").await.expect("read pdf");
+        assert!(pdf_res.binary);
+        assert_eq!(pdf_res.mime_type.as_deref(), Some("application/pdf"));
+        assert_eq!(
+            pdf_res.data_base64.as_deref(),
+            Some(encode_base64(pdf_bytes).as_str())
+        );
+
+        // 2. XLSX extracts structured sheets JSON
+        let mut xlsx_buf = Vec::new();
+        {
+            let mut w = zip::ZipWriter::new(Cursor::new(&mut xlsx_buf));
+            let opts = SimpleFileOptions::default();
+            w.start_file("xl/workbook.xml", opts).unwrap();
+            w.write_all(br#"<workbook xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets><sheet name="Summary" sheetId="1" r:id="rId1"/></sheets></workbook>"#).unwrap();
+            w.start_file("xl/_rels/workbook.xml.rels", opts).unwrap();
+            w.write_all(br#"<Relationships><Relationship Id="rId1" Target="worksheets/sheet1.xml"/></Relationships>"#).unwrap();
+            w.start_file("xl/worksheets/sheet1.xml", opts).unwrap();
+            w.write_all(br#"<worksheet><sheetData><row r="1"><c r="A1" t="inlineStr"><is><t>Col1</t></is></c></row><row r="2"><c r="A2"><v>99</v></c></row></sheetData></worksheet>"#).unwrap();
+            w.finish().unwrap();
+        }
+        std::fs::write(ws.join("metrics.xlsx"), &xlsx_buf).unwrap();
+        let xlsx_res = core
+            .file_read(&id, "metrics.xlsx")
+            .await
+            .expect("read xlsx");
+        assert!(!xlsx_res.binary);
+        assert_eq!(xlsx_res.mime_type.as_deref(), Some(XLSX_PREVIEW_MIME));
+        let xlsx_json: serde_json::Value =
+            serde_json::from_str(xlsx_res.text.as_deref().unwrap()).unwrap();
+        assert_eq!(xlsx_json["sheets"][0]["name"], "Summary");
+        assert_eq!(xlsx_json["sheets"][0]["rows"][1][0], "99");
+
+        // 3. DOCX extracts Markdown text
+        let mut docx_buf = Vec::new();
+        {
+            let mut w = zip::ZipWriter::new(Cursor::new(&mut docx_buf));
+            let opts = SimpleFileOptions::default();
+            w.start_file("word/document.xml", opts).unwrap();
+            w.write_all(br#"<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body><w:p><w:pPr><w:pStyle w:val="Heading1"/></w:pPr><w:r><w:t>Audit Summary</w:t></w:r></w:p></w:body></w:document>"#).unwrap();
+            w.finish().unwrap();
+        }
+        std::fs::write(ws.join("summary.docx"), &docx_buf).unwrap();
+        let docx_res = core
+            .file_read(&id, "summary.docx")
+            .await
+            .expect("read docx");
+        assert!(!docx_res.binary);
+        assert_eq!(docx_res.mime_type.as_deref(), Some(DOCX_PREVIEW_MIME));
+        assert!(
+            docx_res
+                .text
+                .as_deref()
+                .unwrap()
+                .contains("# Audit Summary")
+        );
     }
 }

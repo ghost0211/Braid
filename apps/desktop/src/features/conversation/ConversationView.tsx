@@ -101,6 +101,7 @@ import {
   useWorkspacesStore,
 } from "../../stores/workspaces";
 import { ApprovalCard } from "../approvals";
+import { prefersArtifactsPreview } from "../artifacts/artifacts";
 import { attachmentPath } from "../composer/attachments";
 import { ImageAttachmentPreview } from "../composer/PromptEditor";
 import { relativePath } from "../composer/prompt";
@@ -2515,9 +2516,12 @@ export function ConversationView({
 
   const openFiles = useCallback(
     (path: string) => {
-      useUiStore.getState().openRightPanel("files", {
-        path: task?.cwd ? relativeWorkspacePath(task.cwd, path) : path,
-      });
+      const resolved = task?.cwd ? relativeWorkspacePath(task.cwd, path) : path;
+      if (prefersArtifactsPreview(resolved)) {
+        useUiStore.getState().openRightPanel("artifacts", { path: resolved });
+        return;
+      }
+      useUiStore.getState().openRightPanel("files", { path: resolved });
     },
     [task?.cwd],
   );

@@ -6,7 +6,13 @@ import type {
   TranscriptToolItem,
 } from "../../stores/transcript";
 
-export type ArtifactKind = "markdown" | "image";
+export type ArtifactKind =
+  | "markdown"
+  | "image"
+  | "html"
+  | "table"
+  | "document"
+  | "data";
 export type ArtifactFilter = "all" | ArtifactKind;
 export type ArtifactSort = "recent" | "path";
 export type ArtifactSource =
@@ -83,6 +89,24 @@ const IMAGE_EXTENSIONS = new Set([
   "bmp",
   "svg",
 ]);
+const HTML_EXTENSIONS = new Set(["html", "htm"]);
+const TABLE_EXTENSIONS = new Set(["csv", "tsv", "xlsx"]);
+const DOCUMENT_EXTENSIONS = new Set(["pdf", "docx"]);
+const DATA_EXTENSIONS = new Set([
+  "json",
+  "sql",
+  "yaml",
+  "yml",
+  "toml",
+  "xml",
+  "txt",
+]);
+const NOISY_DIFF_FILENAMES = new Set([
+  "package-lock.json",
+  "pnpm-lock.yaml",
+  "yarn.lock",
+  "composer.lock",
+]);
 
 const TOOL_INPUT_PATH_KEYS = [
   "path",
@@ -105,7 +129,7 @@ const MARKDOWN_LINK_RE =
   /!?\[[^\]]*\]\(\s*(?:<([^>\r\n]+)>|([^)\r\n]+?))\s*\)/g;
 const INLINE_CODE_RE = /`([^`\r\n]+)`/g;
 const BARE_PATH_RE =
-  /(?:^|[\s([{"'：:，,；;（【「『])((?:file:\/\/\/[^\s)\]}"'，,；;）】」』]+)|(?:[A-Za-z]:[\\/][^\s)\]}"'，,；;）】」』]+)|(?:\.{1,2}[\\/])?(?:[\p{L}\p{N}._@-]+[\\/])*[\p{L}\p{N}._@-]+\.(?:mdx?|png|jpe?g|gif|webp|bmp|svg)(?:#[^\s)\]}"'，,；;）】」』]+|:\d+(?::\d+)?)?)(?=$|[\s)\]}"'，,；;。！？!?）】」』])/giu;
+  /(?:^|[\s([{"'：:，,；;（【「『])((?:file:\/\/\/[^\s)\]}"'，,；;）】」』]+)|(?:[A-Za-z]:[\\/][^\s)\]}"'，,；;）】」』]+)|(?:\.{1,2}[\\/])?(?:[\p{L}\p{N}._@-]+[\\/])*[\p{L}\p{N}._@-]+\.(?:mdx?|png|jpe?g|gif|webp|bmp|svg|html?|csv|tsv|xlsx|pdf|docx|json|sql|ya?ml|toml|xml|txt)(?:#[^\s)\]}"'，,；;）】」』]+|:\d+(?::\d+)?)?)(?=$|[\s)\]}"'，,；;。！？!?）】」』])/giu;
 
 function stripDecorators(raw: string): string {
   let value = raw.trim();
@@ -133,7 +157,7 @@ function safeDecodeUriComponent(value: string): string {
   }
 }
 
-/** Classifies a path as `"markdown"`, `"image"`, or `null` when unsupported. */
+/** Classifies a path into a supported artifact kind, or `null` when unsupported. */
 export function classifyArtifactPath(rawPath: string): ArtifactKind | null {
   const cleaned = stripFragmentAndLine(stripDecorators(rawPath));
   if (!cleaned) return null;
@@ -147,7 +171,45 @@ export function classifyArtifactPath(rawPath: string): ArtifactKind | null {
   const ext = leaf.slice(dotIdx + 1).toLowerCase();
   if (MARKDOWN_EXTENSIONS.has(ext)) return "markdown";
   if (IMAGE_EXTENSIONS.has(ext)) return "image";
+  if (HTML_EXTENSIONS.has(ext)) return "html";
+  if (TABLE_EXTENSIONS.has(ext)) return "table";
+  if (DOCUMENT_EXTENSIONS.has(ext)) return "document";
+  if (DATA_EXTENSIONS.has(ext)) return "data";
   return null;
+}
+
+/** Returns true for rich visual/binary formats that should open directly in Artifacts when clicked from chat. */
+export function prefersArtifactsPreview(rawPath: string): boolean {
+  const kind = classifyArtifactPath(rawPath);
+  return (
+    kind === "image" ||
+    kind === "html" ||
+    kind === "table" ||
+    kind === "document"
+  );
+}
+
+/** Builds an ad-hoc `ArtifactItem` for opening a directly linked path in the Artifacts viewer. */
+export function createAdHocArtifact(
+  rawPath: string,
+  taskCwd?: string | null,
+): ArtifactItem | null {
+  const normalized = normalizeArtifactPath(rawPath, taskCwd);
+  if (!normalized) return null;
+  const kind = classifyArtifactPath(normalized);
+  if (!kind) return null;
+  const { name, directory } = splitArtifactPath(normalized);
+  return {
+    id: normalized,
+    kind,
+    path: normalized,
+    name,
+    directory,
+    source: "message",
+    sources: ["message"],
+    lastSeq: 0,
+    lastTs: 0,
+  };
 }
 
 function relativizeToCwd(posixPath: string, taskCwd: string): string | null {
@@ -518,6 +580,10 @@ export function collectArtifacts({
     if (!normalized) return;
     const kind = classifyArtifactPath(normalized);
     if (!kind) return;
+    if (source === "diff") {
+      const { name } = splitArtifactPath(normalized);
+      if (NOISY_DIFF_FILENAMES.has(name.toLowerCase())) return;
+    }
 
     const key = dedupKeyForPath(normalized, caseInsensitive);
     const existing = byKey.get(key);

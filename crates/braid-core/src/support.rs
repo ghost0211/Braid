@@ -368,7 +368,28 @@ async fn checked_artifact(home: &Path, canonical_home: &Path, candidate: &Path) 
                 .to_str()?
                 .to_ascii_lowercase()
                 .as_str(),
-            "md" | "txt" | "json" | "png" | "jpg" | "jpeg" | "webp" | "svg"
+            "md" | "mdx"
+                | "txt"
+                | "json"
+                | "html"
+                | "htm"
+                | "csv"
+                | "tsv"
+                | "sql"
+                | "yaml"
+                | "yml"
+                | "toml"
+                | "xml"
+                | "pdf"
+                | "xlsx"
+                | "docx"
+                | "png"
+                | "jpg"
+                | "jpeg"
+                | "gif"
+                | "webp"
+                | "bmp"
+                | "svg"
         )
     {
         return None;

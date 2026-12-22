@@ -6,16 +6,20 @@ import {
   ChevronRight,
   ClipboardCheck,
   Copy,
+  ExternalLink,
   FileCode2,
+  FileSpreadsheet,
   FileText,
   FileWarning,
   GitCompareArrows,
+  Globe,
   Image as ImageIcon,
   Layers,
   ListChecks,
   LocateFixed,
   Maximize2,
   RefreshCw,
+  Table2,
   X,
   ZoomIn,
   ZoomOut,
@@ -48,11 +52,20 @@ import {
   useUiStore,
 } from "../../stores/ui";
 import {
+  DataArtifactViewer,
+  DocxArtifactViewer,
+  HtmlArtifactViewer,
+  PdfArtifactViewer,
+  TableArtifactViewer,
+} from "./artifact-viewers";
+import {
   ARTIFACT_SOURCE_LABELS,
   type ArtifactFilter,
   type ArtifactItem,
+  type ArtifactKind,
   type ArtifactSort,
   collectArtifacts,
+  createAdHocArtifact,
   estimateBase64Bytes,
   filterArtifacts,
   formatArtifactBytes,
@@ -710,6 +723,13 @@ function ArtifactDetailView({
     openRightPanel("files", { path: artifact.path });
   }, [artifact.inlineImage, artifact.path, openRightPanel]);
 
+  const handleOpenExternal = useCallback(() => {
+    if (artifact.inlineImage) return;
+    void api
+      .taskOpenFile(task.id, artifact.path, "editor")
+      .catch((err) => toast(errorMessage(err), "error"));
+  }, [artifact.inlineImage, artifact.path, task.id]);
+
   const handleOpenMarkdownRef = useCallback(
     (hrefPath: string) => {
       const resolved =
@@ -825,6 +845,12 @@ function ArtifactDetailView({
               >
                 <FileCode2 size={13} aria-hidden="true" />
               </IconButton>
+              <IconButton
+                label={tr("artifacts.openExternal")}
+                onClick={handleOpenExternal}
+              >
+                <ExternalLink size={13} aria-hidden="true" />
+              </IconButton>
             </>
           )}
           {artifact.kind === "image" && imagePreview && (
@@ -844,7 +870,14 @@ function ArtifactDetailView({
         <span className="artifacts-subbar-meta" title={metaSummary}>
           {metaSummary}
         </span>
-        {artifact.kind === "markdown" && (
+        {(artifact.kind === "markdown" ||
+          artifact.kind === "html" ||
+          (artifact.kind === "table" &&
+            !artifact.path.toLowerCase().endsWith(".xlsx")) ||
+          (artifact.kind === "document" &&
+            artifact.path.toLowerCase().endsWith(".docx")) ||
+          (artifact.kind === "data" &&
+            artifact.path.toLowerCase().endsWith(".json"))) && (
           <fieldset
             className="artifacts-mode-toggle"
             aria-label={tr("artifacts.previewModeAria")}
@@ -854,16 +887,20 @@ function ArtifactDetailView({
               aria-pressed={mdMode === "rendered"}
               onClick={() => setMdMode("rendered")}
             >
-              {tr("artifacts.modeRendered")}
+              {artifact.kind === "data"
+                ? tr("artifacts.modeFormatted")
+                : tr("artifacts.modeRendered")}
             </button>
             <button
               type="button"
               aria-pressed={mdMode === "source"}
               onClick={() => setMdMode("source")}
             >
-              {tr("artifacts.modeSource")}
+              {artifact.kind === "data"
+                ? tr("artifacts.modeRaw")
+                : tr("artifacts.modeSource")}
             </button>
-            {hasDiff && (
+            {artifact.kind === "markdown" && hasDiff && (
               <button
                 type="button"
                 aria-pressed={mdMode === "diff"}
@@ -987,6 +1024,42 @@ function ArtifactDetailView({
               </div>
             </ScrollArea>
           )
+        ) : artifact.kind === "html" && result ? (
+          <HtmlArtifactViewer
+            name={artifact.name}
+            path={artifact.path}
+            result={result}
+            mode={mdMode === "source" ? "source" : "rendered"}
+          />
+        ) : artifact.kind === "table" && result ? (
+          <TableArtifactViewer
+            path={artifact.path}
+            result={result}
+            mode={mdMode === "source" ? "source" : "rendered"}
+            onOpenExternal={handleOpenExternal}
+          />
+        ) : artifact.kind === "document" && result ? (
+          artifact.path.toLowerCase().endsWith(".pdf") ? (
+            <PdfArtifactViewer
+              name={artifact.name}
+              path={artifact.path}
+              result={result}
+              onOpenExternal={handleOpenExternal}
+            />
+          ) : (
+            <DocxArtifactViewer
+              path={artifact.path}
+              result={result}
+              mode={mdMode === "source" ? "source" : "rendered"}
+              onOpenExternal={handleOpenExternal}
+            />
+          )
+        ) : artifact.kind === "data" && result ? (
+          <DataArtifactViewer
+            path={artifact.path}
+            result={result}
+            mode={mdMode === "source" ? "source" : "rendered"}
+          />
         ) : imagePreview ? (
           <ImageStage
             src={imagePreview.src}
@@ -1139,6 +1212,7 @@ function TaskArtifactsPanel({ task }: { task: Task }) {
   const [filter, setFilter] = useState<ArtifactFilter>("all");
   const [sort, setSort] = useState<ArtifactSort>("recent");
   const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [adHocArtifact, setAdHocArtifact] = useState<ArtifactItem | null>(null);
   const [refreshTick, setRefreshTick] = useState(0);
 
   const lastRefreshAtRef = useRef(0);
@@ -1270,17 +1344,22 @@ function TaskArtifactsPanel({ task }: { task: Task }) {
   }, [pinnedPlans, refreshTick, task.id]);
 
   const counts = useMemo(() => {
-    let markdown = 0;
-    let image = 0;
+    const map: Record<ArtifactKind, number> = {
+      markdown: 0,
+      image: 0,
+      table: 0,
+      html: 0,
+      document: 0,
+      data: 0,
+    };
     for (const item of artifacts) {
-      if (item.kind === "markdown") markdown += 1;
-      else image += 1;
+      map[item.kind] += 1;
     }
-    return { all: artifacts.length, markdown, image };
+    return { all: artifacts.length, ...map };
   }, [artifacts]);
 
   const visiblePinned = useMemo(
-    () => (filter === "image" ? [] : pinnedPlans),
+    () => (filter === "all" || filter === "markdown" ? pinnedPlans : []),
     [filter, pinnedPlans],
   );
 
@@ -1307,14 +1386,24 @@ function TaskArtifactsPanel({ task }: { task: Task }) {
     );
     if (match) {
       consumedPayloadRef.current = payload;
+      setAdHocArtifact(null);
       setSelectedId(match.id);
+      return;
+    }
+    const adHoc = createAdHocArtifact(payload.path, task.cwd);
+    if (adHoc) {
+      consumedPayloadRef.current = payload;
+      setAdHocArtifact(adHoc);
+      setSelectedId(adHoc.id);
     }
   }, [rightTab, payload, artifacts, task.cwd]);
 
-  const selectedArtifact = useMemo(
-    () => artifacts.find((item) => item.id === selectedId) ?? null,
-    [artifacts, selectedId],
-  );
+  const selectedArtifact = useMemo(() => {
+    const matched = artifacts.find((item) => item.id === selectedId);
+    if (matched) return matched;
+    if (adHocArtifact && adHocArtifact.id === selectedId) return adHocArtifact;
+    return null;
+  }, [adHocArtifact, artifacts, selectedId]);
 
   const handleManualRefresh = useCallback(() => {
     lastRefreshAtRef.current = Date.now();
@@ -1340,7 +1429,10 @@ function TaskArtifactsPanel({ task }: { task: Task }) {
           task={task}
           artifact={selectedArtifact}
           allArtifacts={artifacts}
-          onBack={() => setSelectedId(null)}
+          onBack={() => {
+            setAdHocArtifact(null);
+            setSelectedId(null);
+          }}
           onSelectArtifact={setSelectedId}
           onJumpToTurn={handleJumpToTurn}
         />
@@ -1382,6 +1474,50 @@ function TaskArtifactsPanel({ task }: { task: Task }) {
             <span>{tr("artifacts.filterImages")}</span>
             <span className="artifacts-filter-count">{counts.image}</span>
           </button>
+          {(counts.table > 0 || filter === "table") && (
+            <button
+              type="button"
+              className="artifacts-filter-btn"
+              aria-pressed={filter === "table"}
+              onClick={() => setFilter("table")}
+            >
+              <span>{tr("artifacts.filterTables")}</span>
+              <span className="artifacts-filter-count">{counts.table}</span>
+            </button>
+          )}
+          {(counts.html > 0 || filter === "html") && (
+            <button
+              type="button"
+              className="artifacts-filter-btn"
+              aria-pressed={filter === "html"}
+              onClick={() => setFilter("html")}
+            >
+              <span>{tr("artifacts.filterHtml")}</span>
+              <span className="artifacts-filter-count">{counts.html}</span>
+            </button>
+          )}
+          {(counts.document > 0 || filter === "document") && (
+            <button
+              type="button"
+              className="artifacts-filter-btn"
+              aria-pressed={filter === "document"}
+              onClick={() => setFilter("document")}
+            >
+              <span>{tr("artifacts.filterDocuments")}</span>
+              <span className="artifacts-filter-count">{counts.document}</span>
+            </button>
+          )}
+          {(counts.data > 0 || filter === "data") && (
+            <button
+              type="button"
+              className="artifacts-filter-btn"
+              aria-pressed={filter === "data"}
+              onClick={() => setFilter("data")}
+            >
+              <span>{tr("artifacts.filterData")}</span>
+              <span className="artifacts-filter-count">{counts.data}</span>
+            </button>
+          )}
         </fieldset>
 
         <div className="artifacts-toolbar-actions">
@@ -1461,7 +1597,9 @@ function TaskArtifactsPanel({ task }: { task: Task }) {
           title={
             filter === "image"
               ? tr("artifacts.emptyImages")
-              : tr("artifacts.emptyDocs")
+              : filter === "markdown"
+                ? tr("artifacts.emptyDocs")
+                : tr("artifacts.emptyFiltered")
           }
         >
           <Button onClick={() => setFilter("all")}>
@@ -1531,8 +1669,19 @@ function TaskArtifactsPanel({ task }: { task: Task }) {
                               src={`data:${item.inlineImage.mimeType};base64,${item.inlineImage.dataBase64}`}
                               alt=""
                             />
-                          ) : item.kind === "markdown" ? (
+                          ) : item.kind === "markdown" ||
+                            item.kind === "document" ? (
                             <FileText size={15} />
+                          ) : item.kind === "table" ? (
+                            item.path.toLowerCase().endsWith(".xlsx") ? (
+                              <FileSpreadsheet size={15} />
+                            ) : (
+                              <Table2 size={15} />
+                            )
+                          ) : item.kind === "html" ? (
+                            <Globe size={15} />
+                          ) : item.kind === "data" ? (
+                            <FileCode2 size={15} />
                           ) : (
                             <ImageIcon size={15} />
                           )}

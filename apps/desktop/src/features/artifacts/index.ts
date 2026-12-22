@@ -1,5 +1,14 @@
 export { ArtifactsPanel } from "./ArtifactsPanel";
 export {
+  DOCX_PREVIEW_MIME,
+  formatJsonPreview,
+  type ParsedSheetTable,
+  type ParsedWorkbookPreview,
+  parseDelimitedTable,
+  parseXlsxPreviewPayload,
+  XLSX_PREVIEW_MIME,
+} from "./artifact-viewers";
+export {
   ARTIFACT_SOURCE_LABELS,
   type ArtifactFilter,
   type ArtifactItem,
@@ -9,6 +18,7 @@ export {
   type CollectArtifactsInput,
   classifyArtifactPath,
   collectArtifacts,
+  createAdHocArtifact,
   estimateBase64Bytes,
   extractPathsFromMarkdown,
   filterArtifacts,
@@ -17,6 +27,7 @@ export {
   type InlineArtifactImage,
   MAX_IMAGE_PREVIEW_BYTES,
   normalizeArtifactPath,
+  prefersArtifactsPreview,
   resolveRelativeArtifactPath,
   sortArtifacts,
 } from "./artifacts";

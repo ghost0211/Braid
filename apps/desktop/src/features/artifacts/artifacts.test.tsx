@@ -32,13 +32,19 @@ import { useWorkspacesStore } from "../../stores/workspaces";
 import { ConversationView } from "../conversation/ConversationView";
 import {
   ArtifactsPanel,
+  classifyArtifactPath,
   collectArtifacts,
+  DOCX_PREVIEW_MIME,
   extractPathsFromMarkdown,
   filterArtifacts,
+  formatJsonPreview,
   normalizeArtifactPath,
+  parseDelimitedTable,
+  prefersArtifactsPreview,
   resetPlanArtifactState,
   resolveRelativeArtifactPath,
   sortArtifacts,
+  XLSX_PREVIEW_MIME,
 } from "./index";
 
 const SAMPLE_INLINE_PNG =
@@ -1191,5 +1197,227 @@ describe("WP-125 artifact extraction caching & 120-turn consistency", () => {
     });
     expect(latest).toHaveLength(361);
     expect(latest[0]?.path).toBe("docs/final-121.md");
+  });
+});
+
+describe("Multi-format Artifact Previews (HTML, CSV/TSV/XLSX, PDF, DOCX, JSON/SQL)", () => {
+  test("classifies extended formats, excludes noisy lockfiles, and parses CSV/JSON accurately", () => {
+    expect(classifyArtifactPath("reports/chart.html")).toBe("html");
+    expect(classifyArtifactPath("exports/audit.csv")).toBe("table");
+    expect(classifyArtifactPath("exports/sheet.xlsx")).toBe("table");
+    expect(classifyArtifactPath("docs/spec.pdf")).toBe("document");
+    expect(classifyArtifactPath("docs/review.docx")).toBe("document");
+    expect(classifyArtifactPath("queries/check.sql")).toBe("data");
+    expect(classifyArtifactPath("data/result.json")).toBe("data");
+    expect(prefersArtifactsPreview("reports/chart.html")).toBe(true);
+    expect(prefersArtifactsPreview("exports/sheet.xlsx")).toBe(true);
+    expect(prefersArtifactsPreview("docs/spec.pdf")).toBe(true);
+    expect(prefersArtifactsPreview("queries/check.sql")).toBe(false);
+
+    const collected = collectArtifacts({
+      diffs: [
+        {
+          path: "package-lock.json",
+          change: "modified",
+          additions: 500,
+          deletions: 100,
+          binary: false,
+        },
+        {
+          path: "exports/audit.csv",
+          change: "added",
+          additions: 10,
+          deletions: 0,
+          binary: false,
+        },
+      ],
+      items: [],
+      taskCwd: "/repo/Braid",
+    });
+    expect(collected.map((item) => item.path)).toEqual(["exports/audit.csv"]);
+
+    const csv = parseDelimitedTable(
+      '\uFEFFname,amount,note\n"Alice, Jr.",120,"line ""ok"""\nBob,40,plain\n',
+      ",",
+    );
+    expect(csv.totalRows).toBe(3);
+    expect(csv.totalCols).toBe(3);
+    expect(csv.rows[1]).toEqual(["Alice, Jr.", "120", 'line "ok"']);
+
+    expect(formatJsonPreview('{"a":1,"b":[2]}')).toEqual({
+      text: '{\n  "a": 1,\n  "b": [\n    2\n  ]\n}',
+      valid: true,
+    });
+    expect(formatJsonPreview("{bad")).toEqual({ text: "{bad", valid: false });
+  });
+
+  test("renders interactive CSV/XLSX tables, sandboxed HTML, PDF Blob iframe, DOCX Markdown, and formatted JSON", async () => {
+    const taskId = "task-idle-unread";
+    const createObjectURLSpy = vi
+      .spyOn(URL, "createObjectURL")
+      .mockReturnValue("blob:braid-test/pdf-1");
+    const revokeObjectURLSpy = vi
+      .spyOn(URL, "revokeObjectURL")
+      .mockImplementation(() => undefined);
+
+    const filePayloads: Record<
+      string,
+      {
+        text?: string;
+        binary: boolean;
+        size: number;
+        dataBase64: string | null;
+        mimeType: string | null;
+      }
+    > = {
+      "exports/audit.csv": {
+        text: "Item,Score\nBeta,10\nAlpha,30\n",
+        binary: false,
+        size: 32,
+        dataBase64: null,
+        mimeType: null,
+      },
+      "exports/workbook.xlsx": {
+        text: JSON.stringify({
+          sheets: [
+            {
+              name: "Summary",
+              rows: [
+                ["Metric", "Value"],
+                ["Pass", "98"],
+              ],
+              totalRows: 2,
+              totalCols: 2,
+              truncated: false,
+            },
+            {
+              name: "Details",
+              rows: [
+                ["Code", "Note"],
+                ["AR01", "Checked"],
+              ],
+              totalRows: 2,
+              totalCols: 2,
+              truncated: false,
+            },
+          ],
+          truncatedSheets: false,
+        }),
+        binary: false,
+        size: 1024,
+        dataBase64: null,
+        mimeType: XLSX_PREVIEW_MIME,
+      },
+      "reports/dashboard.html": {
+        text: "<html><body><h1>Sales Chart</h1></body></html>",
+        binary: false,
+        size: 46,
+        dataBase64: null,
+        mimeType: null,
+      },
+      "docs/manual.pdf": {
+        binary: true,
+        size: 120,
+        dataBase64: btoa("%PDF-1.4\n%%EOF"),
+        mimeType: "application/pdf",
+      },
+      "docs/review.docx": {
+        text: "# Review Findings\n\n- Verified SQL join\n",
+        binary: false,
+        size: 800,
+        dataBase64: null,
+        mimeType: DOCX_PREVIEW_MIME,
+      },
+      "data/config.json": {
+        text: '{"env":"prod","count":3}',
+        binary: false,
+        size: 24,
+        dataBase64: null,
+        mimeType: null,
+      },
+    };
+
+    vi.spyOn(api, "diffTask").mockResolvedValue(
+      Object.keys(filePayloads).map((path) => ({
+        path,
+        change: "added" as const,
+        additions: 1,
+        deletions: 0,
+        binary:
+          path.endsWith(".pdf") ||
+          path.endsWith(".xlsx") ||
+          path.endsWith(".docx"),
+      })),
+    );
+    vi.spyOn(api, "fileRead").mockImplementation(async (_tid, path) => {
+      const payload = filePayloads[path];
+      if (!payload) throw new Error(`unexpected path: ${path}`);
+      return payload;
+    });
+
+    act(() => {
+      useUiStore.getState().selectTask(taskId);
+      useUiStore.getState().openRightPanel("artifacts");
+    });
+
+    renderWithUi(<ArtifactsPanel />);
+
+    // Filter chips appear for tables, HTML, PDF/Word, and data.
+    expect(await screen.findByRole("button", { name: /表格/ })).toBeTruthy();
+    expect(screen.getByRole("button", { name: /网页/ })).toBeTruthy();
+    expect(screen.getByRole("button", { name: /PDF\/Word/ })).toBeTruthy();
+    expect(screen.getByRole("button", { name: /数据/ })).toBeTruthy();
+
+    // 1. CSV interactive table: filter and sort
+    fireEvent.click(screen.getByRole("button", { name: /audit\.csv/ }));
+    const csvViewer = await screen.findByTestId("artifact-table-viewer");
+    expect(within(csvViewer).getByText("Alpha")).toBeTruthy();
+    expect(within(csvViewer).getByText("Beta")).toBeTruthy();
+    fireEvent.change(within(csvViewer).getByLabelText("筛选表格行"), {
+      target: { value: "Alpha" },
+    });
+    expect(within(csvViewer).queryByText("Beta")).toBeNull();
+    expect(within(csvViewer).getByText("Alpha")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "返回产物列表" }));
+
+    // 2. XLSX multi-sheet switching
+    fireEvent.click(screen.getByRole("button", { name: /workbook\.xlsx/ }));
+    const xlsxViewer = await screen.findByTestId("artifact-table-viewer");
+    expect(within(xlsxViewer).getByText("98")).toBeTruthy();
+    fireEvent.click(within(xlsxViewer).getByRole("tab", { name: "Details" }));
+    expect(within(xlsxViewer).getByText("AR01")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "返回产物列表" }));
+
+    // 3. HTML sandboxed iframe (allow-scripts ONLY, no allow-same-origin)
+    fireEvent.click(screen.getByRole("button", { name: /dashboard\.html/ }));
+    const htmlViewer = await screen.findByTestId("artifact-html-viewer");
+    const htmlFrame = htmlViewer.querySelector("iframe") as HTMLIFrameElement;
+    expect(htmlFrame.getAttribute("sandbox")).toBe("allow-scripts");
+    expect(htmlFrame.getAttribute("srcdoc")).toContain("Sales Chart");
+    fireEvent.click(screen.getByRole("button", { name: "返回产物列表" }));
+
+    // 4. PDF Blob URL iframe + revoke on back
+    fireEvent.click(screen.getByRole("button", { name: /manual\.pdf/ }));
+    const pdfViewer = await screen.findByTestId("artifact-pdf-viewer");
+    const pdfFrame = pdfViewer.querySelector("iframe") as HTMLIFrameElement;
+    expect(pdfFrame.getAttribute("src")).toBe("blob:braid-test/pdf-1");
+    expect(createObjectURLSpy).toHaveBeenCalledTimes(1);
+    fireEvent.click(screen.getByRole("button", { name: "返回产物列表" }));
+    expect(revokeObjectURLSpy).toHaveBeenCalledWith("blob:braid-test/pdf-1");
+
+    // 5. DOCX Markdown rendering
+    fireEvent.click(screen.getByRole("button", { name: /review\.docx/ }));
+    const docxViewer = await screen.findByTestId("artifact-docx-viewer");
+    expect(
+      within(docxViewer).getByRole("heading", { name: "Review Findings" }),
+    ).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "返回产物列表" }));
+
+    // 6. JSON formatted preview (CodeMirror mounts its editor view asynchronously in jsdom)
+    fireEvent.click(screen.getByRole("button", { name: /config\.json/ }));
+    const dataViewer = await screen.findByTestId("artifact-data-viewer");
+    await waitFor(() => {
+      expect(dataViewer.textContent).toContain('"env"');
+    });
   });
 });
