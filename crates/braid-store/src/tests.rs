@@ -624,7 +624,7 @@ async fn migrates_version_one_and_reopens_with_pragmas() -> Result<()> {
                 );
                 assert_eq!(
                     db.pragma_query_value(None, "busy_timeout", |r| r.get::<_, u32>(0))?,
-                    5000
+                    30_000
                 );
                 let indexes: u32 = db.query_row(
                     "SELECT count(*) FROM sqlite_schema
