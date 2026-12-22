@@ -19,6 +19,16 @@ import { useDraftsStore } from "../../stores/drafts";
 import { useTasksStore } from "../../stores/tasks";
 import { useUiStore } from "../../stores/ui";
 import { useProviderConfigsStore } from "../settings/provider-meta";
+import {
+  COMPARE_ARENA_PREFS_STORAGE_KEY,
+  loadCompareArenaPrefs,
+  saveCompareArenaPrefs,
+} from "./compare-layout";
+import {
+  COMPARE_NOTES_STORAGE_KEY,
+  loadCompareNotes,
+  saveCompareNote,
+} from "./compare-notes";
 import { sortCompareCandidates } from "./compare-verify-utils";
 
 function stubDomApis() {
@@ -81,12 +91,16 @@ test("renders seeded 2-column comparison, switches to diff view, and sends paral
     await within(sidebar).findByText("为登录流程补充 OTP 双因素校验"),
   ).toBeTruthy();
 
-  const colAgy = await screen.findByRole("region", {
-    name: "候选方案 Antigravity (agy)",
-  });
-  const colCodex = await screen.findByRole("region", {
-    name: "候选方案 Codex",
-  });
+  const colAgy = await screen.findByRole(
+    "region",
+    { name: "候选方案 Antigravity (agy)" },
+    { timeout: 5_000 },
+  );
+  const colCodex = await screen.findByRole(
+    "region",
+    { name: "候选方案 Codex" },
+    { timeout: 5_000 },
+  );
   expect(colAgy).toBeTruthy();
   expect(colCodex).toBeTruthy();
   expect(within(colCodex).getByText("+31")).toBeTruthy();
@@ -775,3 +789,445 @@ test("displays configuration hint while preserving metrics when scripts.check is
   expect(within(matrix).getByText("24.8k")).toBeTruthy();
   expect(within(matrix).getByText("+64")).toBeTruthy();
 }, 20_000);
+
+test("CompareLauncher batch-selects multiple models for one Agent and creates 7-candidate comparison", async () => {
+  useUiStore.getState().openNewCompare();
+  render(<App />);
+
+  expect(
+    await screen.findByRole("heading", { name: "新建多 Agent 对比" }),
+  ).toBeTruthy();
+  await waitFor(() => {
+    expect(screen.getByTestId("compare-candidate-0")).toBeTruthy();
+    expect(screen.getByTestId("compare-candidate-1")).toBeTruthy();
+  });
+  expect(screen.getByText("候选方案（2 / 8）")).toBeTruthy();
+
+  fireEvent.click(screen.getByRole("button", { name: "同 Agent 批量选模型" }));
+  const batchDialog = await screen.findByRole("dialog", {
+    name: "同 Agent 批量选模型",
+  });
+
+  // Search filters the loaded model catalog.
+  const searchInput = within(batchDialog).getByLabelText("搜索模型");
+  fireEvent.change(searchInput, { target: { value: "Hydrogen" } });
+  await waitFor(() => {
+    expect(within(batchDialog).getAllByRole("checkbox")).toHaveLength(1);
+  });
+  fireEvent.change(searchInput, { target: { value: "" } });
+  await waitFor(() => {
+    expect(within(batchDialog).getAllByRole("checkbox")).toHaveLength(5);
+  });
+
+  for (const checkbox of within(batchDialog).getAllByRole("checkbox")) {
+    fireEvent.click(checkbox);
+  }
+  expect(within(batchDialog).getByText("已选 5 个模型")).toBeTruthy();
+  fireEvent.click(
+    within(batchDialog).getByRole("button", { name: "追加 5 个候选" }),
+  );
+  await waitFor(() => {
+    expect(
+      screen.queryByRole("dialog", { name: "同 Agent 批量选模型" }),
+    ).toBeNull();
+  });
+  expect(screen.getByText("候选方案（7 / 8）")).toBeTruthy();
+  expect(screen.getByTestId("compare-candidate-6")).toBeTruthy();
+
+  fireEvent.change(screen.getByLabelText("输入对比提示词"), {
+    target: { value: "同 Agent 多模型批量对比限流实现" },
+  });
+  fireEvent.click(screen.getByRole("button", { name: "开始并排对比" }));
+
+  await waitFor(() => {
+    const selectedId = useUiStore.getState().selectedComparisonId;
+    expect(selectedId).toBeTruthy();
+    const created = useCompareStore
+      .getState()
+      .comparisons.find((item) => item.id === selectedId);
+    expect(created?.entries).toHaveLength(7);
+    const labels = created?.entries.map((entry) => entry.label) ?? [];
+    expect(labels).toEqual(
+      expect.arrayContaining([
+        "Gemini 4 Neon",
+        "Gemini 4 Carbon",
+        "Gemini 4 Hydrogen",
+        "Orchestrator (Carbon)",
+        "Claude Sonnet 5.5",
+      ]),
+    );
+  });
+
+  const columns = await screen.findAllByRole("region", {
+    name: /^候选方案/,
+  });
+  expect(columns).toHaveLength(7);
+}, 20_000);
+
+test("arena supports layout modes, focus/Esc, hide/restore, pinned baseline, and proportional sync scroll", async () => {
+  const fresh = await useCompareStore.getState().create({
+    workspaceId: "ws-braid",
+    title: "弹性分屏布局测试",
+    approvalPolicy: "ask",
+    useWorktree: false,
+    baseBranch: null,
+    initialPrompt: [{ text: { text: "测试弹性分屏与同步滚动" } }],
+    candidates: [
+      { provider: "agy", model: "gemini-4-neon", label: "候选一" },
+      { provider: "codex", model: "gpt-5.3-codex", label: "候选二" },
+      { provider: "mock", model: "mock-fast", label: "候选三" },
+      { provider: "mock", model: "mock-pro", label: "候选四" },
+    ],
+  });
+  useUiStore.getState().openCompare(fresh.id);
+  render(<App />);
+
+  await screen.findByRole("region", { name: "候选方案 候选一" });
+  const grid = () =>
+    document.querySelector<HTMLElement>(".compare-columns-grid") as HTMLElement;
+
+  expect(grid().dataset.layout).toBe("scroll");
+  expect(grid().dataset.visibleCols).toBe("3");
+  expect(screen.getByRole("button", { name: "向左翻列" })).toBeTruthy();
+  expect(screen.getByRole("button", { name: "向右翻列" })).toBeTruthy();
+
+  fireEvent.click(screen.getByRole("button", { name: "2 列" }));
+  expect(grid().dataset.visibleCols).toBe("2");
+  fireEvent.click(screen.getByRole("button", { name: "4 列" }));
+  expect(grid().dataset.visibleCols).toBe("4");
+
+  fireEvent.click(screen.getByRole("button", { name: "多行网格" }));
+  expect(grid().dataset.layout).toBe("grid");
+  expect(screen.getByRole("button", { name: "2×2" })).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: "3×2" }));
+  expect(grid().dataset.grid).toBe("3x2");
+  fireEvent.click(screen.getByRole("button", { name: "2×2" }));
+  expect(grid().dataset.grid).toBe("2x2");
+  expect(loadCompareArenaPrefs(fresh.id)).toMatchObject({
+    layoutMode: "grid",
+    gridLayout: "2x2",
+    visibleCols: 4,
+  });
+  expect(
+    JSON.parse(localStorage.getItem(COMPARE_ARENA_PREFS_STORAGE_KEY) ?? "{}"),
+  ).toHaveProperty(fresh.id);
+
+  fireEvent.click(screen.getByRole("button", { name: "并排滚动" }));
+  fireEvent.click(screen.getByRole("button", { name: "2 列" }));
+  expect(grid().dataset.layout).toBe("scroll");
+
+  // Hide and restore a candidate column without deleting its task.
+  fireEvent.click(screen.getByRole("button", { name: "隐藏候选列 候选三" }));
+  expect(screen.queryByRole("region", { name: "候选方案 候选三" })).toBeNull();
+  const hiddenChip = document.querySelector<HTMLElement>(
+    `.compare-arena-chip[data-task-id="${fresh.entries[2].taskId}"]`,
+  );
+  expect(hiddenChip?.dataset.hidden).toBe("true");
+  fireEvent.click(screen.getByRole("button", { name: "恢复候选列 候选三" }));
+  expect(
+    await screen.findByRole("region", { name: "候选方案 候选三" }),
+  ).toBeTruthy();
+
+  // Pin candidate two as baseline and confirm it moves to the leftmost slot.
+  fireEvent.click(screen.getByRole("button", { name: "固定基准列 候选二" }));
+  expect(grid().dataset.pinnedTaskId).toBe(fresh.entries[1].taskId);
+  const orderedColumns = Array.from(
+    grid().querySelectorAll<HTMLElement>(".compare-column"),
+  ).map((node) => node.dataset.taskId);
+  expect(orderedColumns[0]).toBe(fresh.entries[1].taskId);
+  expect(screen.getByText("基准")).toBeTruthy();
+  fireEvent.click(
+    screen.getByRole("button", { name: "取消固定基准列 候选二" }),
+  );
+  expect(grid().dataset.pinnedTaskId).toBeUndefined();
+
+  // Focus one column to full width, exit via button, then re-enter and exit via Esc.
+  fireEvent.click(screen.getByRole("button", { name: "展开聚焦 候选一" }));
+  expect(grid().dataset.layout).toBe("focus");
+  expect(grid().dataset.focusedTaskId).toBe(fresh.entries[0].taskId);
+  expect(screen.getAllByRole("region", { name: /^候选方案/ })).toHaveLength(1);
+  fireEvent.click(screen.getByRole("button", { name: "退出聚焦 候选一" }));
+  expect(grid().dataset.layout).toBe("scroll");
+  expect(
+    await screen.findAllByRole("region", { name: /^候选方案/ }),
+  ).toHaveLength(4);
+
+  fireEvent.click(screen.getByRole("button", { name: "展开聚焦 候选一" }));
+  expect(grid().dataset.layout).toBe("focus");
+  fireEvent.keyDown(window, { key: "Escape" });
+  expect(grid().dataset.layout).toBe("scroll");
+  expect(
+    await screen.findAllByRole("region", { name: /^候选方案/ }),
+  ).toHaveLength(4);
+
+  // Enable sync scroll and verify proportional scroll top propagation.
+  fireEvent.click(screen.getByRole("button", { name: "同步滚动" }));
+  expect(grid().dataset.syncScroll).toBe("true");
+  await waitFor(() => {
+    expect(grid().querySelectorAll(".conversation-scroll").length).toBe(4);
+  });
+  const scrollers = Array.from(
+    grid().querySelectorAll<HTMLElement>(".conversation-scroll"),
+  );
+  for (const scroller of scrollers) {
+    Object.defineProperty(scroller, "scrollHeight", {
+      configurable: true,
+      value: 1000,
+    });
+    Object.defineProperty(scroller, "clientHeight", {
+      configurable: true,
+      value: 200,
+    });
+    scroller.scrollTop = 0;
+  }
+  scrollers[0].scrollTop = 400;
+  fireEvent.scroll(scrollers[0]);
+  expect(scrollers[1].scrollTop).toBeCloseTo(400, 1);
+  expect(scrollers[2].scrollTop).toBeCloseTo(400, 1);
+  expect(scrollers[3].scrollTop).toBeCloseTo(400, 1);
+}, 20_000);
+
+test("ratings and notes persist by comparisonId/taskId, stay compatible with blind mode, and export accurate Markdown report", async () => {
+  useUiStore.getState().openCompare("cmp-demo-otp");
+  render(<App />);
+
+  const colAgy = await screen.findByRole("region", {
+    name: "候选方案 Antigravity (agy)",
+  });
+  fireEvent.click(
+    within(colAgy).getByRole("button", {
+      name: "Antigravity (agy) 评分 4 星",
+    }),
+  );
+  const noteText = "OTP 校验实现清晰，但需修复过期边界";
+  const noteInput = within(colAgy).getByLabelText("Antigravity (agy) 评测备注");
+  fireEvent.change(noteInput, { target: { value: noteText } });
+
+  expect(loadCompareNotes("cmp-demo-otp")).toEqual({
+    "task-cmp-agy": { rating: 4, note: noteText },
+  });
+  expect(
+    JSON.parse(localStorage.getItem(COMPARE_NOTES_STORAGE_KEY) ?? "{}"),
+  ).toMatchObject({
+    "cmp-demo-otp": {
+      "task-cmp-agy": { rating: 4, note: noteText },
+    },
+  });
+
+  // Blind mode keeps the same taskId-scoped rating/note but masks identity.
+  fireEvent.click(screen.getByRole("button", { name: "切换盲评模式" }));
+  const blindColAgy = await screen.findByRole("region", {
+    name: "候选方案 方案 A",
+  });
+  const blindNoteInput = within(blindColAgy).getByLabelText(
+    "方案 A 评测备注",
+  ) as HTMLInputElement;
+  expect(blindNoteInput.value).toBe(noteText);
+  expect(
+    within(blindColAgy).getByRole("button", { name: "方案 A 评分 4 星" }),
+  ).toBeTruthy();
+
+  fireEvent.click(screen.getByRole("button", { name: "导出评测报告" }));
+  const blindExportDialog = await screen.findByRole("dialog", {
+    name: "导出 Markdown 评测报告",
+  });
+  const maskedReport = await waitFor(() => {
+    const preview = within(blindExportDialog).getByLabelText(
+      "Markdown 评测报告内容",
+    );
+    expect(preview.textContent).toContain("方案 A");
+    return preview.textContent ?? "";
+  });
+  expect(maskedReport).not.toContain("Antigravity");
+  expect(maskedReport).not.toContain("Codex");
+  expect(maskedReport).not.toContain("gemini-4-neon");
+  expect(maskedReport).not.toContain("gpt-5.3-codex");
+  expect(maskedReport).toContain("4/5 ★★★★☆");
+  expect(maskedReport).toContain(noteText);
+  fireEvent.click(
+    within(blindExportDialog).getByRole("button", { name: "关闭" }),
+  );
+  await waitFor(() => {
+    expect(
+      screen.queryByRole("dialog", { name: "导出 Markdown 评测报告" }),
+    ).toBeNull();
+  });
+
+  // Revealing identities restores real labels while keeping the note attached.
+  fireEvent.click(screen.getByRole("button", { name: "切换盲评模式" }));
+  const revealedColAgy = await screen.findByRole("region", {
+    name: "候选方案 Antigravity (agy)",
+  });
+  expect(
+    (
+      within(revealedColAgy).getByLabelText(
+        "Antigravity (agy) 评测备注",
+      ) as HTMLInputElement
+    ).value,
+  ).toBe(noteText);
+
+  // Run unified verification so the report includes WP-117 results.
+  const matrix = await screen.findByRole("region", { name: "验收对比矩阵" });
+  fireEvent.click(within(matrix).getByRole("button", { name: "统一运行验收" }));
+  await waitFor(() => {
+    expect(within(matrix).getByText("3/4 通过")).toBeTruthy();
+    expect(within(matrix).getByText("5/5 通过")).toBeTruthy();
+  });
+
+  fireEvent.click(screen.getByRole("button", { name: "导出评测报告" }));
+  const exportDialog = await screen.findByRole("dialog", {
+    name: "导出 Markdown 评测报告",
+  });
+  const report = await waitFor(() => {
+    const preview = within(exportDialog).getByLabelText(
+      "Markdown 评测报告内容",
+    );
+    expect(preview.textContent).toContain("Antigravity (agy)");
+    return preview.textContent ?? "";
+  });
+  expect(report).toContain("多模型评测报告");
+  expect(report).toContain("为登录流程补充 OTP 双因素校验");
+  expect(report).toContain("提示词");
+  expect(report).toContain("为登录流程补充 OTP 双因素校验，要求防时序攻击");
+  expect(report).toContain("项目");
+  expect(report).toContain("Braid");
+  expect(report).toContain("基线分支");
+  expect(report).toContain("main");
+  expect(report).toContain("候选汇总对比表");
+  expect(report).toContain("Antigravity (agy)");
+  expect(report).toContain("gemini-4-neon");
+  expect(report).toContain("Codex");
+  expect(report).toContain("gpt-5.3-codex");
+  expect(report).toContain("失败");
+  expect(report).toContain("3/4 tests passed");
+  expect(report).toContain("通过");
+  expect(report).toContain("5/5 tests passed");
+  expect(report).toContain("4/5 ★★★★☆");
+  expect(report).toContain(noteText);
+  expect(report).toContain("候选最终回复摘录");
+  expect(report).toContain("方案一：独立模块化 OTP 校验");
+  expect(report).toContain("方案二：防爆破 + 常量时间 OTP 校验");
+
+  const writeText = vi.fn().mockResolvedValue(undefined);
+  const originalClipboard = Object.getOwnPropertyDescriptor(
+    navigator,
+    "clipboard",
+  );
+  Object.defineProperty(navigator, "clipboard", {
+    configurable: true,
+    value: { writeText },
+  });
+  try {
+    fireEvent.click(
+      within(exportDialog).getByRole("button", { name: "复制 Markdown" }),
+    );
+    await waitFor(() => {
+      expect(writeText).toHaveBeenCalledWith(report);
+    });
+  } finally {
+    if (originalClipboard) {
+      Object.defineProperty(navigator, "clipboard", originalClipboard);
+    } else {
+      delete (navigator as { clipboard?: unknown }).clipboard;
+    }
+  }
+
+  const anchorClick = vi
+    .spyOn(HTMLAnchorElement.prototype, "click")
+    .mockImplementation(() => undefined);
+  fireEvent.click(
+    within(exportDialog).getByRole("button", { name: "保存 .md 文件" }),
+  );
+  expect(anchorClick).toHaveBeenCalled();
+}, 20_000);
+
+test("deleting a comparison clears its persisted notes and arena preferences", async () => {
+  const fresh = await useCompareStore.getState().create({
+    workspaceId: "ws-braid",
+    title: "删除清理持久化测试",
+    approvalPolicy: "ask",
+    useWorktree: false,
+    baseBranch: null,
+    initialPrompt: [{ text: { text: "测试删除对比时清理评分与布局偏好" } }],
+    candidates: [
+      { provider: "agy", model: "gemini-4-neon", label: "清理甲" },
+      { provider: "codex", model: "gpt-5.3-codex", label: "清理乙" },
+    ],
+  });
+  saveCompareNote(fresh.id, fresh.entries[0].taskId, {
+    rating: 5,
+    note: "持久化备注",
+  });
+  saveCompareArenaPrefs(fresh.id, {
+    layoutMode: "grid",
+    visibleCols: 4,
+    gridLayout: "3x2",
+    syncScroll: true,
+    hiddenTaskIds: [fresh.entries[1].taskId],
+    pinnedTaskId: fresh.entries[0].taskId,
+  });
+  expect(loadCompareNotes(fresh.id)[fresh.entries[0].taskId]).toEqual({
+    rating: 5,
+    note: "持久化备注",
+  });
+
+  await useCompareStore.getState().remove(fresh.id, false);
+  expect(loadCompareNotes(fresh.id)).toEqual({});
+  expect(loadCompareArenaPrefs(fresh.id)).toMatchObject({
+    layoutMode: "scroll",
+    syncScroll: false,
+    hiddenTaskIds: [],
+    pinnedTaskId: null,
+  });
+  const rawNotes = localStorage.getItem(COMPARE_NOTES_STORAGE_KEY) ?? "";
+  const rawPrefs = localStorage.getItem(COMPARE_ARENA_PREFS_STORAGE_KEY) ?? "";
+  expect(rawNotes).not.toContain(fresh.id);
+  expect(rawPrefs).not.toContain(fresh.id);
+}, 20_000);
+
+test("compare notes and layout storage reject corrupt data with safe defaults", () => {
+  localStorage.setItem(COMPARE_NOTES_STORAGE_KEY, "{not-json");
+  expect(loadCompareNotes("cmp-x")).toEqual({});
+  localStorage.setItem(
+    COMPARE_NOTES_STORAGE_KEY,
+    JSON.stringify({
+      "cmp-a": { "task-1": { rating: 9, note: 123 } },
+      "cmp-b": { "task-2": { rating: 3, note: "solid" } },
+    }),
+  );
+  expect(loadCompareNotes("cmp-a")).toEqual({});
+  expect(loadCompareNotes("cmp-b")).toEqual({
+    "task-2": { rating: 3, note: "solid" },
+  });
+
+  localStorage.setItem(COMPARE_ARENA_PREFS_STORAGE_KEY, "[broken");
+  expect(loadCompareArenaPrefs("cmp-x")).toMatchObject({
+    layoutMode: "scroll",
+    visibleCols: 3,
+    gridLayout: "2x2",
+    syncScroll: false,
+    hiddenTaskIds: [],
+    pinnedTaskId: null,
+  });
+  localStorage.setItem(
+    COMPARE_ARENA_PREFS_STORAGE_KEY,
+    JSON.stringify({
+      "cmp-a": {
+        layoutMode: "invalid",
+        visibleCols: 99,
+        gridLayout: "4x4",
+        syncScroll: "yes",
+        hiddenTaskIds: ["t1", "t1", 7],
+        pinnedTaskId: 42,
+      },
+    }),
+  );
+  expect(loadCompareArenaPrefs("cmp-a")).toMatchObject({
+    layoutMode: "scroll",
+    visibleCols: 3,
+    gridLayout: "2x2",
+    syncScroll: false,
+    hiddenTaskIds: ["t1"],
+    pinnedTaskId: null,
+  });
+});

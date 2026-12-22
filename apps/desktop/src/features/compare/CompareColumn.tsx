@@ -15,8 +15,10 @@ import {
   GitBranch,
   Maximize2,
   MessageSquare,
+  Minimize2,
   ShieldCheck,
   Square,
+  Star,
   Wrench,
   XCircle,
 } from "lucide-react";
@@ -32,6 +34,7 @@ import { DiffViewer } from "../../components/code";
 import {
   Button,
   IconButton,
+  Input,
   ProviderDot,
   Skeleton,
   StatusIcon,
@@ -44,6 +47,7 @@ import { useUiStore } from "../../stores/ui";
 import { isScratchWorkspace } from "../../stores/workspaces";
 import { effortLabels } from "../composer/options";
 import { ConversationView } from "../conversation";
+import type { CompareCandidateNote } from "./compare-notes";
 import {
   blindSlotLetter,
   getCandidateDisplayLabel,
@@ -64,6 +68,12 @@ export interface CompareColumnProps {
   repairing?: boolean;
   onRequestRepair?: () => void;
   onRequestIndependentReview?: () => void;
+  focused?: boolean;
+  pinned?: boolean;
+  onToggleFocus?: () => void;
+  note?: CompareCandidateNote;
+  onRatingChange?: (rating: number | null) => void;
+  onNoteChange?: (note: string) => void;
 }
 
 function isActiveStatus(status: Task["status"]): boolean {
@@ -276,6 +286,12 @@ export function CompareColumn({
   repairing = false,
   onRequestRepair,
   onRequestIndependentReview,
+  focused = false,
+  pinned = false,
+  onToggleFocus,
+  note = { rating: null, note: "" },
+  onRatingChange,
+  onNoteChange,
 }: CompareColumnProps) {
   const t = useT();
   const selectTask = useUiStore((state) => state.selectTask);
@@ -348,6 +364,8 @@ export function CompareColumn({
       className="compare-column"
       data-winner={isWinner || undefined}
       data-blind={blindMode || undefined}
+      data-focused={focused || undefined}
+      data-pinned={pinned || undefined}
       data-task-id={entry.taskId}
       aria-label={t("compare.column.aria", { label: displayLabel })}
     >
@@ -379,6 +397,33 @@ export function CompareColumn({
           </div>
 
           <div className="compare-column-actions">
+            {onToggleFocus && (
+              <Tooltip
+                content={
+                  focused
+                    ? t("compare.column.unfocusTooltip")
+                    : t("compare.column.focusTooltip")
+                }
+                side="bottom"
+              >
+                <IconButton
+                  label={t(
+                    focused
+                      ? "compare.column.unfocusAria"
+                      : "compare.column.focusAria",
+                    { label: displayLabel },
+                  )}
+                  aria-pressed={focused}
+                  onClick={onToggleFocus}
+                >
+                  {focused ? (
+                    <Minimize2 size={13} aria-hidden="true" />
+                  ) : (
+                    <Maximize2 size={13} aria-hidden="true" />
+                  )}
+                </IconButton>
+              </Tooltip>
+            )}
             {task && isActive && (
               <Tooltip content={t("compare.column.stopTooltip")} side="bottom">
                 <IconButton
@@ -476,6 +521,44 @@ export function CompareColumn({
               </span>
             </div>
           )}
+        </div>
+
+        <div className="compare-column-rating">
+          <fieldset
+            className="compare-rating-stars"
+            aria-label={t("compare.rating.groupAria", { label: displayLabel })}
+          >
+            {[1, 2, 3, 4, 5].map((stars) => (
+              <button
+                key={stars}
+                type="button"
+                className="compare-rating-star"
+                data-active={
+                  note.rating !== null && stars <= note.rating
+                    ? "true"
+                    : undefined
+                }
+                aria-label={t("compare.rating.starAria", {
+                  label: displayLabel,
+                  stars,
+                })}
+                aria-pressed={note.rating === stars}
+                onClick={() =>
+                  onRatingChange?.(note.rating === stars ? null : stars)
+                }
+              >
+                <Star size={13} aria-hidden="true" />
+              </button>
+            ))}
+          </fieldset>
+          <Input
+            className="compare-rating-note"
+            aria-label={t("compare.rating.noteAria", { label: displayLabel })}
+            placeholder={t("compare.rating.notePlaceholder")}
+            maxLength={500}
+            value={note.note}
+            onChange={(event) => onNoteChange?.(event.target.value)}
+          />
         </div>
 
         {showFailedRepair && onRequestRepair && (
