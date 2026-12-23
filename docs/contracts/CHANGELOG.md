@@ -637,3 +637,8 @@
 - **改动**：`SkinBackgroundMotionKind` 末尾追加 `Snow`（序列化 `"snow"`）；已运行 `pnpm gen:types` 同步 `packages/protocol-ts`（`SkinBackgroundMotionKind = ... | "snow"`）。`braid-core` 的 `intensity` / `speed` 范围校验与既有变体一致，无需改动。
 - **兼容性**：旧版 manifest 全部照常解析；**旧版客户端（≤ v0.7.4）安装带 `"snow"` 的皮肤时会因未知枚举值被 serde 拒绝**（仅影响该皮肤安装，不影响其他功能）。
 - **影响的工作包**：WP-135、`braid-protocol` / `@braid/protocol-ts`、前端 `features/skins/{SkinDynamicBackdrop.tsx, skins.css, SkinStudioDialog.tsx, SkinDiscoverPanel.tsx}`、`i18n/{zh-CN,en}.ts`、`scripts/build-skin-marketplace.mjs` 与官方市场 `winter-snow` 皮肤。
+
+## v1.52 · 2026-12-23 · 项目运行特效与三层受控只读预览（兼容追加）
+
+- **皮肤项目运行特效（`crates/braid-protocol/src/skins.rs`）**：新增 `SkinProjectRunningEffect`（`pulse` / `bar` / `shimmer` / `border` / `aurora` / `minimal`），`SkinEffectsConfig` 追加可选字段 `projectRunningEffect`，`SkinIconSlot` 追加 `FolderRunning`（`"folderRunning"`）。
+- **三层受控文件预览作用域（`crates/braid-protocol/src/ipc.rs`）**：新增 `FileReadScope`（`workspace` / `artifact` / `otherWorkspace` / `transcriptExternal` / `explicitExternal`），`FileReadResult` 追加可选字段 `scope` 与 `workspaceName`；桌面端 Tauri 新增专用命令 `file_read_external`（不暴露至 `braid-server` 远控网关），`task_open_file` 追加可选参数 `allowExternal`。均为向后兼容追加，零 SQLite 迁移。

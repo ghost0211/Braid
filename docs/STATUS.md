@@ -4,7 +4,13 @@
 > 状态：未开始 / 进行中 / 待合并 / 已合并 / 阻塞
 
 ## 当前阶段
-`v0.7.4` 已发布：在 `v0.7.3` 基础上合入 16 套原创社区皮肤、Markdown 行内图片渲染与长消息展开滚动修复：
+`v0.7.5` 已发布：在 `v0.7.4` 基础上合入皮肤标签筛选、运行中项目自定义特效、三层受控非项目文件只读预览（含多选添加项目目录）及 **WP-135**「冬日飘雪」动态皮肤：
+- **皮肤标签筛选与个人标签管理**：官方市场全部 32 套皮肤补齐风格分类标签，皮肤市场与已安装皮肤均新增多标签交集筛选条、标签计数、卡片标签点击直筛、刷新反馈与个人自定义标签弹窗（本地持久化、更新皮肤不丢失）；
+- **运行中项目可定制特效（契约 `v1.51`）**：侧边栏项目行与底部「无项目会话」条在存在运行/启动中会话时实时展示状态与数量（折叠后一目了然）；支持 6 种零脚本 CSS 项目运行特效（`pulse` / `bar` / `shimmer` / `border` / `aurora` / `minimal`）与 `folderRunning` 自定义图标插槽，可在皮肤工坊实时配置并已适配官方市场皮肤；
+- **三层受控非项目文件只读预览与多目录添加项目（契约 `v1.51`）**：本机与 SSH 远程均支持自动预览其他同端已注册项目及本会话明确引用/修改的外部文件，桌面端对陌生外部文件提供「仅本次只读预览」与「外部打开」兜底（全链路强制凭据/敏感目录硬黑名单 + realpath 符号链接校验，远控网关严格隔离）；本地与 SSH 添加项目均支持一次多选批量导入多个项目目录；
+- **WP-135 原生飘雪动效与「冬日飘雪」动态皮肤（契约 `v1.51`）**：新增零脚本三层景深 59 片雪花 `snow` 动态背景与 `winter-snow`（Winter Snowfall）高清明暗双套场景皮肤，官方市场扩至 32 套。
+
+`v0.7.4` 摘要：在 `v0.7.3` 基础上合入 16 套原创社区皮肤、Markdown 行内图片渲染与长消息展开滚动修复：
 - **官方皮肤市场扩至 31 套（WP-133 + WP-134）**：新增 8 套自然风光与城市风格皮肤（`alpine-dawn`、`autumn-woods`、`lavender-breeze`、`aurora-tundra`、`rain-city`、`old-town-water`、`parisian-morning`、`harbor-dusk`）与 8 套艺术流派与复古科技皮肤（`bauhaus-grid`、`art-deco-noir`、`memphis-pop`、`dunhuang-mural`、`blueprint-draft`、`amber-crt`、`steampunk-brass`、`cosmic-nebula`），全量接入 `v1.48` 动效与图标插槽并通过 WCAG AA / SHA-256 端到端校验；
 - **Markdown 行内图片与灯箱查看**：对话回复、子代理、`/btw` 以及文件/产物 Markdown 预览支持受控加载本机、产物、SSH 远程与 `data:image/*` 行内图片（含裸文件名回退解析、LRU 缓存、失败重试与全屏灯箱预览）；
 - **长消息展开防跳转修复**：移除展开长消息与图片加载时触发的全局 `virtualizer.measure()` 缓存清空，改为单行精准重测并保护滚动锚点，彻底修复点击历史长消息「展开全部」后跳至会话底部的问题。
@@ -153,6 +159,7 @@ SP-01 结论已同步：ADR-001 改为默认共享进程池；WP-12、WP-13 任�
 | WP-132 | 跨 Agent 协作流（Workflows）与编排进阶 | v0.7.0-W1 | 已合并 | wp/132-workflows-advanced | 兼容追加契约 `v1.50`（仅 `workflow.rs`，零迁移、零新增依赖）：便携 JSON 模板导入/导出、`source_task_id` 双入口单会话转入 Stage 1、阶段级 Git Worktree 与只读互斥、显式 `braid.json` 阶段验收持久化并注入下游提示词 |
 | WP-133 | 自然风光与城市风格皮肤市场上架（8 套原创场景皮肤） | v0.7.4-Skins | 已合并 | wp/133-nature-city-skins | 零契约变更、零迁移、零新增依赖：新增 `alpine-dawn`、`autumn-woods`、`lavender-breeze`、`aurora-tundra`、`rain-city`、`old-town-water`、`parisian-morning`、`harbor-dusk` 8 套场景皮肤（官方市场 15 → 23 套），全量接入 `v1.48` 动效与图标插槽并同步 Mock `effects` 透传 |
 | WP-134 | 艺术流派与复古科技风格皮肤市场上架（8 套原创主题皮肤） | v0.7.4-Skins | 已合并 | wp/134-art-retro-skins | 零契约变更、零迁移、零新增依赖：新增 `bauhaus-grid`、`art-deco-noir`、`memphis-pop`、`dunhuang-mural`、`blueprint-draft`、`amber-crt`、`steampunk-brass`、`cosmic-nebula` 8 套主题皮肤（官方市场 23 → 31 套），全量通过 WCAG AA、SHA-256 与 31 包端到端安装测试 |
+| WP-135 | 「冬日飘雪」动态皮肤与原生 `snow` 三层景深动态背景 | v0.7.5-Skins | 已合并 | wp/135-winter-snow-skin | 兼容追加契约 `v1.51`（仅 `skins.rs`，零迁移、零新增依赖）：新增零脚本三层景深 59 片飘雪 `snow` 动态背景与 1280×800 明暗双套 `winter-snow` 皮肤（官方市场 31 → 32 套，含 8 个积雪 SVG 图标插槽并接入 `folderRunning` 与 `shimmer` 项目运行特效） |
 
 ## Backlog
 （联调中发现、暂不处理的问题）

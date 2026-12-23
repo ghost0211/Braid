@@ -496,9 +496,16 @@ describe("createMockApi", () => {
       "task-idle-unread",
       "assets/logo.png",
     );
-    expect(binaryFile).toEqual({ binary: true, size: 2048 });
+    expect(binaryFile).toEqual({
+      binary: true,
+      size: 2048,
+      scope: "workspace",
+    });
     await expect(
       api.fileRead("task-idle-unread", "../secret.txt"),
+    ).rejects.toMatchObject({ code: "invalid_path" });
+    await expect(
+      api.fileReadExternal("task-idle-unread", "C:/Users/alice/.ssh/id_rsa"),
     ).rejects.toMatchObject({ code: "invalid_path" });
 
     // Git status & file revert
