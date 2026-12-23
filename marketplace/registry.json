@@ -15,7 +15,8 @@
         "glass",
         "icons",
         "animated",
-        "petals"
+        "petals",
+        "anime"
       ],
       "previewSwatches": [
         "#14101c",
@@ -26,8 +27,8 @@
       ],
       "previewImageUrl": "https://raw.githubusercontent.com/ghost0211/Braid/main/marketplace/previews/midnight-sakura.png",
       "downloadUrl": "https://raw.githubusercontent.com/ghost0211/Braid/main/marketplace/packages/midnight-sakura-1.3.0.braid-skin",
-      "sha256": "fbed174e2381992b5eb2772246186b103fc67bfb1658f1bab27cd2b972f3a504",
-      "sizeBytes": 61464,
+      "sha256": "f4767fb33561abc0dae7044b1e91d650cf4c55dcf23f1c13ec7f6b9936e13240",
+      "sizeBytes": 61467,
       "minAppVersion": "0.6.0"
     },
     {
@@ -38,7 +39,8 @@
       "description": "Warm archival daylight palette with crisp editorial typography and high-contrast ink.",
       "tags": [
         "light",
-        "fonts"
+        "fonts",
+        "minimal"
       ],
       "previewSwatches": [
         "#f7f3e8",
@@ -49,8 +51,8 @@
       ],
       "previewImageUrl": "https://raw.githubusercontent.com/ghost0211/Braid/main/marketplace/previews/solar-paper.png",
       "downloadUrl": "https://raw.githubusercontent.com/ghost0211/Braid/main/marketplace/packages/solar-paper-1.1.0.braid-skin",
-      "sha256": "a2f893f3b0e750ba4319a10592a43dd13acaba244dc186217b88cdd17e01af46",
-      "sizeBytes": 955,
+      "sha256": "2719a733739f8f20f70b1b943e733559ec0d3191c54023e25e167a80b21828d5",
+      "sizeBytes": 960,
       "minAppVersion": "0.6.0"
     },
     {
@@ -62,7 +64,8 @@
       "tags": [
         "dark",
         "light",
-        "icons"
+        "icons",
+        "cyber"
       ],
       "previewSwatches": [
         "#0b111c",
@@ -73,8 +76,8 @@
       ],
       "previewImageUrl": "https://raw.githubusercontent.com/ghost0211/Braid/main/marketplace/previews/cyber-glyphs.png",
       "downloadUrl": "https://raw.githubusercontent.com/ghost0211/Braid/main/marketplace/packages/cyber-glyphs-2.0.0.braid-skin",
-      "sha256": "8ab980485cccdfceeb62a2756f681f0677479fa4a756f9cc8a48e69277d4c0d9",
-      "sizeBytes": 2416,
+      "sha256": "24e089fa1c3b1b54d8d43712a6b2dfd0f21761607be229e04b6d1ff859ca38e0",
+      "sizeBytes": 2420,
       "minAppVersion": "0.6.0"
     },
     {
@@ -89,7 +92,9 @@
         "background",
         "glass",
         "icons",
-        "fonts"
+        "fonts",
+        "nature",
+        "minimal"
       ],
       "previewSwatches": [
         "#0d1a14",
@@ -100,8 +105,8 @@
       ],
       "previewImageUrl": "https://raw.githubusercontent.com/ghost0211/Braid/main/marketplace/previews/evergreen-mist.png",
       "downloadUrl": "https://raw.githubusercontent.com/ghost0211/Braid/main/marketplace/packages/evergreen-mist-1.0.1.braid-skin",
-      "sha256": "1bd1bd95b5a72c3d0f9051ce708ee46eca4698bc76b9d4616d8b02af9400e0ed",
-      "sizeBytes": 20262,
+      "sha256": "658efd35d16c4c84820d90b01034d3c432c76f65bac27b9c3269150711f53a12",
+      "sizeBytes": 20272,
       "minAppVersion": "0.6.0"
     },
     {
@@ -115,7 +120,9 @@
         "light",
         "background",
         "glass",
-        "fonts"
+        "fonts",
+        "nature",
+        "minimal"
       ],
       "previewSwatches": [
         "#1c1411",
@@ -126,8 +133,8 @@
       ],
       "previewImageUrl": "https://raw.githubusercontent.com/ghost0211/Braid/main/marketplace/previews/terracotta-dusk.png",
       "downloadUrl": "https://raw.githubusercontent.com/ghost0211/Braid/main/marketplace/packages/terracotta-dusk-1.0.1.braid-skin",
-      "sha256": "9026acf3262e19e8b43b278ed65d704dfda1734ef3ac921cb1b025ceb7e8bf41",
-      "sizeBytes": 43610,
+      "sha256": "6cc99b525d4bcb225a6da801ce177e860cf784cac1a5ae165bb25f4e9705805b",
+      "sizeBytes": 43620,
       "minAppVersion": "0.6.0"
     },
     {
@@ -141,7 +148,9 @@
         "light",
         "background",
         "icons",
-        "fonts"
+        "fonts",
+        "art",
+        "minimal"
       ],
       "previewSwatches": [
         "#121212",
@@ -152,8 +161,8 @@
       ],
       "previewImageUrl": "https://raw.githubusercontent.com/ghost0211/Braid/main/marketplace/previews/ink-wash.png",
       "downloadUrl": "https://raw.githubusercontent.com/ghost0211/Braid/main/marketplace/packages/ink-wash-1.0.1.braid-skin",
-      "sha256": "bee42ca7f0e762962ad45dfafec40fb661f973b551ee0f44900bfc82af58885b",
-      "sizeBytes": 78063,
+      "sha256": "245e7b05efe9f6225283b038b328001e2b372fd89416175e76482b277a3d473a",
+      "sizeBytes": 78069,
       "minAppVersion": "0.6.0"
     },
     {
@@ -168,7 +177,9 @@
         "glass",
         "icons",
         "animated",
-        "grid"
+        "grid",
+        "cyber",
+        "retro"
       ],
       "previewSwatches": [
         "#090414",
@@ -179,8 +190,8 @@
       ],
       "previewImageUrl": "https://raw.githubusercontent.com/ghost0211/Braid/main/marketplace/previews/neon-arcade.png",
       "downloadUrl": "https://raw.githubusercontent.com/ghost0211/Braid/main/marketplace/packages/neon-arcade-1.1.0.braid-skin",
-      "sha256": "62408f8d362baafcc6b751829d4be9abffdc68f6c07acadad6d6e5ce450a9117",
-      "sizeBytes": 29169,
+      "sha256": "69389d708af16638c09132e3b3545f00cc61ab49f7c25719ede87baf1cf02cfe",
+      "sizeBytes": 29179,
       "minAppVersion": "0.6.0"
     },
     {
@@ -196,7 +207,8 @@
         "glass",
         "fonts",
         "animated",
-        "ripples"
+        "ripples",
+        "nature"
       ],
       "previewSwatches": [
         "#06131c",
@@ -207,8 +219,8 @@
       ],
       "previewImageUrl": "https://raw.githubusercontent.com/ghost0211/Braid/main/marketplace/previews/ocean-abyss.png",
       "downloadUrl": "https://raw.githubusercontent.com/ghost0211/Braid/main/marketplace/packages/ocean-abyss-1.1.0.braid-skin",
-      "sha256": "ecc998d8d88e478a426a01a4cbf040aa19323a7914a712d9f14674323c04d3e8",
-      "sizeBytes": 37982,
+      "sha256": "f77e025eb1693d555a0f515567d59fc2a9e08cb93e7c925864bffda4aacbc804",
+      "sizeBytes": 37988,
       "minAppVersion": "0.6.0"
     },
     {
@@ -223,7 +235,9 @@
         "background",
         "glass",
         "fonts",
-        "icons"
+        "icons",
+        "minimal",
+        "retro"
       ],
       "previewSwatches": [
         "#17110d",
@@ -234,8 +248,8 @@
       ],
       "previewImageUrl": "https://raw.githubusercontent.com/ghost0211/Braid/main/marketplace/previews/espresso-latte.png",
       "downloadUrl": "https://raw.githubusercontent.com/ghost0211/Braid/main/marketplace/packages/espresso-latte-1.0.1.braid-skin",
-      "sha256": "b0b2b13af7cb41389ee11ed753ffc498c47676f373e37bee8980a047ac191a0c",
-      "sizeBytes": 36610,
+      "sha256": "e9d9792b4bc116a55a4230aab5cdb8d545518d7b6d652e98b8c81c4435bd541e",
+      "sizeBytes": 36620,
       "minAppVersion": "0.6.0"
     },
     {
@@ -250,7 +264,8 @@
         "background",
         "glass",
         "icons",
-        "fonts"
+        "fonts",
+        "anime"
       ],
       "previewSwatches": [
         "#100a24",
@@ -261,8 +276,8 @@
       ],
       "previewImageUrl": "https://raw.githubusercontent.com/ghost0211/Braid/main/marketplace/previews/starlight-idol.png",
       "downloadUrl": "https://raw.githubusercontent.com/ghost0211/Braid/main/marketplace/packages/starlight-idol-1.0.0.braid-skin",
-      "sha256": "f33f649d48b39a9510f7c9d55a1ed47ab56ee97ee46196cfc02193feb08fc9b5",
-      "sizeBytes": 189978,
+      "sha256": "ca70a26d2db186b608319e0e208a22c2de32581b7dd56b27b9ace26fb27c287b",
+      "sizeBytes": 189985,
       "minAppVersion": "0.6.0"
     },
     {
@@ -277,7 +292,8 @@
         "background",
         "glass",
         "icons",
-        "fonts"
+        "fonts",
+        "anime"
       ],
       "previewSwatches": [
         "#10182b",
@@ -288,8 +304,8 @@
       ],
       "previewImageUrl": "https://raw.githubusercontent.com/ghost0211/Braid/main/marketplace/previews/haru-academy.png",
       "downloadUrl": "https://raw.githubusercontent.com/ghost0211/Braid/main/marketplace/packages/haru-academy-1.0.0.braid-skin",
-      "sha256": "9a8f4655e9b8651e8c6715fdde644002947f2068bb12af212ca5ad7e8f61e819",
-      "sizeBytes": 81423,
+      "sha256": "a04fc403907c0ebad1d147a7c520103a814b0de45ee983e1a261adbf6f111e66",
+      "sizeBytes": 81428,
       "minAppVersion": "0.6.0"
     },
     {
@@ -304,7 +320,8 @@
         "background",
         "glass",
         "icons",
-        "fonts"
+        "fonts",
+        "anime"
       ],
       "previewSwatches": [
         "#211238",
@@ -315,8 +332,8 @@
       ],
       "previewImageUrl": "https://raw.githubusercontent.com/ghost0211/Braid/main/marketplace/previews/prism-wish.png",
       "downloadUrl": "https://raw.githubusercontent.com/ghost0211/Braid/main/marketplace/packages/prism-wish-1.0.0.braid-skin",
-      "sha256": "5ee4e3c582f0d1794b46ab72b204db2665e1b5277f077b2cbb40cec8a305a9a4",
-      "sizeBytes": 103500,
+      "sha256": "24e1649001f9495a0489d04d052adca43f22be47674332eea6b6e1877f79fff8",
+      "sizeBytes": 103504,
       "minAppVersion": "0.6.0"
     },
     {
@@ -330,7 +347,9 @@
         "background",
         "glass",
         "icons",
-        "fonts"
+        "fonts",
+        "anime",
+        "cyber"
       ],
       "previewSwatches": [
         "#0c1117",
@@ -341,8 +360,8 @@
       ],
       "previewImageUrl": "https://raw.githubusercontent.com/ghost0211/Braid/main/marketplace/previews/mecha-hangar.png",
       "downloadUrl": "https://raw.githubusercontent.com/ghost0211/Braid/main/marketplace/packages/mecha-hangar-1.0.0.braid-skin",
-      "sha256": "d9dff1cc6e57c8604cc601280460f811ae8f4ada929a74b914e569f6a4e038ef",
-      "sizeBytes": 75703,
+      "sha256": "4d8638bee09e3ad2a327926425fa1df42a5ff40c4474d471ebf909d655394857",
+      "sizeBytes": 75715,
       "minAppVersion": "0.6.0"
     },
     {
@@ -356,7 +375,8 @@
         "background",
         "glass",
         "icons",
-        "fonts"
+        "fonts",
+        "anime"
       ],
       "previewSwatches": [
         "#0e1124",
@@ -367,8 +387,8 @@
       ],
       "previewImageUrl": "https://raw.githubusercontent.com/ghost0211/Braid/main/marketplace/previews/summer-matsuri.png",
       "downloadUrl": "https://raw.githubusercontent.com/ghost0211/Braid/main/marketplace/packages/summer-matsuri-1.0.0.braid-skin",
-      "sha256": "e48eb32f67b56a05898e74e80af17fd863ec729c452e030490b3ec918d3ce82a",
-      "sizeBytes": 162006,
+      "sha256": "aca7bbf5de9dceb1be54dc5ae0b96244492bafd8c9447c71f6861c2793f28dfc",
+      "sizeBytes": 162010,
       "minAppVersion": "0.6.0"
     },
     {
@@ -382,7 +402,8 @@
         "background",
         "glass",
         "icons",
-        "fonts"
+        "fonts",
+        "anime"
       ],
       "previewSwatches": [
         "#f7f4ec",
@@ -393,8 +414,8 @@
       ],
       "previewImageUrl": "https://raw.githubusercontent.com/ghost0211/Braid/main/marketplace/previews/manga-panel.png",
       "downloadUrl": "https://raw.githubusercontent.com/ghost0211/Braid/main/marketplace/packages/manga-panel-1.0.0.braid-skin",
-      "sha256": "2509630153145631ff681cc806755551ede4f6bb660e29e53f4ca8983ced7445",
-      "sizeBytes": 63647,
+      "sha256": "5002262196c2816246b8f2c7d7ea8ec5a5553f5fbb3349e97e073ed5703ef6d7",
+      "sizeBytes": 63651,
       "minAppVersion": "0.6.0"
     },
     {
@@ -411,7 +432,8 @@
         "icons",
         "fonts",
         "animated",
-        "snow"
+        "snow",
+        "nature"
       ],
       "previewSwatches": [
         "#0d1220",
@@ -422,8 +444,8 @@
       ],
       "previewImageUrl": "https://raw.githubusercontent.com/ghost0211/Braid/main/marketplace/previews/alpine-dawn.png",
       "downloadUrl": "https://raw.githubusercontent.com/ghost0211/Braid/main/marketplace/packages/alpine-dawn-1.0.0.braid-skin",
-      "sha256": "4064f37901fec5732a3903ad665f80a5a5cfd8baecfa6f9dc3fd3aa3bdd3d759",
-      "sizeBytes": 92842,
+      "sha256": "44f6db9b976f56ff71842873fa37cc18caa22f3a780794fe0f62b2ca5fe3f177",
+      "sizeBytes": 92847,
       "minAppVersion": "0.6.0"
     },
     {
@@ -440,7 +462,8 @@
         "icons",
         "fonts",
         "animated",
-        "autumn"
+        "autumn",
+        "nature"
       ],
       "previewSwatches": [
         "#1a1110",
@@ -451,8 +474,8 @@
       ],
       "previewImageUrl": "https://raw.githubusercontent.com/ghost0211/Braid/main/marketplace/previews/autumn-woods.png",
       "downloadUrl": "https://raw.githubusercontent.com/ghost0211/Braid/main/marketplace/packages/autumn-woods-1.0.0.braid-skin",
-      "sha256": "55da0deb725b7bc7ffac34f102e9cac2c442bf31f9f97288f6944b7e0816fdaf",
-      "sizeBytes": 180092,
+      "sha256": "532bff47e2e1884e7dfad25f93c858cdb23eb117ab18cf901617896ea8d956f8",
+      "sizeBytes": 180097,
       "minAppVersion": "0.6.0"
     },
     {
@@ -469,7 +492,8 @@
         "icons",
         "fonts",
         "animated",
-        "floral"
+        "floral",
+        "nature"
       ],
       "previewSwatches": [
         "#18122b",
@@ -480,8 +504,8 @@
       ],
       "previewImageUrl": "https://raw.githubusercontent.com/ghost0211/Braid/main/marketplace/previews/lavender-breeze.png",
       "downloadUrl": "https://raw.githubusercontent.com/ghost0211/Braid/main/marketplace/packages/lavender-breeze-1.0.0.braid-skin",
-      "sha256": "d966a28f87d21226183dbd82cbce0fe6696d4b64bb29e9bb0c6faf63f2d287aa",
-      "sizeBytes": 196164,
+      "sha256": "ddb95d270d901045ce65c0471acfc8c1c7effeb7f9c058acaf968a33c86a70d7",
+      "sizeBytes": 196170,
       "minAppVersion": "0.6.0"
     },
     {
@@ -497,7 +521,8 @@
         "icons",
         "fonts",
         "animated",
-        "aurora"
+        "aurora",
+        "nature"
       ],
       "previewSwatches": [
         "#06101a",
@@ -508,8 +533,8 @@
       ],
       "previewImageUrl": "https://raw.githubusercontent.com/ghost0211/Braid/main/marketplace/previews/aurora-tundra.png",
       "downloadUrl": "https://raw.githubusercontent.com/ghost0211/Braid/main/marketplace/packages/aurora-tundra-1.0.0.braid-skin",
-      "sha256": "4fd0bedabff10749bbc0b1705051024b0efc5023f7f388964ee4fd023b887651",
-      "sizeBytes": 120494,
+      "sha256": "0cae6bf78ef640a86fec9f8a93ffcc2a832bdaaf8c0ddebca8a252c57b77b597",
+      "sizeBytes": 120499,
       "minAppVersion": "0.6.0"
     },
     {
@@ -525,7 +550,9 @@
         "icons",
         "fonts",
         "animated",
-        "rain"
+        "rain",
+        "city",
+        "cyber"
       ],
       "previewSwatches": [
         "#0a1018",
@@ -536,8 +563,8 @@
       ],
       "previewImageUrl": "https://raw.githubusercontent.com/ghost0211/Braid/main/marketplace/previews/rain-city.png",
       "downloadUrl": "https://raw.githubusercontent.com/ghost0211/Braid/main/marketplace/packages/rain-city-1.0.0.braid-skin",
-      "sha256": "a8acc0ece7ea6608ead0019546d33356dec1c0772c025482db5f2f4fb2ecacbe",
-      "sizeBytes": 91429,
+      "sha256": "c94503443bc044427eac2cebde74b603ed48fa2d8247ec690e11030bd5ff96bb",
+      "sizeBytes": 91438,
       "minAppVersion": "0.6.0"
     },
     {
@@ -554,7 +581,8 @@
         "icons",
         "fonts",
         "animated",
-        "water"
+        "water",
+        "city"
       ],
       "previewSwatches": [
         "#0c1518",
@@ -565,8 +593,8 @@
       ],
       "previewImageUrl": "https://raw.githubusercontent.com/ghost0211/Braid/main/marketplace/previews/old-town-water.png",
       "downloadUrl": "https://raw.githubusercontent.com/ghost0211/Braid/main/marketplace/packages/old-town-water-1.0.0.braid-skin",
-      "sha256": "961a991756293a008bc51d59746b97a33bcbf4bd04428159ce626e9f1fe20c6c",
-      "sizeBytes": 56317,
+      "sha256": "d2ef5e18acffc4566d1b1852e63d2a7b7a8c96be460d0fac814278658e04a0e6",
+      "sizeBytes": 56324,
       "minAppVersion": "0.6.0"
     },
     {
@@ -583,7 +611,8 @@
         "icons",
         "fonts",
         "animated",
-        "elegant"
+        "elegant",
+        "city"
       ],
       "previewSwatches": [
         "#f7f4ee",
@@ -594,8 +623,8 @@
       ],
       "previewImageUrl": "https://raw.githubusercontent.com/ghost0211/Braid/main/marketplace/previews/parisian-morning.png",
       "downloadUrl": "https://raw.githubusercontent.com/ghost0211/Braid/main/marketplace/packages/parisian-morning-1.0.0.braid-skin",
-      "sha256": "5705080639c73f8f9177b6c73845e779eaf42bcfc0ac0614ab5c38b131843183",
-      "sizeBytes": 63198,
+      "sha256": "4d967686590395513bd034a25eefacbbe0da062279480572374686c847610529",
+      "sizeBytes": 63202,
       "minAppVersion": "0.6.0"
     },
     {
@@ -612,7 +641,8 @@
         "icons",
         "fonts",
         "animated",
-        "ocean"
+        "ocean",
+        "city"
       ],
       "previewSwatches": [
         "#0a1822",
@@ -623,8 +653,8 @@
       ],
       "previewImageUrl": "https://raw.githubusercontent.com/ghost0211/Braid/main/marketplace/previews/harbor-dusk.png",
       "downloadUrl": "https://raw.githubusercontent.com/ghost0211/Braid/main/marketplace/packages/harbor-dusk-1.0.0.braid-skin",
-      "sha256": "34697ab001f139250236e28521b63f97d8400068ae410facb105a79c93a5eaa6",
-      "sizeBytes": 63495,
+      "sha256": "f6d7458748d428c276afd0873c7b0bb86a2c907851d2f1d159d312f6301c9420",
+      "sizeBytes": 63501,
       "minAppVersion": "0.6.0"
     },
     {
@@ -641,7 +671,8 @@
         "icons",
         "fonts",
         "animated",
-        "geometric"
+        "geometric",
+        "art"
       ],
       "previewSwatches": [
         "#f1ebdf",
@@ -652,8 +683,8 @@
       ],
       "previewImageUrl": "https://raw.githubusercontent.com/ghost0211/Braid/main/marketplace/previews/bauhaus-grid.png",
       "downloadUrl": "https://raw.githubusercontent.com/ghost0211/Braid/main/marketplace/packages/bauhaus-grid-1.0.0.braid-skin",
-      "sha256": "8108059515d2f48808e0f3a2372fc5de61c8cfb42a1944d6cf6f4f2092c2a5f7",
-      "sizeBytes": 27044,
+      "sha256": "b4ffdcf9588088722f0c69daf397f0d14ff9d6bace45fff446e9bdfd6d73754c",
+      "sizeBytes": 27048,
       "minAppVersion": "0.6.0"
     },
     {
@@ -669,7 +700,8 @@
         "icons",
         "fonts",
         "animated",
-        "luxury"
+        "luxury",
+        "art"
       ],
       "previewSwatches": [
         "#0d0c0a",
@@ -680,8 +712,8 @@
       ],
       "previewImageUrl": "https://raw.githubusercontent.com/ghost0211/Braid/main/marketplace/previews/art-deco-noir.png",
       "downloadUrl": "https://raw.githubusercontent.com/ghost0211/Braid/main/marketplace/packages/art-deco-noir-1.0.0.braid-skin",
-      "sha256": "46ed41b0c2602dc76f8b97a21eb34fb71a454b5090c0d5b37019c761c0577a18",
-      "sizeBytes": 82256,
+      "sha256": "e79b7edc4aa49ade2ab7e58b3ca291e06e0e09672ef9e77aed353501e9e79267",
+      "sizeBytes": 82258,
       "minAppVersion": "0.6.0"
     },
     {
@@ -697,7 +729,8 @@
         "icons",
         "fonts",
         "animated",
-        "playful"
+        "playful",
+        "art"
       ],
       "previewSwatches": [
         "#fdf6ec",
@@ -708,8 +741,8 @@
       ],
       "previewImageUrl": "https://raw.githubusercontent.com/ghost0211/Braid/main/marketplace/previews/memphis-pop.png",
       "downloadUrl": "https://raw.githubusercontent.com/ghost0211/Braid/main/marketplace/packages/memphis-pop-1.0.0.braid-skin",
-      "sha256": "f55705cdec3a612e72e2b5aa711b5ab860084d4621ed4888fdccfb5f8c1d66b0",
-      "sizeBytes": 24671,
+      "sha256": "176f0d72653611f20fffba705f268435c24256008b42bea36f62b2d17577d789",
+      "sizeBytes": 24674,
       "minAppVersion": "0.6.0"
     },
     {
@@ -726,7 +759,8 @@
         "icons",
         "fonts",
         "animated",
-        "oriental"
+        "oriental",
+        "art"
       ],
       "previewSwatches": [
         "#1a1310",
@@ -737,8 +771,8 @@
       ],
       "previewImageUrl": "https://raw.githubusercontent.com/ghost0211/Braid/main/marketplace/previews/dunhuang-mural.png",
       "downloadUrl": "https://raw.githubusercontent.com/ghost0211/Braid/main/marketplace/packages/dunhuang-mural-1.0.0.braid-skin",
-      "sha256": "18cea96a44b13d8b7589aa44e9fc0c3306af9c6f6ceb719ae283f53deabd2bb7",
-      "sizeBytes": 154740,
+      "sha256": "db2f3d6aae2e9384c66dbd1328edac940fb9e1617ec237865ef059b3b44c6636",
+      "sizeBytes": 154744,
       "minAppVersion": "0.6.0"
     },
     {
@@ -755,7 +789,8 @@
         "icons",
         "fonts",
         "animated",
-        "technical"
+        "technical",
+        "retro"
       ],
       "previewSwatches": [
         "#0b2545",
@@ -766,8 +801,8 @@
       ],
       "previewImageUrl": "https://raw.githubusercontent.com/ghost0211/Braid/main/marketplace/previews/blueprint-draft.png",
       "downloadUrl": "https://raw.githubusercontent.com/ghost0211/Braid/main/marketplace/packages/blueprint-draft-1.0.0.braid-skin",
-      "sha256": "e1ce7a0421fad5832d5f1a7a813e033609f0e5c08940c0e904f775b500d8f146",
-      "sizeBytes": 98136,
+      "sha256": "68dd8a57bc074da3d62c8bbd3a891dbda9efd603cba79f2c1b5eef83a508bb9f",
+      "sizeBytes": 98140,
       "minAppVersion": "0.6.0"
     },
     {
@@ -811,7 +846,8 @@
         "icons",
         "fonts",
         "animated",
-        "vintage"
+        "vintage",
+        "retro"
       ],
       "previewSwatches": [
         "#15100b",
@@ -822,8 +858,8 @@
       ],
       "previewImageUrl": "https://raw.githubusercontent.com/ghost0211/Braid/main/marketplace/previews/steampunk-brass.png",
       "downloadUrl": "https://raw.githubusercontent.com/ghost0211/Braid/main/marketplace/packages/steampunk-brass-1.0.0.braid-skin",
-      "sha256": "e956bd5e6b9c57d35da21f310995f924150c15bbf1e66afb0818d4adced9c59a",
-      "sizeBytes": 167998,
+      "sha256": "a2949fad320859642bab79578d1746b700fe82f72fec88f6a22854d94f329565",
+      "sizeBytes": 168001,
       "minAppVersion": "0.6.0"
     },
     {
@@ -839,7 +875,8 @@
         "icons",
         "fonts",
         "animated",
-        "space"
+        "space",
+        "cyber"
       ],
       "previewSwatches": [
         "#080817",
@@ -850,8 +887,8 @@
       ],
       "previewImageUrl": "https://raw.githubusercontent.com/ghost0211/Braid/main/marketplace/previews/cosmic-nebula.png",
       "downloadUrl": "https://raw.githubusercontent.com/ghost0211/Braid/main/marketplace/packages/cosmic-nebula-1.0.0.braid-skin",
-      "sha256": "fe174b613eee3f74c727d53f2ad622ecb0d40efb203e74c4dcfce1de43513cdc",
-      "sizeBytes": 200449,
+      "sha256": "1f8caaa6c623e7b090d3a600d080ffdc7830c3a377ed7736d84bdb83b81bcc5e",
+      "sizeBytes": 200453,
       "minAppVersion": "0.6.0"
     }
   ]

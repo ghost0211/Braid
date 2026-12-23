@@ -11,6 +11,7 @@ import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { ToastViewport, TooltipProvider } from "../../components/ui";
 import { api } from "../../lib/ipc";
 import { bindAppearance, useSettingsStore } from "../../stores/settings";
+import { resetSkinUserTagsForTests } from "../../stores/skin-tags";
 import { bindSkins, useSkinsStore } from "../../stores/skins";
 import {
   ACTIVE_SKIN_STYLE_ID,
@@ -57,6 +58,7 @@ describe("WP-122 Visual Theme Studio & Online Community Skin Store", () => {
 
   beforeEach(async () => {
     localStorage.clear();
+    resetSkinUserTagsForTests();
     blobCounter = 0;
     createObjectURLSpy = vi.fn<(obj: Blob | MediaSource) => string>(() => {
       blobCounter += 1;
@@ -900,6 +902,81 @@ describe("WP-122 Visual Theme Studio & Online Community Skin Store", () => {
     fireEvent.click(within(dialog).getByRole("button", { name: "关闭" }));
     await waitFor(() => {
       expect(screen.queryByRole("dialog")).toBeNull();
+    });
+  });
+
+  test("Community Skin Store supports style tag multi-filtering, card tag click filtering, count pill, and refresh toast", async () => {
+    render(
+      <TooltipProvider delayDuration={0}>
+        <SkinsSection />
+        <ToastViewport />
+      </TooltipProvider>,
+    );
+
+    fireEvent.click(screen.getByRole("tab", { name: "发现皮肤" }));
+    const discoverPanel = await screen.findByTestId("skin-discover-panel");
+    await waitFor(() => {
+      expect(
+        within(discoverPanel).getByTestId("skins-discover-count").textContent,
+      ).toBe("共 31 套");
+    });
+
+    // Style tag filter bar lists core style tags with accurate counts
+    const tagBar = within(discoverPanel).getByTestId(
+      "skins-discover-tag-filters",
+    );
+    const animeChip = tagBar.querySelector(
+      '[data-tag-key="anime"]',
+    ) as HTMLButtonElement;
+    const cyberChip = tagBar.querySelector(
+      '[data-tag-key="cyber"]',
+    ) as HTMLButtonElement;
+    expect(animeChip).not.toBeNull();
+    expect(cyberChip).not.toBeNull();
+    expect(animeChip.textContent).toContain("二次元");
+    expect(animeChip.textContent).toContain("7");
+
+    // Click "二次元" -> filters to 7 anime skins on 1 page
+    fireEvent.click(animeChip);
+    expect(
+      within(discoverPanel).getByTestId("skins-discover-count").textContent,
+    ).toBe("已筛选 7 / 31 套");
+    expect(within(discoverPanel).getByText("Midnight Sakura")).toBeTruthy();
+    expect(within(discoverPanel).getByText("Mecha Hangar")).toBeTruthy();
+    expect(within(discoverPanel).queryByText("Alpine Dawn")).toBeNull();
+
+    // Multi-tag AND: click "赛博科幻" on Mecha Hangar card -> narrows to only Mecha Hangar
+    const mechaCard = discoverPanel.querySelector(
+      '[data-remote-skin-id="mecha-hangar"]',
+    ) as HTMLElement;
+    fireEvent.click(
+      within(mechaCard).getByRole("button", { name: "按标签「赛博科幻」筛选" }),
+    );
+    expect(
+      within(discoverPanel).getByTestId("skins-discover-count").textContent,
+    ).toBe("已筛选 1 / 31 套");
+    expect(within(discoverPanel).getByText("Mecha Hangar")).toBeTruthy();
+    expect(within(discoverPanel).queryByText("Midnight Sakura")).toBeNull();
+
+    // Clear tags restores all 31 skins
+    fireEvent.click(within(tagBar).getByRole("button", { name: "清空标签" }));
+    expect(
+      within(discoverPanel).getByTestId("skins-discover-count").textContent,
+    ).toBe("共 31 套");
+
+    // Dismiss any leftover toasts from earlier tests so ToastViewport shows the refresh toast.
+    while (true) {
+      const btn = document.querySelector<HTMLButtonElement>(".ui-toast button");
+      if (!btn) break;
+      fireEvent.click(btn);
+    }
+
+    // Explicit Refresh triggers a toast showing the refreshed catalog count
+    fireEvent.click(
+      within(discoverPanel).getByRole("button", { name: "刷新" }),
+    );
+    await waitFor(() => {
+      expect(screen.getByText("已刷新社区皮肤目录（共 31 套）")).toBeTruthy();
     });
   });
 });

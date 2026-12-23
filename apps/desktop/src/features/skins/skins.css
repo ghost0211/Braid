@@ -818,6 +818,9 @@
 }
 
 .skin-filter-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
   height: var(--control-h-sm);
   padding: 0 10px;
   border: 1px solid var(--border);
@@ -843,6 +846,219 @@
   background: color-mix(in srgb, var(--accent) 16%, transparent);
   color: var(--accent);
   font-weight: 600;
+}
+
+.skin-filter-chip--compact {
+  height: 24px;
+  padding: 0 9px;
+}
+
+.skin-filter-chip--tag {
+  height: 24px;
+  padding: 0 8px;
+}
+
+.skin-filter-chip--user {
+  border-style: dashed;
+  border-color: color-mix(in srgb, var(--accent) 45%, var(--border));
+  color: var(--text-primary);
+}
+
+.skin-filter-chip--user[data-active="true"] {
+  border-style: solid;
+}
+
+.skin-filter-chip--ghost {
+  height: 24px;
+  padding: 0 8px;
+  background: transparent;
+  color: var(--text-tertiary);
+}
+
+.skin-filter-chip--clear {
+  height: 24px;
+  padding: 0 8px;
+  border-color: transparent;
+  background: transparent;
+  color: var(--text-secondary);
+}
+
+.skin-filter-chip--clear:hover {
+  border-color: var(--border);
+  color: var(--text-primary);
+}
+
+.skin-filter-count {
+  color: var(--text-tertiary);
+  font-size: var(--text-xs);
+  font-variant-numeric: tabular-nums;
+}
+
+.skin-filter-chip[data-active="true"] .skin-filter-count {
+  color: var(--accent);
+  opacity: 0.85;
+}
+
+.skins-count-pill {
+  display: inline-flex;
+  align-items: center;
+  height: var(--control-h-sm);
+  padding: 0 9px;
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-pill);
+  background: var(--bg-subtle);
+  color: var(--text-tertiary);
+  font-size: var(--text-xs);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.skins-tag-filter-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 5px;
+}
+
+.skins-tag-bar-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  margin-right: 2px;
+  color: var(--text-tertiary);
+  font-size: var(--text-xs);
+  white-space: nowrap;
+}
+
+.skin-card-tags-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+}
+
+.skin-card-tag-btn,
+.skin-card-tag-add {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  height: 20px;
+  padding: 0 7px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-pill);
+  background: var(--bg-subtle);
+  color: var(--text-secondary);
+  font-size: var(--text-xs);
+  cursor: pointer;
+  transition:
+    border-color var(--motion-fast),
+    background-color var(--motion-fast),
+    color var(--motion-fast);
+}
+
+.skin-card-tag-add {
+  border-style: dashed;
+  background: transparent;
+  color: var(--text-tertiary);
+}
+
+.skin-card-tag-btn:hover,
+.skin-card-tag-add:hover {
+  border-color: var(--border-strong);
+  background: var(--bg-hover);
+  color: var(--text-primary);
+}
+
+.skin-card-tag-btn[data-active="true"] {
+  border-color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 16%, transparent);
+  color: var(--accent);
+  font-weight: 600;
+}
+
+.skin-card-tag-btn--user {
+  border-color: color-mix(in srgb, var(--accent) 42%, var(--border));
+  background: color-mix(in srgb, var(--accent) 10%, transparent);
+  color: var(--accent);
+}
+
+.skin-badge--user-tag {
+  border-color: color-mix(in srgb, var(--accent) 42%, var(--border));
+  background: color-mix(in srgb, var(--accent) 12%, transparent);
+  color: var(--accent);
+}
+
+.skin-tag-editor-dialog {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.skin-tag-editor-form {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.skin-tag-editor-form .ui-input {
+  flex: 1;
+}
+
+.skin-tag-editor-hint {
+  margin: 0;
+  color: var(--status-approval-text);
+  font-size: var(--text-xs);
+}
+
+.skin-tag-editor-section {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.skin-tag-editor-heading {
+  margin: 0;
+  color: var(--text-secondary);
+  font-size: var(--text-xs);
+  font-weight: 600;
+}
+
+.skin-tag-editor-empty {
+  margin: 0;
+  color: var(--text-tertiary);
+  font-size: var(--text-xs);
+}
+
+.skin-tag-editor-list {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.skin-tag-removable {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding-right: 4px;
+}
+
+.skin-tag-remove-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 16px;
+  height: 16px;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: transparent;
+  color: currentColor;
+  cursor: pointer;
+}
+
+.skin-tag-remove-btn:hover {
+  background: color-mix(in srgb, var(--accent) 20%, transparent);
 }
 
 .skin-remote-preview-img {

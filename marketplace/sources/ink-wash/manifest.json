@@ -10,7 +10,9 @@
     "light",
     "background",
     "icons",
-    "fonts"
+    "fonts",
+    "art",
+    "minimal"
   ],
   "previewSwatches": [
     "#121212",

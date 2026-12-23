@@ -8,6 +8,8 @@ import {
   RefreshCw,
   Search,
   ShieldCheck,
+  Tag,
+  X,
 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { reportError } from "../../app/actions";
@@ -20,6 +22,7 @@ import {
 } from "../../components/ui";
 import { type MessageKey, useT } from "../../i18n";
 import { api } from "../../lib/ipc";
+import { skinTagKey } from "../../stores/skin-tags";
 import { useSkinsStore } from "../../stores/skins";
 import {
   paginateSkins,
@@ -27,13 +30,22 @@ import {
   SkinPagination,
 } from "./SkinPagination";
 import { SkinRegistryDialog } from "./SkinRegistryDialog";
+import {
+  CAPABILITY_TAG_KEYS,
+  collectDiscoverTagFacets,
+  formatSkinTagLabel,
+  matchesDiscoverSelectedTags,
+  searchableTagTokens,
+} from "./skin-tags";
 
 const SWATCH_SLOT_NAMES = ["bg", "panel", "text", "accent", "status"] as const;
+const INITIAL_VISIBLE_TAG_CHIPS = 10;
 
 type DiscoverTagFilter =
   | "all"
   | "dark"
   | "light"
+  | "animated"
   | "background"
   | "icons"
   | "fonts";
@@ -42,10 +54,26 @@ const DISCOVER_TAGS: readonly DiscoverTagFilter[] = [
   "all",
   "dark",
   "light",
+  "animated",
   "background",
   "icons",
   "fonts",
 ] as const;
+
+function mapCardTagToCapabilityFilter(
+  tagKey: string,
+): DiscoverTagFilter | null {
+  if (tagKey === "dark" || tagKey === "light") return tagKey;
+  if (tagKey === "animated" || tagKey === "motion" || tagKey === "dynamic") {
+    return "animated";
+  }
+  if (tagKey === "background" || tagKey === "wallpaper" || tagKey === "glass") {
+    return "background";
+  }
+  if (tagKey === "icons" || tagKey === "icon") return "icons";
+  if (tagKey === "fonts" || tagKey === "font") return "fonts";
+  return null;
+}
 
 function matchesTagFilter(
   entry: RemoteSkinEntry,
@@ -53,6 +81,19 @@ function matchesTagFilter(
 ): boolean {
   if (tagFilter === "all") return true;
   const tags = entry.tags.map((item) => item.toLowerCase());
+  if (tagFilter === "animated") {
+    return tags.some(
+      (tag) =>
+        tag === "animated" ||
+        tag === "motion" ||
+        tag === "dynamic" ||
+        tag === "aurora" ||
+        tag === "particles" ||
+        tag === "petals" ||
+        tag === "grid" ||
+        tag === "ripples",
+    );
+  }
   if (tagFilter === "background") {
     return tags.some(
       (tag) => tag === "background" || tag === "wallpaper" || tag === "glass",
@@ -113,47 +154,107 @@ export function SkinDiscoverPanel() {
   const [loading, setLoading] = useState(false);
   const [query, setQuery] = useState("");
   const [tagFilter, setTagFilter] = useState<DiscoverTagFilter>("all");
+  const [selectedTags, setSelectedTags] = useState<string[]>([]);
+  const [showAllTags, setShowAllTags] = useState(false);
   const [page, setPage] = useState(1);
   const [installingKey, setInstallingKey] = useState<string | null>(null);
   const [sourcesDialogOpen, setSourcesDialogOpen] = useState(false);
   const [previewKey, setPreviewKey] = useState<string | null>(null);
 
-  const fetchCatalog = useCallback(async () => {
-    setLoading(true);
-    try {
-      const next = await api.skinRegistryFetch();
-      setCatalog(next);
-      setPage(1);
-    } catch (error) {
-      reportError(error);
-    } finally {
-      setLoading(false);
-    }
-  }, []);
+  const fetchCatalog = useCallback(
+    async (explicit = false) => {
+      setLoading(true);
+      try {
+        const next = await api.skinRegistryFetch();
+        setCatalog(next);
+        setPage(1);
+        if (explicit && next.errors.length === 0) {
+          toast(
+            t("skins.store.toast.refreshed", { count: next.entries.length }),
+          );
+        }
+      } catch (error) {
+        reportError(error);
+      } finally {
+        setLoading(false);
+      }
+    },
+    [t],
+  );
 
   // On-demand initial fetch triggered strictly when user enters Discover tab.
   useEffect(() => {
-    void fetchCatalog();
+    void fetchCatalog(false);
   }, [fetchCatalog]);
 
-  const filteredEntries = useMemo(() => {
+  const capabilityFilteredEntries = useMemo(() => {
     const entries = catalog?.entries ?? [];
+    return entries.filter((entry) => matchesTagFilter(entry, tagFilter));
+  }, [catalog, tagFilter]);
+
+  const tagFacets = useMemo(
+    () => collectDiscoverTagFacets(capabilityFilteredEntries, t),
+    [capabilityFilteredEntries, t],
+  );
+
+  const visibleTagFacets = useMemo(() => {
+    if (showAllTags || tagFacets.length <= INITIAL_VISIBLE_TAG_CHIPS) {
+      return tagFacets;
+    }
+    const selectedSet = new Set(selectedTags);
+    const base = tagFacets.slice(0, INITIAL_VISIBLE_TAG_CHIPS);
+    const extras = tagFacets
+      .slice(INITIAL_VISIBLE_TAG_CHIPS)
+      .filter((facet) => selectedSet.has(facet.key));
+    return [...base, ...extras];
+  }, [tagFacets, showAllTags, selectedTags]);
+
+  const hiddenTagCount = Math.max(
+    0,
+    tagFacets.length - visibleTagFacets.length,
+  );
+
+  const toggleSelectedTag = useCallback((rawTag: string) => {
+    const key = skinTagKey(rawTag);
+    if (!key) return;
+    setSelectedTags((prev) =>
+      prev.includes(key) ? prev.filter((item) => item !== key) : [...prev, key],
+    );
+    setPage(1);
+  }, []);
+
+  const handleCardTagClick = useCallback(
+    (rawTag: string) => {
+      const key = skinTagKey(rawTag);
+      if (!key) return;
+      const capability = mapCardTagToCapabilityFilter(key);
+      if (capability && CAPABILITY_TAG_KEYS.has(key)) {
+        setTagFilter((prev) => (prev === capability ? "all" : capability));
+        setPage(1);
+        return;
+      }
+      toggleSelectedTag(key);
+    },
+    [toggleSelectedTag],
+  );
+
+  const filteredEntries = useMemo(() => {
     const q = query.trim().toLowerCase();
-    return entries.filter((entry) => {
-      if (!matchesTagFilter(entry, tagFilter)) return false;
+    return capabilityFilteredEntries.filter((entry) => {
+      if (!matchesDiscoverSelectedTags(entry, selectedTags)) return false;
       if (!q) return true;
       const hay = [
         entry.name,
         entry.id,
         entry.author ?? "",
         entry.description ?? "",
-        ...entry.tags,
+        ...searchableTagTokens(entry.tags, t),
       ]
         .join(" ")
         .toLowerCase();
       return hay.includes(q);
     });
-  }, [catalog, query, tagFilter]);
+  }, [capabilityFilteredEntries, query, selectedTags, t]);
 
   const pageView = useMemo(
     () => paginateSkins(filteredEntries, page, SKIN_PAGE_SIZE),
@@ -266,7 +367,20 @@ export function SkinDiscoverPanel() {
           />
         </div>
         <div className="skins-discover-actions">
-          <Button disabled={loading} onClick={() => void fetchCatalog()}>
+          {catalog && (
+            <span
+              className="skins-count-pill"
+              data-testid="skins-discover-count"
+            >
+              {filteredEntries.length === catalog.entries.length
+                ? t("skins.tags.countTotal", { total: catalog.entries.length })
+                : t("skins.tags.countFiltered", {
+                    matched: filteredEntries.length,
+                    total: catalog.entries.length,
+                  })}
+            </span>
+          )}
+          <Button disabled={loading} onClick={() => void fetchCatalog(true)}>
             <RefreshCw
               size={13}
               className={loading ? "skin-spin" : undefined}
@@ -296,6 +410,7 @@ export function SkinDiscoverPanel() {
             data-active={tagFilter === tag || undefined}
             onClick={() => {
               setTagFilter(tag);
+              if (tag === "all") setSelectedTags([]);
               setPage(1);
             }}
           >
@@ -303,6 +418,67 @@ export function SkinDiscoverPanel() {
           </button>
         ))}
       </fieldset>
+
+      {tagFacets.length > 0 && (
+        <fieldset
+          className="skins-tag-filter-bar skin-fieldset-reset"
+          aria-label={t("skins.tags.discoverGroupAria")}
+          data-testid="skins-discover-tag-filters"
+        >
+          <span className="skins-tag-bar-label">
+            <Tag size={12} aria-hidden="true" />
+            {t("skins.tags.label")}
+          </span>
+          {visibleTagFacets.map((facet) => {
+            const active = selectedTags.includes(facet.key);
+            return (
+              <button
+                key={facet.key}
+                type="button"
+                className="skin-filter-chip skin-filter-chip--tag"
+                aria-pressed={active}
+                data-active={active || undefined}
+                data-tag-key={facet.key}
+                onClick={() => toggleSelectedTag(facet.key)}
+              >
+                <span>{facet.label}</span>
+                <span className="skin-filter-count">{facet.count}</span>
+              </button>
+            );
+          })}
+          {hiddenTagCount > 0 && (
+            <button
+              type="button"
+              className="skin-filter-chip skin-filter-chip--ghost"
+              onClick={() => setShowAllTags(true)}
+            >
+              {t("skins.tags.showMore", { count: hiddenTagCount })}
+            </button>
+          )}
+          {showAllTags && tagFacets.length > INITIAL_VISIBLE_TAG_CHIPS && (
+            <button
+              type="button"
+              className="skin-filter-chip skin-filter-chip--ghost"
+              onClick={() => setShowAllTags(false)}
+            >
+              {t("skins.tags.showLess")}
+            </button>
+          )}
+          {selectedTags.length > 0 && (
+            <button
+              type="button"
+              className="skin-filter-chip skin-filter-chip--clear"
+              onClick={() => {
+                setSelectedTags([]);
+                setPage(1);
+              }}
+            >
+              <X size={11} aria-hidden="true" />
+              {t("skins.tags.clear")}
+            </button>
+          )}
+        </fieldset>
+      )}
 
       {catalog && catalog.errors.length > 0 && (
         <div
@@ -408,13 +584,36 @@ export function SkinDiscoverPanel() {
                           })}
                         </span>
                       )}
-                      {entry.tags.map((tag) => (
-                        <span key={tag} className="skin-badge">
-                          {tag}
-                        </span>
-                      ))}
                     </div>
                   </button>
+
+                  {entry.tags.length > 0 && (
+                    <div className="skin-card-tags-row">
+                      {entry.tags.map((tag) => {
+                        const key = skinTagKey(tag);
+                        const label = formatSkinTagLabel(tag, t);
+                        const capability = mapCardTagToCapabilityFilter(key);
+                        const active = capability
+                          ? tagFilter === capability
+                          : selectedTags.includes(key);
+                        return (
+                          <button
+                            key={tag}
+                            type="button"
+                            className="skin-card-tag-btn"
+                            aria-label={t("skins.tags.filterByAria", {
+                              tag: label,
+                            })}
+                            aria-pressed={active}
+                            data-active={active || undefined}
+                            onClick={() => handleCardTagClick(tag)}
+                          >
+                            {label}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  )}
 
                   <div className="skin-card-footer">
                     <span className="skin-card-author">
@@ -554,7 +753,7 @@ export function SkinDiscoverPanel() {
               )}
               {previewEntry.tags.map((tag) => (
                 <span key={tag} className="skin-badge">
-                  {tag}
+                  {formatSkinTagLabel(tag, t)}
                 </span>
               ))}
             </div>

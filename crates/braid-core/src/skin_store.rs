@@ -603,6 +603,8 @@ async fn fetch_single_source(
     let mut response = client
         .get(&valid_url)
         .header(reqwest::header::ACCEPT, "application/json")
+        .header(reqwest::header::CACHE_CONTROL, "no-cache")
+        .header(reqwest::header::PRAGMA, "no-cache")
         .send()
         .await
         .map_err(|err| {

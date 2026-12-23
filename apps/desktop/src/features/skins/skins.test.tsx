@@ -21,6 +21,7 @@ import {
 } from "../../components/ui";
 import { api } from "../../lib/ipc";
 import { bindAppearance, useSettingsStore } from "../../stores/settings";
+import { resetSkinUserTagsForTests } from "../../stores/skin-tags";
 import { bindSkins, useSkinsStore } from "../../stores/skins";
 import { AppearanceSection } from "../settings/AppearanceSection";
 import { ProjectFolderIcon } from "../sidebar/FolderIcons";
@@ -127,6 +128,7 @@ describe("WP-121 Skin engine runtime, icons, security, and Appearance UI", () =>
 
   beforeEach(async () => {
     localStorage.clear();
+    resetSkinUserTagsForTests();
     blobCounter = 0;
     createObjectURLSpy = vi.fn(() => {
       blobCounter += 1;
@@ -1097,5 +1099,97 @@ describe("WP-121 Skin engine runtime, icons, security, and Appearance UI", () =>
       expect(screen.queryByTestId("skins-installed-pagination")).toBeNull();
       expect(document.querySelectorAll("li.skin-card").length).toBe(9);
     });
+  });
+
+  test("installed skins support personal custom tags, tag filter bar, multi-tag AND matching, and card tag click filtering", async () => {
+    const animeInput = makeRichSkinInput("sakura-local");
+    animeInput.manifest.tags = ["custom", "anime", "dark"];
+    const natureInput = makeRichSkinInput("forest-local");
+    natureInput.manifest.tags = ["custom", "nature", "dark"];
+    await act(async () => {
+      await useSkinsStore.getState().saveCustom(animeInput);
+      await useSkinsStore.getState().saveCustom(natureInput);
+    });
+
+    render(
+      <TooltipProvider delayDuration={0}>
+        <SkinsSection />
+      </TooltipProvider>,
+    );
+
+    expect(screen.getByTestId("skins-installed-count").textContent).toBe(
+      "共 7 套",
+    );
+
+    // Open tag editor on built-in Catppuccin: add quick preset "常用" + custom tag "摸鱼"
+    const catTagsRow = screen.getByTestId("skin-card-tags-catppuccin");
+    fireEvent.click(
+      within(catTagsRow).getByRole("button", {
+        name: "管理皮肤「Catppuccin」个人标签",
+      }),
+    );
+    const dialog = await screen.findByRole("dialog");
+    fireEvent.click(within(dialog).getByRole("button", { name: "常用" }));
+    fireEvent.change(within(dialog).getByLabelText("输入自定义皮肤标签"), {
+      target: { value: "摸鱼" },
+    });
+    fireEvent.click(within(dialog).getByRole("button", { name: "添加" }));
+    expect(
+      within(dialog).getByRole("button", { name: "移除标签「摸鱼」" }),
+    ).toBeTruthy();
+    fireEvent.click(within(dialog).getByRole("button", { name: "完成" }));
+
+    // Also tag sakura-local with "常用" via quick suggestion
+    const sakuraTagsRow = screen.getByTestId("skin-card-tags-sakura-local");
+    fireEvent.click(
+      within(sakuraTagsRow).getByRole("button", {
+        name: "管理皮肤「Rich Skin sakura-local」个人标签",
+      }),
+    );
+    const dialog2 = await screen.findByRole("dialog");
+    fireEvent.click(within(dialog2).getByRole("button", { name: "常用" }));
+    fireEvent.click(within(dialog2).getByRole("button", { name: "完成" }));
+
+    // Installed tag filter bar shows personal tag "常用" with count 2 and style tag "二次元" with count 1
+    const tagBar = screen.getByTestId("skins-installed-tag-filters");
+    const favChip = tagBar.querySelector(
+      '[data-tag-key="常用"]',
+    ) as HTMLButtonElement;
+    expect(favChip).not.toBeNull();
+    expect(favChip.textContent).toContain("2");
+
+    // Click "常用" -> narrows down to Catppuccin + sakura-local
+    fireEvent.click(favChip);
+    expect(screen.getByTestId("skins-installed-count").textContent).toBe(
+      "已筛选 2 / 7 套",
+    );
+    expect(
+      document.querySelector('[data-skin-id="catppuccin"]'),
+    ).not.toBeNull();
+    expect(
+      document.querySelector('[data-skin-id="sakura-local"]'),
+    ).not.toBeNull();
+    expect(document.querySelector('[data-skin-id="forest-local"]')).toBeNull();
+
+    // Multi-tag AND: also click "二次元" tag chip directly on sakura-local card -> narrows to 1
+    fireEvent.click(
+      within(screen.getByTestId("skin-card-tags-sakura-local")).getByRole(
+        "button",
+        { name: "按标签「二次元」筛选" },
+      ),
+    );
+    expect(screen.getByTestId("skins-installed-count").textContent).toBe(
+      "已筛选 1 / 7 套",
+    );
+    expect(
+      document.querySelector('[data-skin-id="sakura-local"]'),
+    ).not.toBeNull();
+    expect(document.querySelector('[data-skin-id="catppuccin"]')).toBeNull();
+
+    // Clear tags restores all 7 skins
+    fireEvent.click(within(tagBar).getByRole("button", { name: "清空标签" }));
+    expect(screen.getByTestId("skins-installed-count").textContent).toBe(
+      "共 7 套",
+    );
   });
 });

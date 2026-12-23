@@ -13,13 +13,16 @@ import {
   RotateCcw,
   Search,
   Sparkles,
+  Tag,
   Trash2,
   Type as TypeIcon,
   Upload,
+  X,
 } from "lucide-react";
 import {
   type ChangeEvent,
   type KeyboardEvent,
+  useCallback,
   useEffect,
   useMemo,
   useRef,
@@ -37,6 +40,11 @@ import {
 } from "../../components/ui";
 import { type MessageKey, useT } from "../../i18n";
 import { api, isMockApi } from "../../lib/ipc";
+import {
+  pruneDeletedSkinTags,
+  skinTagKey,
+  useSkinUserTags,
+} from "../../stores/skin-tags";
 import { useSkinsStore } from "../../stores/skins";
 import { isBuiltinSkinId } from "./presets";
 import {
@@ -52,9 +60,18 @@ import {
   SkinPagination,
 } from "./SkinPagination";
 import { SkinStudioDialog, type SkinStudioMode } from "./SkinStudioDialog";
+import { SkinTagEditorDialog } from "./SkinTagEditorDialog";
+import {
+  collectInstalledTagFacets,
+  formatSkinTagLabel,
+  getInstalledCardDisplayTags,
+  matchesInstalledSelectedTags,
+  searchableTagTokens,
+} from "./skin-tags";
 import "./skins.css";
 
 const SWATCH_SLOT_NAMES = ["bg", "panel", "text", "accent", "status"] as const;
+const INITIAL_VISIBLE_INSTALLED_TAGS = 10;
 type SkinsViewTab = "installed" | "discover";
 type InstalledSkinFilter = "all" | "builtin" | "custom";
 const INSTALLED_FILTERS: readonly InstalledSkinFilter[] = [
@@ -196,10 +213,16 @@ export function SkinsSection() {
   const deleteSkin = useSkinsStore((state) => state.deleteSkin);
   const openThemesDir = useSkinsStore((state) => state.openThemesDir);
 
+  const userTagsMap = useSkinUserTags();
   const [viewTab, setViewTab] = useState<SkinsViewTab>("installed");
   const [installedQuery, setInstalledQuery] = useState("");
   const [installedFilter, setInstalledFilter] =
     useState<InstalledSkinFilter>("all");
+  const [selectedInstalledTags, setSelectedInstalledTags] = useState<string[]>(
+    [],
+  );
+  const [showAllInstalledTags, setShowAllInstalledTags] = useState(false);
+  const [tagEditorSkinId, setTagEditorSkinId] = useState<string | null>(null);
   const [installedPage, setInstalledPage] = useState(1);
   const [jsonDialogOpen, setJsonDialogOpen] = useState(false);
   const [jsonDraft, setJsonDraft] = useState("");
@@ -213,11 +236,60 @@ export function SkinsSection() {
   );
   const fileInputRef = useRef<HTMLInputElement>(null);
 
+  const sourceFilteredInstalledSkins = useMemo(
+    () =>
+      skins.filter((skin) => {
+        if (installedFilter === "builtin" && !skin.builtin) return false;
+        if (installedFilter === "custom" && skin.builtin) return false;
+        return true;
+      }),
+    [skins, installedFilter],
+  );
+
+  const installedTagFacets = useMemo(
+    () =>
+      collectInstalledTagFacets(sourceFilteredInstalledSkins, userTagsMap, t),
+    [sourceFilteredInstalledSkins, userTagsMap, t],
+  );
+
+  const visibleInstalledTagFacets = useMemo(() => {
+    if (
+      showAllInstalledTags ||
+      installedTagFacets.length <= INITIAL_VISIBLE_INSTALLED_TAGS
+    ) {
+      return installedTagFacets;
+    }
+    const selectedSet = new Set(selectedInstalledTags);
+    const base = installedTagFacets.slice(0, INITIAL_VISIBLE_INSTALLED_TAGS);
+    const extras = installedTagFacets
+      .slice(INITIAL_VISIBLE_INSTALLED_TAGS)
+      .filter((facet) => selectedSet.has(facet.key));
+    return [...base, ...extras];
+  }, [installedTagFacets, showAllInstalledTags, selectedInstalledTags]);
+
+  const hiddenInstalledTagCount = Math.max(
+    0,
+    installedTagFacets.length - visibleInstalledTagFacets.length,
+  );
+
+  const toggleInstalledTag = useCallback((rawTag: string) => {
+    const key = skinTagKey(rawTag);
+    if (!key) return;
+    setSelectedInstalledTags((prev) =>
+      prev.includes(key) ? prev.filter((item) => item !== key) : [...prev, key],
+    );
+    setInstalledPage(1);
+  }, []);
+
   const filteredInstalledSkins = useMemo(() => {
     const q = installedQuery.trim().toLowerCase();
-    return skins.filter((skin) => {
-      if (installedFilter === "builtin" && !skin.builtin) return false;
-      if (installedFilter === "custom" && skin.builtin) return false;
+    return sourceFilteredInstalledSkins.filter((skin) => {
+      const userTags = userTagsMap[skin.id] ?? [];
+      if (
+        !matchesInstalledSelectedTags(skin, userTags, selectedInstalledTags)
+      ) {
+        return false;
+      }
       if (!q) return true;
       const localizedName = localizedSkinName(skin, t);
       const localizedDesc = localizedSkinDescription(skin, t) ?? "";
@@ -228,13 +300,28 @@ export function SkinsSection() {
         skin.author ?? "",
         localizedDesc,
         skin.description ?? "",
-        ...skin.tags,
+        ...searchableTagTokens(skin.tags, t),
+        ...userTags,
       ]
         .join(" ")
         .toLowerCase();
       return hay.includes(q);
     });
-  }, [skins, installedFilter, installedQuery, t]);
+  }, [
+    sourceFilteredInstalledSkins,
+    userTagsMap,
+    selectedInstalledTags,
+    installedQuery,
+    t,
+  ]);
+
+  const tagEditorSkin = useMemo(
+    () =>
+      tagEditorSkinId
+        ? (skins.find((skin) => skin.id === tagEditorSkinId) ?? null)
+        : null,
+    [skins, tagEditorSkinId],
+  );
 
   const installedPageView = useMemo(
     () => paginateSkins(filteredInstalledSkins, installedPage, SKIN_PAGE_SIZE),
@@ -383,6 +470,7 @@ export function SkinsSection() {
     try {
       setBusySkinId(skin.id);
       await deleteSkin(skin.id);
+      pruneDeletedSkinTags(skin.id);
       toast(t("skins.toast.deleted", { name: localizedSkinName(skin, t) }));
     } catch (error) {
       reportError(error);
@@ -543,44 +631,126 @@ export function SkinsSection() {
             )}
 
             {skins.length > 0 && (
-              <div className="skins-installed-toolbar">
-                <div className="skins-discover-search">
-                  <Search
-                    size={14}
-                    className="skins-discover-search-icon"
-                    aria-hidden="true"
-                  />
-                  <Input
-                    aria-label={t("skins.installed.searchAria")}
-                    placeholder={t("skins.installed.searchPlaceholder")}
-                    value={installedQuery}
-                    onChange={(event) => {
-                      setInstalledQuery(event.target.value);
-                      setInstalledPage(1);
-                    }}
-                  />
-                </div>
-                <fieldset
-                  className="skins-discover-filters skin-fieldset-reset"
-                  aria-label={t("skins.installed.filterGroupAria")}
-                >
-                  {INSTALLED_FILTERS.map((filter) => (
-                    <button
-                      key={filter}
-                      type="button"
-                      className="skin-filter-chip"
-                      aria-pressed={installedFilter === filter}
-                      data-active={installedFilter === filter || undefined}
-                      onClick={() => {
-                        setInstalledFilter(filter);
+              <>
+                <div className="skins-installed-toolbar">
+                  <div className="skins-discover-search">
+                    <Search
+                      size={14}
+                      className="skins-discover-search-icon"
+                      aria-hidden="true"
+                    />
+                    <Input
+                      aria-label={t("skins.installed.searchAria")}
+                      placeholder={t("skins.installed.searchPlaceholder")}
+                      value={installedQuery}
+                      onChange={(event) => {
+                        setInstalledQuery(event.target.value);
                         setInstalledPage(1);
                       }}
-                    >
-                      {t(`skins.installed.filter.${filter}` as MessageKey)}
-                    </button>
-                  ))}
-                </fieldset>
-              </div>
+                    />
+                  </div>
+                  <span
+                    className="skins-count-pill"
+                    data-testid="skins-installed-count"
+                  >
+                    {filteredInstalledSkins.length === skins.length
+                      ? t("skins.tags.countTotal", { total: skins.length })
+                      : t("skins.tags.countFiltered", {
+                          matched: filteredInstalledSkins.length,
+                          total: skins.length,
+                        })}
+                  </span>
+                  <fieldset
+                    className="skins-discover-filters skin-fieldset-reset"
+                    aria-label={t("skins.installed.filterGroupAria")}
+                  >
+                    {INSTALLED_FILTERS.map((filter) => (
+                      <button
+                        key={filter}
+                        type="button"
+                        className="skin-filter-chip"
+                        aria-pressed={installedFilter === filter}
+                        data-active={installedFilter === filter || undefined}
+                        onClick={() => {
+                          setInstalledFilter(filter);
+                          if (filter === "all") setSelectedInstalledTags([]);
+                          setInstalledPage(1);
+                        }}
+                      >
+                        {t(`skins.installed.filter.${filter}` as MessageKey)}
+                      </button>
+                    ))}
+                  </fieldset>
+                </div>
+
+                {installedTagFacets.length > 0 && (
+                  <fieldset
+                    className="skins-tag-filter-bar skin-fieldset-reset"
+                    aria-label={t("skins.tags.installedGroupAria")}
+                    data-testid="skins-installed-tag-filters"
+                  >
+                    <span className="skins-tag-bar-label">
+                      <Tag size={12} aria-hidden="true" />
+                      {t("skins.tags.label")}
+                    </span>
+                    {visibleInstalledTagFacets.map((facet) => {
+                      const active = selectedInstalledTags.includes(facet.key);
+                      return (
+                        <button
+                          key={facet.key}
+                          type="button"
+                          className={`skin-filter-chip skin-filter-chip--tag${facet.isUser ? " skin-filter-chip--user" : ""}`}
+                          aria-pressed={active}
+                          data-active={active || undefined}
+                          data-tag-key={facet.key}
+                          onClick={() => toggleInstalledTag(facet.key)}
+                        >
+                          {facet.isUser && <Tag size={11} aria-hidden="true" />}
+                          <span>{facet.label}</span>
+                          <span className="skin-filter-count">
+                            {facet.count}
+                          </span>
+                        </button>
+                      );
+                    })}
+                    {hiddenInstalledTagCount > 0 && (
+                      <button
+                        type="button"
+                        className="skin-filter-chip skin-filter-chip--ghost"
+                        onClick={() => setShowAllInstalledTags(true)}
+                      >
+                        {t("skins.tags.showMore", {
+                          count: hiddenInstalledTagCount,
+                        })}
+                      </button>
+                    )}
+                    {showAllInstalledTags &&
+                      installedTagFacets.length >
+                        INITIAL_VISIBLE_INSTALLED_TAGS && (
+                        <button
+                          type="button"
+                          className="skin-filter-chip skin-filter-chip--ghost"
+                          onClick={() => setShowAllInstalledTags(false)}
+                        >
+                          {t("skins.tags.showLess")}
+                        </button>
+                      )}
+                    {selectedInstalledTags.length > 0 && (
+                      <button
+                        type="button"
+                        className="skin-filter-chip skin-filter-chip--clear"
+                        onClick={() => {
+                          setSelectedInstalledTags([]);
+                          setInstalledPage(1);
+                        }}
+                      >
+                        <X size={11} aria-hidden="true" />
+                        {t("skins.tags.clear")}
+                      </button>
+                    )}
+                  </fieldset>
+                )}
+              </>
             )}
 
             {installedPageView.total === 0 ? (
@@ -715,6 +885,63 @@ export function SkinsSection() {
                           </div>
                         </button>
 
+                        <div
+                          className="skin-card-tags-row"
+                          data-testid={`skin-card-tags-${skin.id}`}
+                        >
+                          {(userTagsMap[skin.id] ?? []).map((tag) => {
+                            const key = skinTagKey(tag);
+                            const active = selectedInstalledTags.includes(key);
+                            return (
+                              <button
+                                key={`user:${key}`}
+                                type="button"
+                                className="skin-card-tag-btn skin-card-tag-btn--user"
+                                aria-label={t("skins.tags.filterByAria", {
+                                  tag,
+                                })}
+                                aria-pressed={active}
+                                data-active={active || undefined}
+                                onClick={() => toggleInstalledTag(tag)}
+                              >
+                                <Tag size={10} aria-hidden="true" />
+                                {tag}
+                              </button>
+                            );
+                          })}
+                          {getInstalledCardDisplayTags(skin).map((tag) => {
+                            const key = skinTagKey(tag);
+                            const label = formatSkinTagLabel(tag, t);
+                            const active = selectedInstalledTags.includes(key);
+                            return (
+                              <button
+                                key={`pkg:${key}`}
+                                type="button"
+                                className="skin-card-tag-btn"
+                                aria-label={t("skins.tags.filterByAria", {
+                                  tag: label,
+                                })}
+                                aria-pressed={active}
+                                data-active={active || undefined}
+                                onClick={() => toggleInstalledTag(tag)}
+                              >
+                                {label}
+                              </button>
+                            );
+                          })}
+                          <button
+                            type="button"
+                            className="skin-card-tag-add"
+                            aria-label={t("skins.tags.editAria", {
+                              name: displayName,
+                            })}
+                            onClick={() => setTagEditorSkinId(skin.id)}
+                          >
+                            <Tag size={10} aria-hidden="true" />
+                            {t("skins.tags.addShort")}
+                          </button>
+                        </div>
+
                         <div className="skin-card-footer">
                           <span className="skin-card-author">
                             {skin.author ?? skin.id}
@@ -817,6 +1044,14 @@ export function SkinsSection() {
         mode={studioMode}
         baseDetail={studioBaseDetail}
         onOpenChange={setStudioOpen}
+      />
+
+      <SkinTagEditorDialog
+        skin={tagEditorSkin}
+        displayName={tagEditorSkin ? localizedSkinName(tagEditorSkin, t) : ""}
+        onOpenChange={(open) => {
+          if (!open) setTagEditorSkinId(null);
+        }}
       />
 
       <Dialog.Root open={jsonDialogOpen} onOpenChange={setJsonDialogOpen}>
