@@ -1,11 +1,21 @@
 //! SSH transport and remote provider identity shared by the adapters.
 
 pub use braid_git::ssh::{
-    Ssh, SshError, connection_hint, failure_message, posix_quote, valid_absolute_path,
+    SSH_HEALTH_TIMEOUT, Ssh, SshError, connection_hint, failure_message,
+    is_transient_network_error, posix_quote, valid_absolute_path,
 };
 use std::path::Path;
 
 use crate::error::{BraidError, Result};
+
+/// Recoverable notice persisted when a remote SSH agent session drops due to network/sleep.
+pub const SSH_DISCONNECT_NOTICE: &str = "SSH 连接已断开，下次发送消息将自动重连并恢复会话";
+
+/// Returns `true` when `provider_id` is remote over SSH and `message` describes a transient
+/// network interruption or sleep/wake disconnect rather than a permanent configuration error.
+pub fn is_ssh_disconnect_error(provider_id: &str, message: &str) -> bool {
+    provider_host(provider_id).is_some() && is_transient_network_error(message)
+}
 
 /// Returns `true` when `slug` matches Braid's custom ACP identifier grammar
 /// (`[a-z0-9][a-z0-9_-]{0,39}`).

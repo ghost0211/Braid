@@ -1,4 +1,6 @@
-use braid_protocol::{ContentBlock, Task, TaskEvent, TaskEventEnvelope, TaskStatus, TurnId};
+use braid_protocol::{
+    ContentBlock, Task, TaskEvent, TaskEventEnvelope, TaskEventsTailPage, TaskStatus, TurnId,
+};
 use rusqlite::{OptionalExtension, TransactionBehavior, params};
 
 use crate::{Database, Result, StoreError, Turn, enum_text, json_column, search, tasks, turns};
@@ -515,6 +517,59 @@ impl Events<'_> {
                     })
                 })?;
                 Ok(rows.collect::<rusqlite::Result<_>>()?)
+            })
+            .await
+    }
+
+    /// Returns up to `limit` latest events before `before_seq` (exclusive), in ascending order.
+    ///
+    /// Uses the `(task_id, seq)` primary key index in descending order and fetches one
+    /// extra row to report `has_more` without a second query.
+    pub async fn tail(
+        &self,
+        task_id: &str,
+        before_seq: Option<u64>,
+        limit: usize,
+    ) -> Result<TaskEventsTailPage> {
+        if limit == 0 {
+            return Ok(TaskEventsTailPage {
+                events: Vec::new(),
+                has_more: false,
+                earliest_seq: None,
+            });
+        }
+        let task_id = task_id.to_owned();
+        let fetch = limit.saturating_add(1).min(i64::MAX as usize) as i64;
+        let before = before_seq.map(|seq| seq.min(MAX_SEQUENCE) as i64);
+        self.0
+            .run(move |db| {
+                let mut statement = db.prepare_cached(
+                    "SELECT task_id, seq, ts, turn_id, payload FROM events
+                     WHERE task_id = ?1 AND (?2 IS NULL OR seq < ?2)
+                     ORDER BY seq DESC LIMIT ?3",
+                )?;
+                let mut rows = statement.query(params![task_id, before, fetch])?;
+                let mut events = Vec::new();
+                while let Some(row) = rows.next()? {
+                    events.push(TaskEventEnvelope {
+                        task_id: row.get("task_id")?,
+                        seq: row.get("seq")?,
+                        ts: row.get("ts")?,
+                        turn_id: row.get("turn_id")?,
+                        event: json_column(row, "payload")?,
+                    });
+                }
+                let has_more = events.len() > limit;
+                if has_more {
+                    events.truncate(limit);
+                }
+                events.reverse();
+                let earliest_seq = events.first().map(|event| event.seq);
+                Ok(TaskEventsTailPage {
+                    events,
+                    has_more,
+                    earliest_seq,
+                })
             })
             .await
     }
@@ -1294,6 +1349,157 @@ mod tests {
             elapsed < Duration::from_millis(100),
             "query took {elapsed:?}; must avoid deserializing large payloads"
         );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn event_tail_handles_empty_short_and_has_more_boundaries() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let store = Store::open_in(dir.path()).await?;
+        store.workspaces().insert(&workspace("project")).await?;
+        store.tasks().insert(&task("empty", "project")).await?;
+        store.tasks().insert(&task("short", "project")).await?;
+
+        let empty = store.events().tail("empty", None, 250).await?;
+        assert!(empty.events.is_empty());
+        assert!(!empty.has_more);
+        assert_eq!(empty.earliest_seq, None);
+        let zero = store.events().tail("empty", None, 0).await?;
+        assert!(zero.events.is_empty());
+        assert!(!zero.has_more);
+        assert_eq!(zero.earliest_seq, None);
+
+        let mut batch = Vec::new();
+        for seq in 1..=5_u64 {
+            batch.push((
+                None,
+                TaskEvent::MessageDelta {
+                    item_id: "m1".into(),
+                    text: format!("chunk-{seq}"),
+                },
+                100 + seq as i64,
+            ));
+        }
+        store.events().append("short", batch).await?;
+
+        // Fewer events than limit -> complete ascending page, no more.
+        let all = store.events().tail("short", None, 25).await?;
+        assert_eq!(
+            all.events.iter().map(|event| event.seq).collect::<Vec<_>>(),
+            vec![1, 2, 3, 4, 5]
+        );
+        assert!(!all.has_more);
+        assert_eq!(all.earliest_seq, Some(1));
+
+        // Exactly limit -> has_more must stay false (no off-by-one from the probe row).
+        let exact = store.events().tail("short", None, 5).await?;
+        assert_eq!(exact.events.len(), 5);
+        assert!(!exact.has_more);
+        assert_eq!(exact.earliest_seq, Some(1));
+
+        // Limit below total -> newest N events, has_more true.
+        let latest = store.events().tail("short", None, 2).await?;
+        assert_eq!(
+            latest
+                .events
+                .iter()
+                .map(|event| event.seq)
+                .collect::<Vec<_>>(),
+            vec![4, 5]
+        );
+        assert!(latest.has_more);
+        assert_eq!(latest.earliest_seq, Some(4));
+
+        // `before_seq` is exclusive; boundaries before the first event yield empty pages.
+        let middle = store.events().tail("short", Some(4), 2).await?;
+        assert_eq!(
+            middle
+                .events
+                .iter()
+                .map(|event| event.seq)
+                .collect::<Vec<_>>(),
+            vec![2, 3]
+        );
+        assert!(middle.has_more);
+        assert_eq!(middle.earliest_seq, Some(2));
+
+        let first = store.events().tail("short", Some(2), 5).await?;
+        assert_eq!(
+            first
+                .events
+                .iter()
+                .map(|event| event.seq)
+                .collect::<Vec<_>>(),
+            vec![1]
+        );
+        assert!(!first.has_more);
+        assert_eq!(first.earliest_seq, Some(1));
+
+        let before_first = store.events().tail("short", Some(1), 5).await?;
+        assert!(before_first.events.is_empty());
+        assert!(!before_first.has_more);
+        assert_eq!(before_first.earliest_seq, None);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn event_tail_pages_backwards_without_gaps_or_duplicates_across_many_pages() -> Result<()>
+    {
+        let dir = tempfile::tempdir()?;
+        let store = Store::open_in(dir.path()).await?;
+        store.workspaces().insert(&workspace("project")).await?;
+        store.tasks().insert(&task("long", "project")).await?;
+
+        let mut batch = Vec::new();
+        for seq in 1..=23_u64 {
+            batch.push((
+                None,
+                TaskEvent::MessageDelta {
+                    item_id: "msg".into(),
+                    text: format!("segment-{seq}"),
+                },
+                1_000 + seq as i64,
+            ));
+        }
+        store.events().append("long", batch).await?;
+
+        let mut pages = Vec::new();
+        let mut cursor: Option<u64> = None;
+        loop {
+            let page = store.events().tail("long", cursor, 7).await?;
+            assert!(
+                page.events.windows(2).all(|pair| pair[0].seq < pair[1].seq),
+                "each tail page must be ascending"
+            );
+            assert_eq!(
+                page.earliest_seq,
+                page.events.first().map(|event| event.seq)
+            );
+            let last = page.events.first().map(|event| event.seq);
+            pages.push(page);
+            if !pages.last().unwrap().has_more {
+                break;
+            }
+            cursor = last;
+        }
+        assert_eq!(pages.len(), 4);
+        assert_eq!(pages[0].events.len(), 7);
+        assert_eq!(pages[3].events.len(), 2);
+        assert!(!pages[3].has_more);
+
+        // Reversing page collection order (newest -> oldest) yields one continuous ascending
+        // range when earlier pages are prepended to the loaded tail.
+        let ordered = pages
+            .iter()
+            .rev()
+            .flat_map(|page| page.events.iter().map(|event| event.seq))
+            .collect::<Vec<u64>>();
+        assert_eq!(ordered, (1..=23).collect::<Vec<u64>>());
+        let unique = ordered
+            .iter()
+            .copied()
+            .collect::<std::collections::BTreeSet<_>>();
+        assert_eq!(unique.len(), 23);
         Ok(())
     }
 }

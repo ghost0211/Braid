@@ -77,6 +77,7 @@ import {
 } from "../../stores/pinned-context";
 import { canPrompt } from "../../stores/queue";
 import { useSettingsStore } from "../../stores/settings";
+import { useSshHostsStore } from "../../stores/ssh-hosts";
 import { useTasksStore } from "../../stores/tasks";
 import {
   type PendingPermissionItem,
@@ -116,6 +117,7 @@ import {
   clearFindDomHighlights,
   useFindTextHighlight,
 } from "./find";
+import { LoadEarlierBar } from "./LoadEarlierBar";
 import { PlanArtifactBanner } from "./PlanArtifactBanner";
 import { QuestionCard } from "./QuestionCard";
 import {
@@ -125,6 +127,11 @@ import {
   summarizeActivityGroup,
   taskTool,
 } from "./rows";
+import {
+  resolveTaskSshHostId,
+  SshReconnectBar,
+  useSshReconnectMonitor,
+} from "./SshReconnectBar";
 import { SubagentCard } from "./SubagentCard";
 import { TurnTimelineRail } from "./TurnTimelineRail";
 import {
@@ -2295,6 +2302,29 @@ export function ConversationView({
   const target = useUiStore((state) => state.pendingScrollTarget);
   const [searchHit, setSearchHit] = useState<typeof target>(null);
   const transcript = useTranscript(task?.id, task?.lastEventSeq);
+  const conversationWorkspace = useWorkspacesStore((state) =>
+    task
+      ? state.workspaces.find((item) => item.id === task.workspaceId)
+      : undefined,
+  );
+  const configuredSshHosts = useSshHostsStore((state) => state.hosts);
+  const sshHostIds = useMemo(() => {
+    const ids = new Set<string>();
+    const current = resolveTaskSshHostId(
+      task,
+      conversationWorkspace?.sshHostId,
+    );
+    if (current) ids.add(current);
+    for (const host of configuredSshHosts) {
+      if (host.enabled) ids.add(host.id);
+    }
+    return [...ids];
+  }, [task, conversationWorkspace?.sshHostId, configuredSshHosts]);
+  const sshReconnect = useSshReconnectMonitor(
+    task?.id,
+    sshHostIds,
+    task?.status === "disconnected",
+  );
   const conversationDensity = useSettingsStore(
     (state) => state.settings.conversationDensity,
   );
@@ -2328,6 +2358,11 @@ export function ConversationView({
   const restoreFrameRef = useRef<number | null>(null);
   const jumpFrame = useRef<number | null>(null);
   const lastScrollHeightRef = useRef(0);
+  const prependAnchorRef = useRef<{
+    scrollHeight: number;
+    scrollTop: number;
+  } | null>(null);
+  const earlierRequestRef = useRef(false);
   const userScrollIntentAtRef = useRef(0);
   const expandingRowIndexRef = useRef<number | null>(null);
   const [following, setFollowing] = useState(true);
@@ -2791,6 +2826,58 @@ export function ConversationView({
     return () => observer.disconnect();
   }, [activeTaskId, hasRows, transcript?.ready]);
 
+  useEffect(() => {
+    if (!transcript?.loadingEarlier) earlierRequestRef.current = false;
+  }, [transcript?.loadingEarlier]);
+
+  useLayoutEffect(() => {
+    void transcript?.earliestSeq;
+    const anchor = prependAnchorRef.current;
+    const element = scrollRef.current;
+    if (
+      !anchor ||
+      !element ||
+      !transcript?.ready ||
+      transcript.loadingEarlier
+    ) {
+      return;
+    }
+    const adjust = () => {
+      const current = scrollRef.current;
+      if (!current) return;
+      const delta = current.scrollHeight - anchor.scrollHeight;
+      if (delta !== 0) {
+        current.scrollTop = anchor.scrollTop + delta;
+        lastScrollTopRef.current = current.scrollTop;
+        lastScrollHeightRef.current = current.scrollHeight;
+      }
+    };
+    adjust();
+    const frame = requestAnimationFrame(() => {
+      adjust();
+      prependAnchorRef.current = null;
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [transcript?.earliestSeq, transcript?.loadingEarlier, transcript?.ready]);
+
+  const requestLoadEarlier = useCallback(() => {
+    if (!task?.id || earlierRequestRef.current) return;
+    const current = useTranscriptStore.getState().tasks[task.id];
+    if (!current?.hasMore || current.loadingEarlier) {
+      earlierRequestRef.current = false;
+      return;
+    }
+    const element = scrollRef.current;
+    if (element) {
+      prependAnchorRef.current = {
+        scrollHeight: element.scrollHeight,
+        scrollTop: element.scrollTop,
+      };
+    }
+    earlierRequestRef.current = true;
+    void useTranscriptStore.getState().loadEarlier(task.id);
+  }, [task?.id]);
+
   const handleScrollbarScroll = useCallback(
     (nextScrollTop: number) => {
       const element = scrollRef.current;
@@ -2852,6 +2939,15 @@ export function ConversationView({
     lastScrollHeightRef.current = scrollHeight;
     if (moved) setJumpedTurn(null);
     const distance = scrollHeight - scrollTop - element.clientHeight;
+    if (
+      task?.id &&
+      transcript?.hasMore &&
+      transcript.ready &&
+      !transcript.loadingEarlier &&
+      scrollTop <= 24
+    ) {
+      requestLoadEarlier();
+    }
     let nextFollowing = followingRef.current;
     if (followingRef.current) {
       if (delta < -1 && distance > 4 && !(heightShrank && !recentUserIntent)) {
@@ -3329,6 +3425,12 @@ export function ConversationView({
       {!compact && !isScratch && (
         <PlanArtifactBanner task={task} items={items} />
       )}
+      {sshReconnect.visible && (
+        <SshReconnectBar
+          reconnecting={sshReconnect.reconnecting}
+          onReconnect={() => void sshReconnect.reconnectNow()}
+        />
+      )}
       <div className="conversation-scroll-wrap">
         <div
           ref={scrollRef}
@@ -3336,6 +3438,13 @@ export function ConversationView({
           onScroll={handleScroll}
           data-testid="conversation-scroll"
         >
+          {(transcript?.hasMore || transcript?.loadingEarlier) &&
+            (items?.length ?? 0) > 0 && (
+              <LoadEarlierBar
+                loading={Boolean(transcript?.loadingEarlier)}
+                onLoadEarlier={requestLoadEarlier}
+              />
+            )}
           {initialLoading ? (
             <ConversationSkeleton
               label={tr("conversation.view.loadingHistory")}
@@ -3469,6 +3578,26 @@ export function ConversationView({
             onPrevious={() => stepFindMatch(-1)}
             onClose={closeFindBar}
           />
+        )}
+        {!compact && findOpen && transcript?.hasMore && (
+          <div
+            className="conversation-find-history-hint"
+            role="status"
+            data-testid="find-history-hint"
+          >
+            <span>{tr("conversation.historyPaging.findLimitedHint")}</span>
+            <button
+              type="button"
+              disabled={Boolean(transcript.loadingEarlier)}
+              onClick={() => {
+                void useTranscriptStore.getState().loadAllEarlier(task.id);
+              }}
+            >
+              {transcript.loadingEarlier
+                ? tr("conversation.historyPaging.loadingEarlier")
+                : tr("conversation.historyPaging.loadAll")}
+            </button>
+          </div>
         )}
       </div>
       {!compact && (

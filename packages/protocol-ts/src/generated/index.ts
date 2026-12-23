@@ -163,6 +163,7 @@ export type { TaskCategoryTag } from "./TaskCategoryTag.js";
 export type { TaskCliResumeInfo } from "./TaskCliResumeInfo.js";
 export type { TaskEvent } from "./TaskEvent.js";
 export type { TaskEventEnvelope } from "./TaskEventEnvelope.js";
+export type { TaskEventsTailPage } from "./TaskEventsTailPage.js";
 export type { TaskFilter } from "./TaskFilter.js";
 export type { TaskParent } from "./TaskParent.js";
 export type { TaskParentKind } from "./TaskParentKind.js";

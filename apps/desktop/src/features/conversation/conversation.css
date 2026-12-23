@@ -730,6 +730,122 @@
   text-align: center;
 }
 
+.load-earlier-bar {
+  display: flex;
+  justify-content: center;
+  padding: 10px 16px 2px;
+}
+
+.load-earlier-button {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-height: 28px;
+  padding: 4px 12px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-pill);
+  background: var(--bg-elevated);
+  color: var(--text-secondary);
+  font-size: var(--text-sm);
+  cursor: pointer;
+  transition:
+    background-color var(--motion-fast),
+    color var(--motion-fast),
+    border-color var(--motion-fast);
+}
+
+.load-earlier-button:is(:hover, :focus-visible):not(:disabled) {
+  border-color: var(--border-strong);
+  background: var(--bg-hover);
+  color: var(--text-primary);
+}
+
+.load-earlier-button:disabled {
+  cursor: default;
+  opacity: 0.7;
+}
+
+.ssh-reconnect-bar {
+  display: flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  padding: 6px 16px;
+  border-bottom: 1px solid var(--border-subtle);
+  background: var(--status-approval-bg);
+  color: var(--status-approval-text);
+  font-size: var(--text-sm);
+}
+
+.ssh-reconnect-separator {
+  color: var(--text-tertiary);
+}
+
+.ssh-reconnect-action {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-height: 24px;
+  padding: 2px 9px;
+  border: 1px solid color-mix(in srgb, currentColor 35%, transparent);
+  border-radius: var(--radius-pill);
+  background: transparent;
+  color: inherit;
+  font-size: var(--text-sm);
+  cursor: pointer;
+  transition: background-color var(--motion-fast);
+}
+
+.ssh-reconnect-action:is(:hover, :focus-visible):not(:disabled) {
+  background: var(--status-approval-bg-hover);
+}
+
+.ssh-reconnect-action:disabled {
+  cursor: default;
+  opacity: 0.75;
+}
+
+.conversation-find-history-hint {
+  position: absolute;
+  z-index: 4;
+  top: 52px;
+  right: 28px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  max-width: calc(100% - 56px);
+  padding: 6px 9px;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-control);
+  background: var(--bg-elevated);
+  box-shadow: var(--shadow-floating);
+  color: var(--text-secondary);
+  font-size: var(--text-xs);
+}
+
+.conversation-find-history-hint button {
+  flex: none;
+  min-height: 24px;
+  padding: 2px 9px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-chip);
+  background: var(--bg-subtle);
+  color: var(--text-primary);
+  font-size: var(--text-xs);
+  cursor: pointer;
+}
+
+.conversation-find-history-hint
+  button:is(:hover, :focus-visible):not(:disabled) {
+  background: var(--bg-hover);
+}
+
+.conversation-find-history-hint button:disabled {
+  cursor: default;
+  opacity: 0.7;
+}
+
 .conversation-scroll-bottom {
   position: absolute;
   right: 22px;

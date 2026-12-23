@@ -73,6 +73,7 @@ export const tauriApi: BraidApi = {
   sshHostSave: (host) => invoke("ssh_host_save", { host }),
   sshHostDelete: (hostId) => invoke("ssh_host_delete", { hostId }),
   sshHostTest: (host) => invoke("ssh_host_test", { host }),
+  sshHostReconnect: (hostId) => invoke("ssh_host_reconnect", { hostId }),
   sshConfigAliases: () => invoke("ssh_config_aliases"),
   sshListDir: (sshHostId, remotePath) =>
     invoke("ssh_list_dir", { sshHostId, remotePath }),
@@ -142,6 +143,12 @@ export const tauriApi: BraidApi = {
   taskEditAndResend: (input) => invoke("task_edit_and_resend", { input }),
   taskEvents: (taskId, afterSeq, limit) =>
     invoke("task_events", { taskId, afterSeq, limit }),
+  taskEventsTail: (taskId, beforeSeq, limit) =>
+    invoke("task_events_tail", {
+      taskId,
+      beforeSeq: beforeSeq ?? null,
+      limit: limit ?? null,
+    }),
   taskSteeringTurn: (taskId) => invoke("task_steering_turn", { taskId }),
   taskSteer: (taskId, turnId, text) =>
     invoke("task_steer", { taskId, turnId, text }),

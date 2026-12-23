@@ -3,8 +3,8 @@ use std::sync::Arc;
 use braid_core::error::{BraidError, Result};
 use braid_protocol::{
     ContentBlock, CreateTaskInput, EditAndResendInput, Effort, FileOpenTarget, HandoffPreview,
-    HandoffTaskInput, ImportExternalSessionInput, Task, TaskEventEnvelope, TaskFilter, TaskId,
-    TaskPatch, TaskSnapshot, TurnId,
+    HandoffTaskInput, ImportExternalSessionInput, Task, TaskEventEnvelope, TaskEventsTailPage,
+    TaskFilter, TaskId, TaskPatch, TaskSnapshot, TurnId,
 };
 use tauri::{AppHandle, Runtime, State};
 use tauri_plugin_opener::OpenerExt;
@@ -145,6 +145,19 @@ pub(super) async fn task_events(
     limit: u32,
 ) -> Result<Vec<TaskEventEnvelope>> {
     state.core().task_events(&task_id, after_seq, limit).await
+}
+
+#[tauri::command]
+pub(super) async fn task_events_tail(
+    state: State<'_, Arc<AppState>>,
+    task_id: TaskId,
+    before_seq: Option<u64>,
+    limit: Option<u32>,
+) -> Result<TaskEventsTailPage> {
+    state
+        .core()
+        .task_events_tail(&task_id, before_seq, limit)
+        .await
 }
 
 #[tauri::command]

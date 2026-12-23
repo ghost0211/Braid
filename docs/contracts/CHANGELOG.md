@@ -656,3 +656,15 @@
 - **新增 IPC Command**：
   - `git_draft_generate(input: GitDraftInput) -> GitDraftResult`（TS：`gitDraftGenerate`）
 - **影响的工作包**：WP-139、协议层 `braid-protocol` / `@braid/protocol-ts`、`braid-core`（独立模块 `git_draft.rs` 与 `core.rs` 薄代理）、Tauri 桌面宿主（`commands/git_draft.rs`、`commands/mod.rs`）与前端 `lib/ipc/{types,tauri,mock}.ts`、`features/changes/{AiGitDraftDialog.tsx, ChangesPanel.tsx, changes.css}` 及 `i18n/{zh-CN,en}.ts`。均为向后兼容追加。
+
+## v1.54 · 2026-12-24 · WP-140 SSH 断网/休眠唤醒重连恢复与超大历史会话尾部分页（兼容追加）
+
+依据 `02-architecture.md` 第 10 节流程，向后兼容追加 1 个响应 DTO 与 2 个桌面 IPC 命令，保留既有 `task_events(taskId, afterSeq, limit)` 与 `ssh_host_test` 100% 不变，零 SQLite 表结构迁移、零新增第三方依赖。
+
+- **新增 DTO（`crates/braid-protocol/src/ipc.rs` → `@braid/protocol-ts`）**：
+  - `TaskEventsTailPage { events: TaskEventEnvelope[], hasMore: boolean, earliestSeq: number | null }`：按 `seq` 升序返回尾部/向前一页事件，`hasMore` 表示更早历史仍未加载，`earliestSeq` 为本页最早序号（空页为 `null`）。
+- **新增 IPC Commands**：
+  - `task_events_tail(taskId: TaskId, beforeSeq?: number | null, limit?: number | null) -> TaskEventsTailPage`（TS：`taskEventsTail`；缺省 `limit = 250`，`beforeSeq` 为空时取最新 N 条，否则取严格早于 `beforeSeq` 的 N 条；数据库层基于 `(task_id, seq)` 索引倒序查询再翻转为升序，既有 `task_events(taskId, afterSeq, limit)` 保持原语义）。
+  - `ssh_host_reconnect(hostId: string) -> SshTestResult`（TS：`sshHostReconnect`；清理陈旧的本地 SSH 连接状态并以 5 秒短超时轻探活后重新完整探测已保存主机，刷新相关远端 Provider 状态；不读写任何凭据文件）。
+- **行为兼容增强**：远端 SSH Agent 进程因网络中断/休眠唤醒异常退出时，持久化可恢复的 `Notice` 并将任务从活动态安全回退 `Idle`（保留 `providerSessionId` 与全部历史），下次发送消息或点击「重连 SSH 主机」/「立即重连」时自动基于既有会话标识恢复。
+- **影响的工作包**：WP-140、`braid-protocol` / `@braid/protocol-ts`、`braid-store`（`events.rs`）、`braid-git`（`ssh.rs`）、`braid-core`（`ssh.rs`、`session.rs`、`core.rs`、`event_bus.rs`）、Tauri 桌面宿主（`commands/{task,ssh,mod}.rs`）与前端 `lib/ipc/{types,tauri,mock}.ts`、`stores/transcript.ts`、`features/conversation/{ConversationView,LoadEarlierBar,SshReconnectBar}.tsx` / `conversation.css` 及 `i18n/{zh-CN,en}.ts`。均为向后兼容追加。

@@ -677,6 +677,18 @@ pub struct SshTestResult {
     pub claude_version: Option<String>,
 }
 
+/// One tail page of persisted task events in ascending sequence order.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct TaskEventsTailPage {
+    /// Loaded events ordered by ascending `seq`.
+    pub events: Vec<crate::TaskEventEnvelope>,
+    /// Whether older events exist before the first event in this page.
+    pub has_more: bool,
+    /// Earliest sequence in this page, or `null` when `events` is empty.
+    pub earliest_seq: Option<u64>,
+}
+
 /// An entry in a remote directory.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]

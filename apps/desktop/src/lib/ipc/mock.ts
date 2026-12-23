@@ -74,6 +74,7 @@ import type {
   TaskCliResumeInfo,
   TaskEvent,
   TaskEventEnvelope,
+  TaskEventsTailPage,
   TaskFilter,
   TaskId,
   TaskPatch,
@@ -3123,6 +3124,10 @@ export function createMockApi(options?: MockApiOptions): BraidApi {
           : "SSH 连接失败，请检查主机地址及本机 SSH 配置。",
       };
     },
+    sshHostReconnect: async (hostId) => {
+      const host = requireSshHost(hostId);
+      return mockApi.sshHostTest(host);
+    },
     sshConfigAliases: async () => ["dev-gpu", "mac-builder"],
     sshListDir: async (sshHostId, path) => {
       const host = requireSshHost(sshHostId);
@@ -4810,6 +4815,29 @@ export function createMockApi(options?: MockApiOptions): BraidApi {
         .filter((env) => env.seq > afterSeq)
         .slice(0, max)
         .map((env) => structuredClone(env));
+    },
+
+    taskEventsTail: async (taskId, beforeSeq, limit) => {
+      requireTask(taskId);
+      const history = eventsByTask.get(taskId) ?? [];
+      const max = limit == null ? 250 : Math.max(0, limit);
+      const page: TaskEventsTailPage = {
+        events: [],
+        hasMore: false,
+        earliestSeq: null,
+      };
+      if (max === 0) return page;
+      const eligible =
+        beforeSeq == null
+          ? history
+          : history.filter((env) => env.seq < beforeSeq);
+      const start = Math.max(0, eligible.length - max);
+      const selected = eligible.slice(start).map((env) => structuredClone(env));
+      return {
+        events: selected,
+        hasMore: start > 0,
+        earliestSeq: selected[0]?.seq ?? null,
+      };
     },
 
     taskEditAndResend: async ({ taskId, targetSeq, content }) => {

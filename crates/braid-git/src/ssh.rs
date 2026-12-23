@@ -38,6 +38,8 @@ fi
 "#;
 const OUTPUT_TIMEOUT: Duration = Duration::from_secs(45);
 const UPLOAD_TIMEOUT: Duration = Duration::from_secs(120);
+/// Short timeout for the read-only SSH health/liveness probe.
+pub const SSH_HEALTH_TIMEOUT: Duration = Duration::from_secs(5);
 
 const UPLOAD_ATTACHMENT_SCRIPT: &str = r#"set -eu
 umask 077
@@ -832,6 +834,33 @@ exec head -c "$limit" "$file"
         }
     }
 
+    /// Short (5s) read-only liveness probe used before resuming a remote session.
+    pub async fn probe_health(&self) -> Result<(), SshError> {
+        let output = self
+            .run(self.argv("printf ok >/dev/null", &[]), SSH_HEALTH_TIMEOUT)
+            .await?;
+        if output.status.success() {
+            Ok(())
+        } else {
+            Err(SshError::Failed(failure_message(&output)))
+        }
+    }
+
+    /// Resets any stale SSH connection state before reconnecting.
+    ///
+    /// Every invocation pins `ControlMaster=no` and `ControlPath=none`, so Braid never
+    /// keeps a persistent multiplexed socket to clean up; this hook documents and
+    /// centralizes the reset point for callers and future transport changes.
+    pub fn reset_stale_connection(&self) {}
+
+    /// Short health probe followed by a reset on failure and a fresh full environment check.
+    pub async fn reconnect_test(&self) -> SshTestResult {
+        if self.probe_health().await.is_err() {
+            self.reset_stale_connection();
+        }
+        self.test().await
+    }
+
     /// Tests the system and version commands without opening an agent session.
     pub async fn test(&self) -> SshTestResult {
         let base = self
@@ -914,6 +943,28 @@ pub fn posix_quote(value: &str) -> String {
     format!("'{}'", value.replace('\'', "'\\''"))
 }
 
+/// Returns `true` when stderr/message text matches typical transient SSH network
+/// interruption or laptop sleep/wake transport failures.
+pub fn is_transient_network_error(text: &str) -> bool {
+    let lower = text.to_ascii_lowercase();
+    [
+        "broken pipe",
+        "connection reset",
+        "client_loop: send disconnect",
+        "connection timed out",
+        "mux_client_request_session",
+        "operation timed out",
+        "connection closed",
+        "network is unreachable",
+        "no route to host",
+        "software caused connection abort",
+        "ssh 连接已断开",
+        "ssh 连接因网络中断",
+    ]
+    .iter()
+    .any(|pattern| lower.contains(pattern))
+}
+
 /// Turns OpenSSH failures into actionable messages without echoing configuration.
 pub fn connection_hint(stderr: &str) -> String {
     let lower = stderr.to_ascii_lowercase();
@@ -924,6 +975,9 @@ pub fn connection_hint(stderr: &str) -> String {
         "SSH 主机尚未受信任。请在本机终端执行 ssh <主机>，核对指纹后接受，再重试。".into()
     } else if lower.contains("permission denied") || lower.contains("authentication failed") {
         "SSH 认证失败。请检查本机 OpenSSH 配置、私钥路径或 ssh-agent，然后重试。".into()
+    } else if is_transient_network_error(stderr) {
+        "SSH 连接已断开（网络中断或休眠唤醒），请稍后重试；系统将在下次发送消息时自动重连并恢复会话。"
+            .into()
     } else {
         "SSH 连接失败或已断开，请检查主机地址、网络和本机 SSH 配置后重试。".into()
     }
@@ -2207,5 +2261,69 @@ exec /bin/sh -c "$remote_cmd"
             .await
             .expect_err("mismatched HOME prefix must fail");
         assert!(matches!(err, SshError::Invalid(_)), "got {err:?}");
+    }
+
+    #[test]
+    fn classifies_transient_ssh_network_disconnects_and_keeps_config_errors_distinct() {
+        for transient in [
+            "client_loop: send disconnect: Broken pipe",
+            "Connection reset by 10.0.0.5 port 22",
+            "ssh: connect to host dev port 22: Connection timed out",
+            "mux_client_request_session: session request failed",
+            "Operation timed out after 10 seconds",
+            "Connection closed by 10.0.0.5 port 22",
+            "SSH 连接已断开（网络中断或休眠唤醒）",
+        ] {
+            assert!(
+                is_transient_network_error(transient),
+                "expected transient: {transient}"
+            );
+            assert!(
+                !connection_hint(transient).contains("unknown"),
+                "transient failure must produce an actionable hint"
+            );
+        }
+        assert!(connection_hint("client_loop: send disconnect: Broken pipe").contains("已断开"));
+        assert!(!is_transient_network_error(
+            "Permission denied (publickey)."
+        ));
+        assert!(!is_transient_network_error("Host key verification failed."));
+        assert!(!is_transient_network_error(
+            "remote host identification has changed"
+        ));
+        assert!(connection_hint("Permission denied (publickey).").contains("认证失败"));
+    }
+
+    #[test]
+    fn ssh_argv_pins_no_persistent_control_socket_and_reset_is_safe() {
+        let host = SshHostConfig {
+            id: "dev".into(),
+            name: "Dev".into(),
+            host: "dev.example".into(),
+            port: Some(22),
+            user: Some("dev".into()),
+            identity_file: None,
+            extra_ssh_args: vec![],
+            default_remote_root: None,
+            agy_command: None,
+            codex_command: None,
+            opencode_command: None,
+            pi_command: None,
+            enabled: true,
+            claude_command: None,
+        };
+        let ssh =
+            Ssh::with_executable(host, std::path::PathBuf::from("ssh")).expect("valid ssh config");
+        let argv = ssh.argv("true", &[]);
+        assert!(
+            argv.windows(2)
+                .any(|pair| pair == ["-o", "ControlMaster=no"])
+        );
+        assert!(
+            argv.windows(2)
+                .any(|pair| pair == ["-o", "ControlPath=none"])
+        );
+        ssh.reset_stale_connection();
+        assert_eq!(SSH_HEALTH_TIMEOUT, Duration::from_secs(5));
     }
 }
