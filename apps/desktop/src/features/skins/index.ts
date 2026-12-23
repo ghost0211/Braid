@@ -6,13 +6,19 @@ export {
   computeSkinContrastWarnings,
   contrastRatioHex,
   filterSafeTokens,
+  hasMp4Signature,
+  hasWebmSignature,
   inspectCustomCssIssues,
   isSafeTokenValue,
+  isStrictHexColor,
   isValidSkinId,
+  isVideoAssetPath,
   MAX_FONT_BYTES,
   MAX_IMAGE_BYTES,
+  MAX_SCENE_EFFECTS,
   MAX_SVG_CSS_BYTES,
   MAX_TOTAL_SKIN_BYTES,
+  MAX_VIDEO_BYTES,
   normalizeSafeAssetPath,
   parseHexRgb,
   parseSafeSvgElement,
@@ -40,7 +46,9 @@ export {
   applySkinRuntime,
   bindSkinThemeSync,
   getActiveSkinBlobCount,
+  type ResolvedSceneBackdrop,
   type ResolvedSkinIcon,
+  type ResolvedVideoBackdrop,
   reapplyActiveSkinForDisplayOverride,
   reapplyActiveSkinForThemeChange,
   skinAssetToObjectUrl,
@@ -51,7 +59,13 @@ export {
   SkinDisplayTuningCard,
   type SkinDisplayTuningCardProps,
 } from "./SkinDisplayTuningCard";
-export { SkinDynamicBackdrop } from "./SkinDynamicBackdrop";
+export {
+  type CoverLayoutRect,
+  computeCoverLayout,
+  type ParsedBackgroundPosition,
+  parseBackgroundPosition,
+  SkinDynamicBackdrop,
+} from "./SkinDynamicBackdrop";
 export {
   providerToSkinIconSlot,
   SkinIcon,
@@ -75,3 +89,7 @@ export {
   type SkinStudioMode,
 } from "./SkinStudioDialog";
 export { SkinsSection } from "./SkinsSection";
+export {
+  SkinVideoBackdrop,
+  type SkinVideoBackdropProps,
+} from "./SkinVideoBackdrop";

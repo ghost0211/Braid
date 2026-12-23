@@ -1,5 +1,6 @@
 import type {
   SkinAssetData,
+  SkinBackgroundFit,
   SkinBackgroundLayer,
   SkinBackgroundMotion,
   SkinDetail,
@@ -8,6 +9,8 @@ import type {
   SkinIconSlot,
   SkinProjectRunningEffect,
   SkinRunningEffect,
+  SkinSceneEffect,
+  SkinSceneEffectKind,
 } from "@braid/protocol-ts";
 import { api } from "../../lib/ipc";
 import {
@@ -22,6 +25,9 @@ import {
 import {
   ALLOWED_SHIKI_THEMES,
   filterSafeTokens,
+  isStrictHexColor,
+  isVideoAssetPath,
+  MAX_SCENE_EFFECTS,
   normalizeSafeAssetPath,
   sanitizeAndRewriteCustomCss,
 } from "./contrast";
@@ -31,6 +37,22 @@ export const ACTIVE_SKIN_STYLE_ID = "braid-active-skin";
 export type ResolvedSkinIcon =
   | { kind: "svg"; markup: string; url: string }
   | { kind: "image"; url: string };
+
+export interface ResolvedSceneBackdrop {
+  effects: SkinSceneEffect[];
+  aspectRatio: number | null;
+  fit: SkinBackgroundFit;
+  position: string;
+  imageUrl: string | null;
+}
+
+export interface ResolvedVideoBackdrop {
+  srcUrl: string;
+  mimeType: string;
+  posterUrl: string | null;
+  fit: SkinBackgroundFit;
+  position: string;
+}
 
 export interface AppliedSkinRuntimeState {
   skinId: string;
@@ -44,6 +66,8 @@ export interface AppliedSkinRuntimeState {
   folderStyle: SkinFolderStyle;
   projectRunningEffect: SkinProjectRunningEffect;
   backgroundMotion: SkinBackgroundMotion | null;
+  sceneBackdrop: ResolvedSceneBackdrop | null;
+  videoBackdrop: ResolvedVideoBackdrop | null;
 }
 
 const DEFAULT_RUNTIME_EFFECTS: Pick<
@@ -77,6 +101,111 @@ function resolveBackgroundMotion(
   };
 }
 
+const VALID_SCENE_EFFECT_KINDS: ReadonlySet<SkinSceneEffectKind> = new Set([
+  "flicker",
+  "smoke",
+  "twinkle",
+  "glow",
+  "beam",
+  "shimmer",
+]);
+
+function resolveSceneBackdrop(
+  detail: SkinDetail | null,
+  urlMap?: ReadonlyMap<string, string>,
+): ResolvedSceneBackdrop | null {
+  const bg = detail?.manifest.background;
+  const raw = bg?.sceneEffects;
+  if (!raw || raw.length === 0) return null;
+
+  const effects: SkinSceneEffect[] = [];
+  for (const item of raw) {
+    if (effects.length >= MAX_SCENE_EFFECTS) break;
+    if (!item || !VALID_SCENE_EFFECT_KINDS.has(item.kind)) continue;
+    if (
+      typeof item.x !== "number" ||
+      !Number.isFinite(item.x) ||
+      typeof item.y !== "number" ||
+      !Number.isFinite(item.y)
+    ) {
+      continue;
+    }
+    effects.push({
+      kind: item.kind,
+      x: clampNumber(item.x, 0, 1, 0.5),
+      y: clampNumber(item.y, 0, 1, 0.5),
+      size:
+        typeof item.size === "number" && Number.isFinite(item.size)
+          ? clampNumber(item.size, 0.01, 0.5, 0.06)
+          : null,
+      color:
+        item.color && isStrictHexColor(item.color) ? item.color.trim() : null,
+      intensity:
+        typeof item.intensity === "number" && Number.isFinite(item.intensity)
+          ? clampNumber(item.intensity, 0.1, 1, 0.65)
+          : null,
+      speed:
+        typeof item.speed === "number" && Number.isFinite(item.speed)
+          ? clampNumber(item.speed, 0.25, 2, 1)
+          : null,
+      angleDeg:
+        typeof item.angleDeg === "number" && Number.isFinite(item.angleDeg)
+          ? clampNumber(item.angleDeg, -180, 180, 0)
+          : null,
+    });
+  }
+  if (effects.length === 0) return null;
+
+  const aspectRatio =
+    typeof bg?.sceneAspectRatio === "number" &&
+    Number.isFinite(bg.sceneAspectRatio) &&
+    bg.sceneAspectRatio >= 0.25 &&
+    bg.sceneAspectRatio <= 8
+      ? bg.sceneAspectRatio
+      : null;
+
+  const appLayer = bg?.app;
+  let imageUrl: string | null = null;
+  if (appLayer && urlMap) {
+    if (!isVideoAssetPath(appLayer.asset)) {
+      imageUrl = urlMap.get(appLayer.asset) ?? null;
+    } else if (appLayer.posterAsset) {
+      imageUrl = urlMap.get(appLayer.posterAsset) ?? null;
+    }
+  }
+
+  return {
+    effects,
+    aspectRatio,
+    fit: appLayer?.fit ?? "cover",
+    position: appLayer?.position?.trim() || "center",
+    imageUrl,
+  };
+}
+
+function resolveVideoBackdrop(
+  detail: SkinDetail | null,
+  urlMap?: ReadonlyMap<string, string>,
+): ResolvedVideoBackdrop | null {
+  const appLayer = detail?.manifest.background?.app;
+  if (!appLayer || !isVideoAssetPath(appLayer.asset)) return null;
+  const srcUrl = urlMap?.get(appLayer.asset);
+  if (!srcUrl) return null;
+  const posterUrl = appLayer.posterAsset
+    ? (urlMap?.get(appLayer.posterAsset) ?? null)
+    : null;
+  const mimeType = appLayer.asset.toLowerCase().endsWith(".mp4")
+    ? "video/mp4"
+    : "video/webm";
+  return {
+    srcUrl,
+    mimeType,
+    posterUrl,
+    fit: appLayer.fit,
+    position: appLayer.position?.trim() || "center",
+  };
+}
+
 function buildAppliedState(
   detail: SkinDetail | null,
   base: Omit<
@@ -86,7 +215,10 @@ function buildAppliedState(
     | "folderStyle"
     | "projectRunningEffect"
     | "backgroundMotion"
+    | "sceneBackdrop"
+    | "videoBackdrop"
   >,
+  urlMap?: ReadonlyMap<string, string>,
 ): AppliedSkinRuntimeState {
   const effects = detail?.manifest.effects;
   const bg = detail?.manifest.background;
@@ -100,6 +232,8 @@ function buildAppliedState(
       effects?.projectRunningEffect ??
       DEFAULT_RUNTIME_EFFECTS.projectRunningEffect,
     backgroundMotion: resolveBackgroundMotion(bg?.motion),
+    sceneBackdrop: resolveSceneBackdrop(detail, urlMap),
+    videoBackdrop: resolveVideoBackdrop(detail, urlMap),
   };
 }
 
@@ -158,15 +292,50 @@ function decodeBase64ToBytes(dataBase64: string): Uint8Array<ArrayBuffer> {
   return bytes;
 }
 
+function inferAssetMimeType(asset: SkinAssetData): string {
+  if (asset.mimeType && asset.mimeType !== "application/octet-stream") {
+    return asset.mimeType;
+  }
+  const ext = asset.relativePath.split(".").pop()?.toLowerCase() ?? "";
+  switch (ext) {
+    case "webm":
+      return "video/webm";
+    case "mp4":
+      return "video/mp4";
+    case "gif":
+      return "image/gif";
+    case "png":
+      return "image/png";
+    case "jpg":
+    case "jpeg":
+      return "image/jpeg";
+    case "webp":
+      return "image/webp";
+    case "avif":
+      return "image/avif";
+    case "svg":
+      return "image/svg+xml";
+    case "woff2":
+      return "font/woff2";
+    case "ttf":
+      return "font/ttf";
+    case "otf":
+      return "font/otf";
+    default:
+      return asset.mimeType || "application/octet-stream";
+  }
+}
+
 function createAssetBlobUrl(asset: SkinAssetData): {
   url: string;
   svgMarkup?: string;
 } {
   const bytes = decodeBase64ToBytes(asset.dataBase64);
-  const blob = new Blob([bytes], { type: asset.mimeType });
+  const mimeType = inferAssetMimeType(asset);
+  const blob = new Blob([bytes], { type: mimeType });
   const url = URL.createObjectURL(blob);
   let svgMarkup: string | undefined;
-  if (asset.mimeType === "image/svg+xml") {
+  if (mimeType === "image/svg+xml") {
     svgMarkup = new TextDecoder("utf-8").decode(bytes);
   }
   return { url, svgMarkup };
@@ -181,8 +350,11 @@ function collectReferencedAssetPaths(detail: SkinDetail): string[] {
   const paths = new Set<string>();
   const bg = detail.manifest.background;
   if (bg?.app?.asset) paths.add(bg.app.asset);
+  if (bg?.app?.posterAsset) paths.add(bg.app.posterAsset);
   if (bg?.sidebar?.asset) paths.add(bg.sidebar.asset);
+  if (bg?.sidebar?.posterAsset) paths.add(bg.sidebar.posterAsset);
   if (bg?.conversation?.asset) paths.add(bg.conversation.asset);
+  if (bg?.conversation?.posterAsset) paths.add(bg.conversation.posterAsset);
   for (const font of detail.manifest.fonts) {
     if (font.src) paths.add(font.src);
   }
@@ -216,10 +388,17 @@ function buildBackgroundLayerVars(
   layer: SkinBackgroundLayer | null | undefined,
   urlMap: Map<string, string>,
   scrimOverride?: number,
-): { active: boolean; declarations: string[] } {
-  if (!layer) return { active: false, declarations: [] };
+): { active: boolean; isVideo: boolean; declarations: string[] } {
+  if (!layer) return { active: false, isVideo: false, declarations: [] };
   const blobUrl = urlMap.get(layer.asset);
-  if (!blobUrl) return { active: false, declarations: [] };
+  if (!blobUrl) return { active: false, isVideo: false, declarations: [] };
+
+  const isVideo = isVideoAssetPath(layer.asset);
+  const posterUrl =
+    isVideo && layer.posterAsset ? urlMap.get(layer.posterAsset) : undefined;
+  if (isVideo && prefix !== "app" && !posterUrl) {
+    return { active: false, isVideo: true, declarations: [] };
+  }
 
   const size =
     layer.fit === "contain"
@@ -234,11 +413,16 @@ function buildBackgroundLayerVars(
   const rawScrim =
     typeof scrimOverride === "number" ? scrimOverride : layer.scrimOpacity;
   const scrim = Math.min(0.9, Math.max(0, rawScrim));
+  const imageDecl =
+    isVideo && prefix === "app"
+      ? "none"
+      : `url("${isVideo && posterUrl ? posterUrl : blobUrl}")`;
 
   return {
     active: true,
+    isVideo,
     declarations: [
-      `  --skin-bg-${prefix}-image: url("${blobUrl}");`,
+      `  --skin-bg-${prefix}-image: ${imageDecl};`,
       `  --skin-bg-${prefix}-size: ${size};`,
       `  --skin-bg-${prefix}-position: ${position};`,
       `  --skin-bg-${prefix}-repeat: ${repeat};`,
@@ -266,6 +450,7 @@ function clearSkinDomAttributes(root: HTMLElement) {
   delete root.dataset.skinLockedTheme;
   delete root.dataset.skinCodeTheme;
   delete root.dataset.skinBgApp;
+  delete root.dataset.skinBgAppVideo;
   delete root.dataset.skinBgSidebar;
   delete root.dataset.skinBgConversation;
   delete root.dataset.skinGlass;
@@ -274,6 +459,7 @@ function clearSkinDomAttributes(root: HTMLElement) {
   delete root.dataset.skinFolderStyle;
   delete root.dataset.skinProjectRunningEffect;
   delete root.dataset.skinBgMotion;
+  delete root.dataset.skinSceneEffects;
 }
 
 function buildResolvedIcons(
@@ -453,6 +639,7 @@ function renderActiveSkinToDom(): AppliedSkinRuntimeState {
     root.dataset.skinLockedTheme = lockedPolarity;
   }
   if (appBg.active) root.dataset.skinBgApp = "true";
+  if (appBg.active && appBg.isVideo) root.dataset.skinBgAppVideo = "true";
   if (sidebarBg.active) root.dataset.skinBgSidebar = "true";
   if (convBg.active) root.dataset.skinBgConversation = "true";
   if (hasGlass) root.dataset.skinGlass = "true";
@@ -486,19 +673,27 @@ function renderActiveSkinToDom(): AppliedSkinRuntimeState {
   if (resolvedMotion) {
     root.dataset.skinBgMotion = resolvedMotion.kind;
   }
+  const resolvedScene = resolveSceneBackdrop(detail, urlMap);
+  if (resolvedScene) {
+    root.dataset.skinSceneEffects = String(resolvedScene.effects.length);
+  }
 
   root.dataset.skin = detail.summary.id;
   styleRevision += 1;
   root.dataset.skinRev = String(styleRevision);
 
-  return buildAppliedState(detail, {
-    skinId: detail.summary.id,
-    effectiveTheme,
-    lockedPolarity,
-    codeTheme: resolvedCodeTheme,
-    iconAssets: buildResolvedIcons(detail, activeAssets),
-    iconStrokeWidth: detail.manifest.iconStrokeWidth ?? null,
-  });
+  return buildAppliedState(
+    detail,
+    {
+      skinId: detail.summary.id,
+      effectiveTheme,
+      lockedPolarity,
+      codeTheme: resolvedCodeTheme,
+      iconAssets: buildResolvedIcons(detail, activeAssets),
+      iconStrokeWidth: detail.manifest.iconStrokeWidth ?? null,
+    },
+    urlMap,
+  );
 }
 
 /**

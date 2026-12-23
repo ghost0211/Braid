@@ -247,6 +247,8 @@ fn generate(out_dir: &Path) -> Result<(), Box<dyn Error>> {
         braid_protocol::SkinBackgroundFit,
         braid_protocol::SkinBackgroundMotionKind,
         braid_protocol::SkinBackgroundMotion,
+        braid_protocol::SkinSceneEffectKind,
+        braid_protocol::SkinSceneEffect,
         braid_protocol::SkinBackgroundLayer,
         braid_protocol::SkinBackgroundConfig,
         braid_protocol::SkinRunningEffect,

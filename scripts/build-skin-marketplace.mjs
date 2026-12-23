@@ -5525,6 +5525,83 @@ function validateManifest(skinId, manifest, sourceDir) {
       fail("background.motion.speed must be between 0.25 and 2.0");
     }
   }
+  if (manifest.background?.sceneEffects) {
+    const sceneEffects = manifest.background.sceneEffects;
+    if (!Array.isArray(sceneEffects) || sceneEffects.length > 24) {
+      fail("background.sceneEffects must be an array with at most 24 items");
+    }
+    const effectKinds = [
+      "flicker",
+      "smoke",
+      "twinkle",
+      "glow",
+      "beam",
+      "shimmer",
+    ];
+    for (const [idx, eff] of sceneEffects.entries()) {
+      if (!effectKinds.includes(eff.kind)) {
+        fail(`unsupported background.sceneEffects[${idx}].kind '${eff.kind}'`);
+      }
+      if (typeof eff.x !== "number" || eff.x < 0 || eff.x > 1) {
+        fail(`background.sceneEffects[${idx}].x must be within 0..=1`);
+      }
+      if (typeof eff.y !== "number" || eff.y < 0 || eff.y > 1) {
+        fail(`background.sceneEffects[${idx}].y must be within 0..=1`);
+      }
+      if (
+        eff.size !== undefined &&
+        eff.size !== null &&
+        (eff.size < 0.01 || eff.size > 0.5)
+      ) {
+        fail(`background.sceneEffects[${idx}].size must be within 0.01..=0.5`);
+      }
+      if (
+        eff.intensity !== undefined &&
+        eff.intensity !== null &&
+        (eff.intensity < 0.1 || eff.intensity > 1.0)
+      ) {
+        fail(
+          `background.sceneEffects[${idx}].intensity must be within 0.1..=1.0`,
+        );
+      }
+      if (
+        eff.speed !== undefined &&
+        eff.speed !== null &&
+        (eff.speed < 0.25 || eff.speed > 2.0)
+      ) {
+        fail(`background.sceneEffects[${idx}].speed must be within 0.25..=2.0`);
+      }
+      if (
+        eff.angleDeg !== undefined &&
+        eff.angleDeg !== null &&
+        (eff.angleDeg < -180 || eff.angleDeg > 180)
+      ) {
+        fail(
+          `background.sceneEffects[${idx}].angleDeg must be within -180..=180`,
+        );
+      }
+      if (
+        eff.color !== undefined &&
+        eff.color !== null &&
+        !/^#([0-9a-fA-F]{3}|[0-9a-fA-F]{4}|[0-9a-fA-F]{6}|[0-9a-fA-F]{8})$/.test(
+          String(eff.color).trim(),
+        )
+      ) {
+        fail(
+          `background.sceneEffects[${idx}].color '${eff.color}' must be a valid hex color`,
+        );
+      }
+    }
+  }
+  if (
+    manifest.background?.sceneAspectRatio !== undefined &&
+    manifest.background?.sceneAspectRatio !== null &&
+    (typeof manifest.background.sceneAspectRatio !== "number" ||
+      manifest.background.sceneAspectRatio < 0.25 ||
+      manifest.background.sceneAspectRatio > 8.0)
+  ) {
+    fail("background.sceneAspectRatio must be between 0.25 and 8.0");
+  }
   if (manifest.effects) {
     const runningEffects = [
       "spinner",
@@ -5571,16 +5648,23 @@ function validateManifest(skinId, manifest, sourceDir) {
     for (const layerName of ["app", "sidebar", "conversation"]) {
       const layer = manifest.background[layerName];
       if (!layer) continue;
-      if (!/\.(png|jpe?g|webp|avif)$/i.test(layer.asset))
-        fail(`background.${layerName} must be raster`);
+      if (!/\.(png|jpe?g|webp|avif|gif|webm|mp4)$/i.test(layer.asset))
+        fail(`background.${layerName} must be raster image or local video`);
       if (!layer.asset.startsWith("assets/"))
         fail(`background.${layerName} must be under assets/`);
       referenced.add(layer.asset);
+      if (layer.posterAsset) {
+        if (!/\.(png|jpe?g|webp|avif|gif)$/i.test(layer.posterAsset))
+          fail(`background.${layerName}.posterAsset must be raster image`);
+        if (!layer.posterAsset.startsWith("assets/"))
+          fail(`background.${layerName}.posterAsset must be under assets/`);
+        referenced.add(layer.posterAsset);
+      }
     }
   }
   for (const [slot, iconPath] of Object.entries(manifest.icons ?? {})) {
     if (
-      !/\.(svg|png|webp)$/i.test(iconPath) ||
+      !/\.(svg|png|webp|gif)$/i.test(iconPath) ||
       !iconPath.startsWith("assets/")
     ) {
       fail(`icon slot ${slot} has invalid path '${iconPath}'`);
@@ -5591,7 +5675,10 @@ function validateManifest(skinId, manifest, sourceDir) {
     const filePath = path.join(sourceDir, rel);
     if (!fs.existsSync(filePath)) fail(`missing referenced asset '${rel}'`);
     const stat = fs.statSync(filePath);
-    if (stat.size > 8 * 1024 * 1024) fail(`asset '${rel}' is too large`);
+    const maxBytes = /\.(webm|mp4)$/i.test(rel)
+      ? 15 * 1024 * 1024
+      : 8 * 1024 * 1024;
+    if (stat.size > maxBytes) fail(`asset '${rel}' is too large`);
   }
   if (manifest.customCssPath) {
     const cssPath = path.join(sourceDir, manifest.customCssPath);
@@ -5706,6 +5793,9 @@ function mimeForPath(relPath) {
     jpeg: "image/jpeg",
     webp: "image/webp",
     avif: "image/avif",
+    gif: "image/gif",
+    webm: "video/webm",
+    mp4: "video/mp4",
     svg: "image/svg+xml",
     woff2: "font/woff2",
     ttf: "font/ttf",

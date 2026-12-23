@@ -3,8 +3,8 @@
   "id": "midnight-sakura",
   "name": "Midnight Sakura",
   "author": "Braid Community",
-  "version": "2.0.0",
-  "description": "Soft plum dark workspace with subtle sakura glow and frosted glass accents.",
+  "version": "2.1.0",
+  "description": "Soft plum moonlit sakura garden with a warm flickering stone lantern, gentle pond shimmer, drifting petals, and frosted glass accents.",
   "tags": [
     "dark",
     "background",
@@ -86,7 +86,73 @@
       "kind": "petals",
       "intensity": 0.55,
       "speed": 0.9
-    }
+    },
+    "sceneAspectRatio": 1.7778,
+    "sceneEffects": [
+      {
+        "kind": "flicker",
+        "x": 0.317,
+        "y": 0.585,
+        "size": 0.068,
+        "color": "#ffd280",
+        "intensity": 0.82,
+        "speed": 0.92
+      },
+      {
+        "kind": "flicker",
+        "x": 0.317,
+        "y": 0.875,
+        "size": 0.056,
+        "color": "#f5be6b",
+        "intensity": 0.42,
+        "speed": 0.78
+      },
+      {
+        "kind": "glow",
+        "x": 0.682,
+        "y": 0.175,
+        "size": 0.13,
+        "color": "#f6e7ff",
+        "intensity": 0.52,
+        "speed": 0.5
+      },
+      {
+        "kind": "shimmer",
+        "x": 0.683,
+        "y": 0.838,
+        "size": 0.15,
+        "color": "#e6d8ff",
+        "intensity": 0.56,
+        "speed": 0.72
+      },
+      {
+        "kind": "shimmer",
+        "x": 0.545,
+        "y": 0.775,
+        "size": 0.18,
+        "color": "#c9b8f2",
+        "intensity": 0.38,
+        "speed": 0.62
+      },
+      {
+        "kind": "shimmer",
+        "x": 0.44,
+        "y": 0.85,
+        "size": 0.13,
+        "color": "#d8c2f8",
+        "intensity": 0.34,
+        "speed": 0.68
+      },
+      {
+        "kind": "twinkle",
+        "x": 0.462,
+        "y": 0.163,
+        "size": 0.016,
+        "color": "#f3e8ff",
+        "intensity": 0.68,
+        "speed": 0.8
+      }
+    ]
   },
   "fonts": [],
   "icons": {

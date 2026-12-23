@@ -3,8 +3,8 @@
   "id": "harbor-dusk",
   "name": "Harbor Dusk",
   "author": "Lagoon Studio",
-  "version": "2.0.0",
-  "description": "Pastel hillside harbor glowing at dusk with a striped lighthouse, sailboats, calm waves, and sunset reflections.",
+  "version": "2.1.0",
+  "description": "Pastel hillside harbor glowing at dusk with a sweeping lighthouse beacon, warm village windows, calm shimmering waves, and sunset reflections.",
   "tags": [
     "dark",
     "light",
@@ -139,7 +139,83 @@
       "kind": "ripples",
       "intensity": 0.45,
       "speed": 0.85
-    }
+    },
+    "sceneAspectRatio": 1.7778,
+    "sceneEffects": [
+      {
+        "kind": "glow",
+        "x": 0.86,
+        "y": 0.406,
+        "size": 0.088,
+        "color": "#ffe7a8",
+        "intensity": 0.72,
+        "speed": 0.65
+      },
+      {
+        "kind": "beam",
+        "x": 0.86,
+        "y": 0.406,
+        "size": 0.28,
+        "color": "#ffdfa0",
+        "intensity": 0.52,
+        "speed": 0.65,
+        "angleDeg": -176
+      },
+      {
+        "kind": "flicker",
+        "x": 0.236,
+        "y": 0.931,
+        "size": 0.032,
+        "color": "#ffca78",
+        "intensity": 0.64,
+        "speed": 0.9
+      },
+      {
+        "kind": "flicker",
+        "x": 0.1,
+        "y": 0.8,
+        "size": 0.03,
+        "color": "#ffd185",
+        "intensity": 0.62,
+        "speed": 0.98
+      },
+      {
+        "kind": "flicker",
+        "x": 0.185,
+        "y": 0.644,
+        "size": 0.028,
+        "color": "#ffca78",
+        "intensity": 0.56,
+        "speed": 1.04
+      },
+      {
+        "kind": "shimmer",
+        "x": 0.62,
+        "y": 0.61,
+        "size": 0.18,
+        "color": "#ffd0a8",
+        "intensity": 0.44,
+        "speed": 0.64
+      },
+      {
+        "kind": "shimmer",
+        "x": 0.52,
+        "y": 0.725,
+        "size": 0.22,
+        "color": "#ffcca2",
+        "intensity": 0.5,
+        "speed": 0.72
+      },
+      {
+        "kind": "shimmer",
+        "x": 0.435,
+        "y": 0.825,
+        "size": 0.2,
+        "color": "#9ad6ef",
+        "intensity": 0.42,
+        "speed": 0.68
+      }
+    ]
   },
   "fonts": [],
   "icons": {

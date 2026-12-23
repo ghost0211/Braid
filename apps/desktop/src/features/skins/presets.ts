@@ -8,6 +8,7 @@ import {
   computeSkinContrastWarnings,
   DEFAULT_DARK_TOKENS,
   DEFAULT_LIGHT_TOKENS,
+  isVideoAssetPath,
   parseHexRgb,
 } from "./contrast";
 
@@ -68,9 +69,11 @@ export function derivePreviewAsset(
   assetFiles?: readonly string[],
 ): string | null {
   const bg = manifest.background;
-  const layerAsset =
-    bg?.app?.asset ?? bg?.conversation?.asset ?? bg?.sidebar?.asset;
-  if (layerAsset) return layerAsset;
+  for (const layer of [bg?.app, bg?.conversation, bg?.sidebar]) {
+    if (!layer) continue;
+    if (layer.posterAsset?.trim()) return layer.posterAsset.trim();
+    if (layer.asset && !isVideoAssetPath(layer.asset)) return layer.asset;
+  }
   if (!assetFiles || assetFiles.length === 0) return null;
   const available = new Set(assetFiles);
   for (const ext of PREVIEW_ASSET_EXTENSIONS) {
@@ -95,12 +98,16 @@ export function buildSkinSummary(
   const warnings = computeSkinContrastWarnings(manifest.variants);
   const bg = manifest.background;
   const hasMotion = Boolean(bg?.motion && bg.motion.kind !== "none");
+  const hasSceneEffects = Boolean(
+    bg?.sceneEffects && bg.sceneEffects.length > 0,
+  );
   const hasBackground = Boolean(
     bg &&
       (bg.app ||
         bg.sidebar ||
         bg.conversation ||
         hasMotion ||
+        hasSceneEffects ||
         (typeof bg.panelOpacity === "number" && bg.panelOpacity < 0.999) ||
         (typeof bg.panelBlurPx === "number" && bg.panelBlurPx > 0)),
   );

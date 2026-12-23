@@ -120,6 +120,10 @@ pub struct SkinBackgroundLayer {
     /// Readability scrim overlay opacity (`0.0..=0.9`).
     #[serde(default = "default_scrim_opacity")]
     pub scrim_opacity: f64,
+    /// Optional static raster poster asset (`assets/...`) shown before video playback or under reduced motion (contract v1.55).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
+    pub poster_asset: Option<String>,
 }
 
 /// Built-in zero-script GPU dynamic background preset kind.
@@ -160,6 +164,56 @@ pub struct SkinBackgroundMotion {
     pub speed: Option<f64>,
 }
 
+/// Built-in declarative anchored micro-effect kind locked to wallpaper pixels (contract v1.55).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub enum SkinSceneEffectKind {
+    /// Warm hearth / lantern flame flicker with dual-frequency breath and radial glow.
+    Flicker,
+    /// Rising chimney smoke puffs drifting gently with the wind.
+    Smoke,
+    /// Soft starburst or bright star/neon pinpoint twinkle.
+    Twinkle,
+    /// Soft breathing lunar, beacon, or halo glow.
+    Glow,
+    /// Sweeping or pulsing lighthouse / spotlight beam.
+    Beam,
+    /// Subtle horizontal water / canal / sea surface shimmer.
+    Shimmer,
+}
+
+/// Single declarative scene micro-effect anchored to normalized wallpaper coordinates (`0.0..=1.0`, contract v1.55).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct SkinSceneEffect {
+    /// Visual micro-effect preset kind.
+    pub kind: SkinSceneEffectKind,
+    /// Normalized horizontal anchor position (`0.0..=1.0`, measured from left edge of source image).
+    pub x: f32,
+    /// Normalized vertical anchor position (`0.0..=1.0`, measured from top edge of source image).
+    pub y: f32,
+    /// Relative effect size as a fraction of source image width (`0.01..=0.5`, defaults per kind).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
+    pub size: Option<f32>,
+    /// Safe hex color override (e.g. `"#ffcf7a"`, defaults per kind).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
+    pub color: Option<String>,
+    /// Effect intensity (`0.1..=1.0`, defaults per kind).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
+    pub intensity: Option<f32>,
+    /// Animation speed multiplier (`0.25..=2.0`, defaults to `1.0`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
+    pub speed: Option<f32>,
+    /// Optional directional angle in degrees (`-180.0..=180.0`) for `smoke` drift or `beam` orientation.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
+    pub angle_deg: Option<f32>,
+}
+
 /// Optional background layers and frosted-glass panel settings for a skin.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
@@ -188,6 +242,14 @@ pub struct SkinBackgroundConfig {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional = nullable)]
     pub motion: Option<SkinBackgroundMotion>,
+    /// Optional anchored micro-effects locked to wallpaper pixels (max 24 entries; contract v1.55).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[ts(as = "Option<Vec<SkinSceneEffect>>", optional)]
+    pub scene_effects: Vec<SkinSceneEffect>,
+    /// Optional intrinsic wallpaper aspect ratio (`width / height`, e.g. `1.7778` for 16:9; contract v1.55).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
+    pub scene_aspect_ratio: Option<f32>,
 }
 
 /// Running indicator effect used during active agent execution.
@@ -587,12 +649,24 @@ mod tests {
                     opacity: 0.35,
                     blur_px: 4.0,
                     scrim_opacity: 0.55,
+                    poster_asset: Some("assets/bg/poster.webp".into()),
                 }),
                 sidebar: None,
                 conversation: None,
                 panel_opacity: Some(0.84),
                 panel_blur_px: Some(12.0),
                 motion: None,
+                scene_effects: vec![SkinSceneEffect {
+                    kind: SkinSceneEffectKind::Flicker,
+                    x: 0.62,
+                    y: 0.74,
+                    size: Some(0.05),
+                    color: Some("#ffcf7a".into()),
+                    intensity: Some(0.8),
+                    speed: Some(1.0),
+                    angle_deg: None,
+                }],
+                scene_aspect_ratio: Some(1.7778),
             }),
             fonts: vec![SkinFontFace {
                 family: "Maple Mono".into(),
@@ -617,8 +691,15 @@ mod tests {
         assert_eq!(val["codeTheme"]["dark"], "catppuccin-mocha");
         assert_eq!(val["background"]["app"]["blurPx"], 4.0);
         assert_eq!(val["background"]["app"]["scrimOpacity"], 0.55);
+        assert_eq!(
+            val["background"]["app"]["posterAsset"],
+            "assets/bg/poster.webp"
+        );
         assert_eq!(val["background"]["panelOpacity"], 0.84);
         assert_eq!(val["background"]["panelBlurPx"], 12.0);
+        assert_eq!(val["background"]["sceneEffects"][0]["kind"], "flicker");
+        assert_eq!(val["background"]["sceneEffects"][0]["color"], "#ffcf7a");
+        assert!(val["background"]["sceneAspectRatio"].as_f64().unwrap() > 1.77);
         assert_eq!(val["icons"]["appLogo"], "assets/icons/logo.svg");
         assert_eq!(val["icons"]["providerCodex"], "assets/icons/codex.png");
         assert_eq!(val["iconStrokeWidth"], 1.6);
@@ -680,6 +761,26 @@ mod tests {
             serde_json::to_value(SkinIconSlot::FolderRunning).unwrap(),
             "folderRunning"
         );
+        for (kind, expected) in [
+            (SkinSceneEffectKind::Flicker, "flicker"),
+            (SkinSceneEffectKind::Smoke, "smoke"),
+            (SkinSceneEffectKind::Twinkle, "twinkle"),
+            (SkinSceneEffectKind::Glow, "glow"),
+            (SkinSceneEffectKind::Beam, "beam"),
+            (SkinSceneEffectKind::Shimmer, "shimmer"),
+        ] {
+            assert_eq!(serde_json::to_value(kind).unwrap(), expected);
+        }
+        let scene_effect: SkinSceneEffect = serde_json::from_value(serde_json::json!({
+            "kind": "smoke",
+            "x": 0.67,
+            "y": 0.62,
+            "size": 0.06,
+            "angleDeg": 22.0
+        }))
+        .expect("scene effect");
+        assert_eq!(scene_effect.kind, SkinSceneEffectKind::Smoke);
+        assert_eq!(scene_effect.angle_deg, Some(22.0));
 
         let asset = SkinAssetData {
             relative_path: "assets/icons/logo.svg".into(),

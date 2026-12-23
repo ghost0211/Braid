@@ -93,7 +93,9 @@ function matchesTagFilter(
         tag === "petals" ||
         tag === "grid" ||
         tag === "ripples" ||
-        tag === "snow",
+        tag === "snow" ||
+        tag === "video" ||
+        tag === "living-scene",
     );
   }
   if (tagFilter === "background") {
