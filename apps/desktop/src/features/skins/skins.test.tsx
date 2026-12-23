@@ -33,8 +33,10 @@ import { readTerminalTheme } from "../terminal/xterm";
 import {
   ACTIVE_SKIN_STYLE_ID,
   applySkinPreview,
+  computeCoverLayout,
   computeSkinContrastWarnings,
   getActiveSkinBlobCount,
+  parseBackgroundPosition,
   parseSafeSvgElement,
   SkinDynamicBackdrop,
   SkinIcon,
@@ -45,6 +47,9 @@ import {
 const PNG_BASE64 =
   "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==";
 const WOFF2_BASE64 = btoa("wOF2\x00\x01\x00\x00");
+const WEBM_BASE64 = btoa(
+  "\x1a\x45\xdf\xa3\x9f\x42\x86\x81\x01\x42\x82\x84webm",
+);
 
 function makeRichSkinInput(
   id: string,
@@ -1400,5 +1405,336 @@ describe("WP-121 Skin engine runtime, icons, security, and Appearance UI", () =>
     });
     expect(getSkinDisplayOverride("hd-tune-alpha")).toBeNull();
     view.unmount();
+  });
+
+  test("computeCoverLayout and winter-snow sceneEffects lock anchors to cover wallpaper geometry with blur pause and reduced-motion degradation", async () => {
+    // 1. Pure cover/position geometry invariants across 16:9, ultrawide, and narrow screens.
+    expect(parseBackgroundPosition("center bottom")).toEqual({
+      xFrac: 0.5,
+      yFrac: 1,
+      xPx: 0,
+      yPx: 0,
+    });
+    expect(parseBackgroundPosition("top left")).toEqual({
+      xFrac: 0,
+      yFrac: 0,
+      xPx: 0,
+      yPx: 0,
+    });
+    // Exact 16:9 window -> zero crop
+    expect(
+      computeCoverLayout(1920, 1080, 16 / 9, "cover", "center bottom"),
+    ).toEqual({
+      width: 1920,
+      height: 1080,
+      left: 0,
+      top: 0,
+    });
+    // Ultrawide 2560x1080 with center bottom -> height scales to 1440, cropped -360px from top
+    expect(
+      computeCoverLayout(2560, 1080, 16 / 9, "cover", "center bottom"),
+    ).toEqual({
+      width: 2560,
+      height: 1440,
+      left: 0,
+      top: -360,
+    });
+    // Narrow 1200x900 with center bottom -> width scales to 1600, cropped -200px horizontally
+    expect(
+      computeCoverLayout(1200, 900, 16 / 9, "cover", "center bottom"),
+    ).toEqual({
+      width: 1600,
+      height: 900,
+      left: -200,
+      top: 0,
+    });
+    // Ultrawide with center top -> top stays 0
+    expect(
+      computeCoverLayout(2560, 1080, 16 / 9, "cover", "center top"),
+    ).toEqual({
+      width: 2560,
+      height: 1440,
+      left: 0,
+      top: 0,
+    });
+
+    // 2. Install & activate real winter-snow v2.1.0 from marketplace catalog.
+    let reduced = false;
+    const changeListeners = new Set<() => void>();
+    const mediaQuery = {
+      get matches() {
+        return reduced;
+      },
+      media: "(prefers-reduced-motion: reduce)",
+      addEventListener: (_event: string, listener: () => void) => {
+        changeListeners.add(listener);
+      },
+      removeEventListener: (_event: string, listener: () => void) => {
+        changeListeners.delete(listener);
+      },
+      addListener: (listener: () => void) => {
+        changeListeners.add(listener);
+      },
+      removeListener: (listener: () => void) => {
+        changeListeners.delete(listener);
+      },
+    } as unknown as MediaQueryList;
+    vi.stubGlobal(
+      "matchMedia",
+      vi.fn(() => mediaQuery),
+    );
+    vi.spyOn(document, "hasFocus").mockReturnValue(true);
+
+    const prevInnerW = window.innerWidth;
+    const prevInnerH = window.innerHeight;
+    Object.defineProperty(window, "innerWidth", {
+      value: 1200,
+      configurable: true,
+    });
+    Object.defineProperty(window, "innerHeight", {
+      value: 900,
+      configurable: true,
+    });
+
+    try {
+      await act(async () => {
+        await api.skinRegistryInstall("official", "winter-snow");
+        await useSkinsStore.getState().load();
+        await useSkinsStore.getState().selectSkin("winter-snow");
+      });
+
+      const scene = useSkinsStore.getState().sceneBackdrop;
+      expect(scene).not.toBeNull();
+      expect(scene?.effects.length).toBeGreaterThanOrEqual(10);
+      expect(document.documentElement.dataset.skinSceneEffects).toBe(
+        String(scene?.effects.length),
+      );
+
+      render(<SkinDynamicBackdrop />);
+      const backdrop = screen.getByTestId("skin-dynamic-backdrop");
+      expect(backdrop.dataset.skinMotion).toBe("snow");
+      expect(backdrop.dataset.skinScene).toBe("true");
+      expect(backdrop.dataset.paused).toBeUndefined();
+
+      // Verify cover-mapped stage aligns with winter-snow (16:9, center bottom) inside 1200x900
+      const stage = screen.getByTestId("skin-scene-stage");
+      expect(stage.dataset.sceneFit).toBe("cover");
+      expect(stage.dataset.scenePosition).toBe("center bottom");
+      expect(Number.parseFloat(stage.style.width)).toBeCloseTo(1600, 0);
+      expect(Number.parseFloat(stage.style.height)).toBeCloseTo(900, 0);
+      expect(Number.parseFloat(stage.style.left)).toBeCloseTo(-200, 0);
+      expect(Number.parseFloat(stage.style.top)).toBeCloseTo(0, 0);
+
+      // Verify flicker (windows & snow reflection), smoke (chimney), glow (moon), twinkle (stars), + snow flakes
+      expect(
+        stage.querySelectorAll('[data-scene-effect-kind="flicker"]').length,
+      ).toBeGreaterThanOrEqual(4);
+      expect(
+        stage.querySelectorAll('[data-scene-effect-kind="smoke"]').length,
+      ).toBe(1);
+      expect(
+        stage.querySelectorAll('[data-scene-effect-kind="glow"]').length,
+      ).toBe(1);
+      expect(
+        stage.querySelectorAll('[data-scene-effect-kind="twinkle"]').length,
+      ).toBeGreaterThanOrEqual(4);
+      expect(
+        backdrop.querySelectorAll(".skin-motion-snowflake").length,
+      ).toBeGreaterThan(20);
+
+      // Window blur pauses animations; focus resumes
+      await act(async () => {
+        window.dispatchEvent(new Event("blur"));
+      });
+      expect(backdrop.dataset.paused).toBe("true");
+      await act(async () => {
+        window.dispatchEvent(new Event("focus"));
+      });
+      expect(backdrop.dataset.paused).toBeUndefined();
+
+      // prefers-reduced-motion degrades & pauses
+      reduced = true;
+      await act(async () => {
+        for (const listener of changeListeners) listener();
+      });
+      expect(backdrop.dataset.reducedMotion).toBe("true");
+      expect(backdrop.dataset.paused).toBe("true");
+    } finally {
+      Object.defineProperty(window, "innerWidth", {
+        value: prevInnerW,
+        configurable: true,
+      });
+      Object.defineProperty(window, "innerHeight", {
+        value: prevInnerH,
+        configurable: true,
+      });
+    }
+  });
+
+  test("video wallpaper renders muted looping video with blur/reduced-motion pause, poster fallback, live display tuning, and zero Blob URL leaks", async () => {
+    let reduced = false;
+    const changeListeners = new Set<() => void>();
+    const mediaQuery = {
+      get matches() {
+        return reduced;
+      },
+      media: "(prefers-reduced-motion: reduce)",
+      addEventListener: (_event: string, listener: () => void) => {
+        changeListeners.add(listener);
+      },
+      removeEventListener: (_event: string, listener: () => void) => {
+        changeListeners.delete(listener);
+      },
+      addListener: (listener: () => void) => {
+        changeListeners.add(listener);
+      },
+      removeListener: (listener: () => void) => {
+        changeListeners.delete(listener);
+      },
+    } as unknown as MediaQueryList;
+    vi.stubGlobal(
+      "matchMedia",
+      vi.fn(() => mediaQuery),
+    );
+    vi.spyOn(document, "hasFocus").mockReturnValue(true);
+
+    const playSpy = vi
+      .spyOn(HTMLMediaElement.prototype, "play")
+      .mockResolvedValue(undefined);
+    const pauseSpy = vi
+      .spyOn(HTMLMediaElement.prototype, "pause")
+      .mockImplementation(() => undefined);
+
+    const videoSkin: SaveCustomSkinInput = {
+      manifest: {
+        schemaVersion: 1,
+        id: "looping-video-skin",
+        name: "Looping Video Skin",
+        author: "Motion Lab",
+        version: "1.0.0",
+        description: "Muted looping WebM wallpaper with static poster.",
+        tags: ["dark", "video", "animated"],
+        previewSwatches: ["#0b101b", "#141c2c", "#eef4ff", "#60a5fa"],
+        variants: {
+          dark: {
+            "--bg-app": "#0b101b",
+            "--bg-panel": "#141c2c",
+            "--text-primary": "#eef4ff",
+            "--accent": "#60a5fa",
+            "--text-on-accent": "#07101d",
+          },
+        },
+        codeTheme: { dark: "tokyo-night" },
+        background: {
+          app: {
+            asset: "assets/bg/loop.webm",
+            posterAsset: "assets/bg/poster.png",
+            fit: "cover",
+            position: "center",
+            opacity: 0.9,
+            blurPx: 0,
+            scrimOpacity: 0.16,
+          },
+          panelOpacity: 0.68,
+          panelBlurPx: 4,
+        },
+        fonts: [],
+        icons: {},
+        iconStrokeWidth: null,
+        customCssPath: null,
+      },
+      customCss: null,
+      assets: [
+        { relativePath: "assets/bg/loop.webm", dataBase64: WEBM_BASE64 },
+        { relativePath: "assets/bg/poster.png", dataBase64: PNG_BASE64 },
+      ],
+      preserveExistingAssets: false,
+    };
+
+    let savedSummaryPreview: string | null | undefined;
+    await act(async () => {
+      const summary = await useSkinsStore.getState().saveCustom(videoSkin);
+      savedSummaryPreview = summary.previewAsset;
+      await useSkinsStore.getState().selectSkin("looping-video-skin");
+    });
+
+    // posterAsset takes priority as previewAsset so skin cards show a crisp static image
+    expect(savedSummaryPreview).toBe("assets/bg/poster.png");
+    expect(document.documentElement.dataset.skinBgApp).toBe("true");
+    expect(document.documentElement.dataset.skinBgAppVideo).toBe("true");
+    expect(getActiveSkinBlobCount()).toBe(2);
+
+    const videoBackdropState = useSkinsStore.getState().videoBackdrop;
+    expect(videoBackdropState).not.toBeNull();
+    expect(videoBackdropState?.srcUrl).toMatch(/^blob:braid-test\//);
+    expect(videoBackdropState?.posterUrl).toMatch(/^blob:braid-test\//);
+
+    const view = render(
+      <TooltipProvider delayDuration={0}>
+        <SkinDynamicBackdrop />
+        <SkinsSection />
+      </TooltipProvider>,
+    );
+
+    const videoEl = screen.getByTestId(
+      "skin-video-element",
+    ) as HTMLVideoElement;
+    expect(videoEl.muted).toBe(true);
+    expect(videoEl.loop).toBe(true);
+    expect(videoEl.playsInline).toBe(true);
+    expect(videoEl.getAttribute("src")).toBe(videoBackdropState?.srcUrl);
+    expect(videoEl.getAttribute("poster")).toBe(videoBackdropState?.posterUrl);
+    expect(playSpy).toHaveBeenCalled();
+
+    // SkinDisplayTuningCard works seamlessly with video wallpapers
+    const tuningCard = await screen.findByTestId("skin-display-tuning");
+    fireEvent.click(within(tuningCard).getByTestId("skin-tuning-preset-crisp"));
+    expect(
+      document.getElementById(ACTIVE_SKIN_STYLE_ID)?.textContent,
+    ).toContain("--skin-bg-app-scrim-opacity: 0.08;");
+
+    // Window blur pauses playback; focus resumes
+    pauseSpy.mockClear();
+    playSpy.mockClear();
+    await act(async () => {
+      window.dispatchEvent(new Event("blur"));
+    });
+    expect(pauseSpy).toHaveBeenCalled();
+    expect(screen.getByTestId("skin-video-backdrop").dataset.paused).toBe(
+      "true",
+    );
+
+    await act(async () => {
+      window.dispatchEvent(new Event("focus"));
+    });
+    expect(playSpy).toHaveBeenCalled();
+
+    // prefers-reduced-motion pauses video and displays static poster image
+    pauseSpy.mockClear();
+    reduced = true;
+    await act(async () => {
+      for (const listener of changeListeners) listener();
+    });
+    expect(pauseSpy).toHaveBeenCalled();
+    const posterImg = screen.getByTestId(
+      "skin-video-poster",
+    ) as HTMLImageElement;
+    expect(posterImg.getAttribute("src")).toBe(videoBackdropState?.posterUrl);
+
+    // Switching back to default skin revokes video & poster Blob URLs (zero leaks)
+    const videoUrl = videoBackdropState?.srcUrl ?? "";
+    const posterUrl = videoBackdropState?.posterUrl ?? "";
+    await act(async () => {
+      await useSkinsStore.getState().selectSkin("default");
+    });
+    expect(getActiveSkinBlobCount()).toBe(0);
+    expect(revokeObjectURLSpy).toHaveBeenCalledWith(videoUrl);
+    expect(revokeObjectURLSpy).toHaveBeenCalledWith(posterUrl);
+    expect(document.documentElement.dataset.skinBgAppVideo).toBeUndefined();
+    expect(screen.queryByTestId("skin-video-element")).toBeNull();
+
+    view.unmount();
+    playSpy.mockRestore();
+    pauseSpy.mockRestore();
   });
 });

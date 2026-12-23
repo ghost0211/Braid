@@ -28,7 +28,8 @@ use braid_protocol::{
     SaveCustomSkinInput, SkinAssetData, SkinBackgroundConfig, SkinBackgroundFit,
     SkinBackgroundLayer, SkinBackgroundMotionKind, SkinCodeTheme, SkinContrastWarning, SkinDetail,
     SkinDockStyle, SkinFolderStyle, SkinFontFace, SkinIconSlot, SkinManifest, SkinPolarity,
-    SkinProjectRunningEffect, SkinRunningEffect, SkinSettings, SkinSummary, SkinVariants,
+    SkinProjectRunningEffect, SkinRunningEffect, SkinSceneEffect, SkinSceneEffectKind,
+    SkinSettings, SkinSummary, SkinVariants,
 };
 use braid_store::Store;
 use parking_lot::Mutex as SyncMutex;
@@ -59,12 +60,16 @@ pub const MAX_TOTAL_UNCOMPRESSED_BYTES: usize = 25 * 1024 * 1024;
 pub const MAX_ARCHIVE_BYTES: usize = 32 * 1024 * 1024;
 /// Maximum size of a single raster image asset (8 MiB).
 pub const MAX_IMAGE_BYTES: usize = 8 * 1024 * 1024;
+/// Maximum size of a single local looping video wallpaper asset (15 MiB).
+pub const MAX_VIDEO_BYTES: usize = 15 * 1024 * 1024;
 /// Maximum size of a single font asset (10 MiB).
 pub const MAX_FONT_BYTES: usize = 10 * 1024 * 1024;
 /// Maximum size of a single SVG, CSS, or JSON file (512 KiB).
 pub const MAX_SVG_CSS_BYTES: usize = 512 * 1024;
 /// Maximum number of files permitted in a skin package.
 pub const MAX_FILES_IN_PACKAGE: usize = 128;
+/// Maximum number of anchored `background.sceneEffects` entries allowed per skin.
+pub const MAX_SCENE_EFFECTS: usize = 24;
 
 const INTERNAL_META_FILENAME: &str = ".braid-skin-meta.json";
 const MAX_REGISTRY_URLS: usize = 16;
@@ -180,6 +185,7 @@ struct InstalledSkinMeta {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum AssetKind {
     Image,
+    Video,
     Svg,
     Font,
 }
@@ -188,6 +194,7 @@ impl AssetKind {
     fn from_ext(ext: &str) -> Option<Self> {
         match ext {
             "png" | "jpg" | "jpeg" | "webp" | "avif" | "gif" => Some(Self::Image),
+            "webm" | "mp4" => Some(Self::Video),
             "svg" => Some(Self::Svg),
             "woff2" | "ttf" | "otf" => Some(Self::Font),
             _ => None,
@@ -197,10 +204,17 @@ impl AssetKind {
     fn max_bytes(self) -> usize {
         match self {
             Self::Image => MAX_IMAGE_BYTES,
+            Self::Video => MAX_VIDEO_BYTES,
             Self::Svg => MAX_SVG_CSS_BYTES,
             Self::Font => MAX_FONT_BYTES,
         }
     }
+}
+
+fn is_video_asset_path(path: &str) -> bool {
+    file_extension_lower(path)
+        .as_deref()
+        .is_some_and(|ext| AssetKind::from_ext(ext) == Some(AssetKind::Video))
 }
 
 fn mime_for_ext(ext: &str) -> Option<&'static str> {
@@ -210,6 +224,8 @@ fn mime_for_ext(ext: &str) -> Option<&'static str> {
         "webp" => Some("image/webp"),
         "avif" => Some("image/avif"),
         "gif" => Some("image/gif"),
+        "webm" => Some("video/webm"),
+        "mp4" => Some("video/mp4"),
         "svg" => Some("image/svg+xml"),
         "woff2" => Some("font/woff2"),
         "ttf" => Some("font/ttf"),
@@ -1252,7 +1268,7 @@ fn install_validated_files_sync(
                 })?;
                 sanitize_svg(&raw_svg)?.into_bytes()
             }
-            AssetKind::Image | AssetKind::Font => {
+            AssetKind::Image | AssetKind::Video | AssetKind::Font => {
                 validate_binary_magic(&ext, &bytes, &valid_rel)?;
                 bytes
             }
@@ -1853,7 +1869,7 @@ fn validate_preview_or_image_asset(ext: &str, bytes: Vec<u8>, rel: &str) -> Resu
             validate_binary_magic(ext, &bytes, rel)?;
             Ok(bytes)
         }
-        AssetKind::Font => Err(BraidError::new(
+        AssetKind::Font | AssetKind::Video => Err(BraidError::new(
             BraidError::INVALID_PATH,
             format!("Preview asset '{rel}' must be an image."),
         )),
@@ -1865,14 +1881,20 @@ fn select_preview_asset(
     available_files: &HashSet<String>,
 ) -> Option<String> {
     if let Some(bg) = manifest.background.as_ref() {
-        if let Some(asset) = bg.app.as_ref().map(|layer| &layer.asset) {
-            return Some(asset.clone());
-        }
-        if let Some(asset) = bg.conversation.as_ref().map(|layer| &layer.asset) {
-            return Some(asset.clone());
-        }
-        if let Some(asset) = bg.sidebar.as_ref().map(|layer| &layer.asset) {
-            return Some(asset.clone());
+        for layer in [
+            bg.app.as_ref(),
+            bg.conversation.as_ref(),
+            bg.sidebar.as_ref(),
+        ]
+        .into_iter()
+        .flatten()
+        {
+            if let Some(poster) = layer.poster_asset.as_ref() {
+                return Some(poster.clone());
+            }
+            if !is_video_asset_path(&layer.asset) {
+                return Some(layer.asset.clone());
+            }
         }
     }
     for ext in PREVIEW_ASSET_EXTENSIONS {
@@ -1895,6 +1917,8 @@ fn validate_binary_magic(ext: &str, bytes: &[u8], rel: &str) -> Result<()> {
         "webp" => bytes.len() >= 12 && &bytes[..4] == b"RIFF" && &bytes[8..12] == b"WEBP",
         "avif" => bytes.len() >= 12 && &bytes[4..8] == b"ftyp",
         "gif" => bytes.len() >= 6 && (&bytes[..6] == b"GIF87a" || &bytes[..6] == b"GIF89a"),
+        "webm" => bytes.len() >= 4 && &bytes[..4] == b"\x1a\x45\xdf\xa3",
+        "mp4" => bytes.len() >= 12 && &bytes[4..8] == b"ftyp",
         "woff2" => bytes.len() >= 4 && &bytes[..4] == b"wOF2",
         "ttf" => {
             bytes.len() >= 4
@@ -2024,6 +2048,34 @@ fn downgrade_unknown_future_manifest_enums(value: &mut serde_json::Value) {
                 "Downgrading unknown future background.motion.kind by removing motion layer"
             );
             bg.remove("motion");
+        }
+
+        if let Some(scene_effects) = bg
+            .get_mut("sceneEffects")
+            .and_then(serde_json::Value::as_array_mut)
+        {
+            scene_effects.retain(|item| {
+                let unknown_kind = item
+                    .as_object()
+                    .and_then(|obj| obj.get("kind"))
+                    .and_then(serde_json::Value::as_str)
+                    .filter(|kind| {
+                        serde_json::from_value::<SkinSceneEffectKind>(serde_json::Value::String(
+                            (*kind).to_owned(),
+                        ))
+                        .is_err()
+                    });
+                if let Some(kind) = unknown_kind {
+                    warn!(
+                        skin_id = %skin_id,
+                        scene_effect_kind = %kind,
+                        "Skipping unknown future background.sceneEffects[].kind"
+                    );
+                    false
+                } else {
+                    true
+                }
+            });
         }
     }
 
@@ -2236,6 +2288,28 @@ fn validate_and_normalize_manifest(
             }
             bg.motion = Some(motion);
         }
+        if bg.scene_effects.len() > MAX_SCENE_EFFECTS {
+            return Err(BraidError::new(
+                BraidError::CONFLICT,
+                format!(
+                    "background.sceneEffects may declare at most {MAX_SCENE_EFFECTS} effects (received {}).",
+                    bg.scene_effects.len()
+                ),
+            ));
+        }
+        let mut validated_scene_effects = Vec::with_capacity(bg.scene_effects.len());
+        for (idx, effect) in bg.scene_effects.drain(..).enumerate() {
+            validated_scene_effects.push(validate_scene_effect(effect, idx)?);
+        }
+        bg.scene_effects = validated_scene_effects;
+        if let Some(aspect_ratio) = bg.scene_aspect_ratio {
+            validate_range(
+                f64::from(aspect_ratio),
+                0.25,
+                8.0,
+                "background.sceneAspectRatio",
+            )?;
+        }
         manifest.background = Some(bg);
     }
 
@@ -2340,6 +2414,76 @@ fn validate_optional_shiki_theme(raw: Option<String>) -> Result<Option<String>> 
     Ok(Some(trimmed))
 }
 
+fn is_strict_hex_color(raw: &str) -> bool {
+    let trimmed = raw.trim();
+    let Some(hex) = trimmed.strip_prefix('#') else {
+        return false;
+    };
+    matches!(hex.len(), 3 | 4 | 6 | 8) && hex.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
+fn validate_scene_effect(mut effect: SkinSceneEffect, idx: usize) -> Result<SkinSceneEffect> {
+    validate_range(
+        f64::from(effect.x),
+        0.0,
+        1.0,
+        &format!("background.sceneEffects[{idx}].x"),
+    )?;
+    validate_range(
+        f64::from(effect.y),
+        0.0,
+        1.0,
+        &format!("background.sceneEffects[{idx}].y"),
+    )?;
+    if let Some(size) = effect.size {
+        validate_range(
+            f64::from(size),
+            0.01,
+            0.5,
+            &format!("background.sceneEffects[{idx}].size"),
+        )?;
+    }
+    if let Some(intensity) = effect.intensity {
+        validate_range(
+            f64::from(intensity),
+            0.1,
+            1.0,
+            &format!("background.sceneEffects[{idx}].intensity"),
+        )?;
+    }
+    if let Some(speed) = effect.speed {
+        validate_range(
+            f64::from(speed),
+            0.25,
+            2.0,
+            &format!("background.sceneEffects[{idx}].speed"),
+        )?;
+    }
+    if let Some(angle_deg) = effect.angle_deg {
+        validate_range(
+            f64::from(angle_deg),
+            -180.0,
+            180.0,
+            &format!("background.sceneEffects[{idx}].angleDeg"),
+        )?;
+    }
+    if let Some(raw_color) = effect.color.take() {
+        let trimmed = raw_color.trim();
+        if !trimmed.is_empty() {
+            if !is_strict_hex_color(trimmed) {
+                return Err(BraidError::new(
+                    BraidError::INVALID_PATH,
+                    format!(
+                        "background.sceneEffects[{idx}].color must be a valid hex color (received '{trimmed}')."
+                    ),
+                ));
+            }
+            effect.color = Some(trimmed.to_owned());
+        }
+    }
+    Ok(effect)
+}
+
 fn validate_background_layer(
     mut layer: SkinBackgroundLayer,
     available_assets: &HashSet<String>,
@@ -2347,11 +2491,14 @@ fn validate_background_layer(
 ) -> Result<SkinBackgroundLayer> {
     let rel = validate_asset_relative_path(&layer.asset)?;
     let ext = file_extension_lower(&rel).unwrap_or_default();
-    if AssetKind::from_ext(&ext) != Some(AssetKind::Image) {
+    if !matches!(
+        AssetKind::from_ext(&ext),
+        Some(AssetKind::Image | AssetKind::Video)
+    ) {
         return Err(BraidError::new(
             BraidError::INVALID_PATH,
             format!(
-                "background.{layer_name}.asset '{rel}' must be a raster image (.png/.jpg/.webp/.avif/.gif)."
+                "background.{layer_name}.asset '{rel}' must be a raster image (.png/.jpg/.webp/.avif/.gif) or local video (.webm/.mp4)."
             ),
         ));
     }
@@ -2362,6 +2509,30 @@ fn validate_background_layer(
         ));
     }
     layer.asset = rel;
+    if let Some(raw_poster) = layer.poster_asset.take() {
+        let trimmed = raw_poster.trim();
+        if !trimmed.is_empty() {
+            let poster_rel = validate_asset_relative_path(trimmed)?;
+            let poster_ext = file_extension_lower(&poster_rel).unwrap_or_default();
+            if AssetKind::from_ext(&poster_ext) != Some(AssetKind::Image) {
+                return Err(BraidError::new(
+                    BraidError::INVALID_PATH,
+                    format!(
+                        "background.{layer_name}.posterAsset '{poster_rel}' must be a static raster image (.png/.jpg/.webp/.avif/.gif)."
+                    ),
+                ));
+            }
+            if !available_assets.contains(&poster_rel) {
+                return Err(BraidError::new(
+                    BraidError::INVALID_PATH,
+                    format!(
+                        "background.{layer_name}.posterAsset references missing file '{poster_rel}'."
+                    ),
+                ));
+            }
+            layer.poster_asset = Some(poster_rel);
+        }
+    }
     validate_range(
         layer.opacity,
         0.0,
@@ -3422,6 +3593,7 @@ fn has_background_config(bg: Option<&SkinBackgroundConfig>) -> bool {
             || cfg.motion.as_ref().is_some_and(|motion| {
                 !matches!(motion.kind, braid_protocol::SkinBackgroundMotionKind::None)
             })
+            || !cfg.scene_effects.is_empty()
     })
 }
 
@@ -4345,12 +4517,15 @@ mod tests {
                             opacity: 0.3,
                             blur_px: 2.0,
                             scrim_opacity: 0.5,
+                            poster_asset: None,
                         }),
                         sidebar: None,
                         conversation: None,
                         panel_opacity: Some(0.9),
                         panel_blur_px: Some(8.0),
                         motion: None,
+                        scene_effects: vec![],
+                        scene_aspect_ratio: None,
                     }),
                     fonts: vec![],
                     icons: BTreeMap::from([(
@@ -5195,5 +5370,414 @@ mod tests {
         })
         .to_string();
         assert!(install_skin_from_json(&store, &bad_schema).await.is_err());
+    }
+
+    fn minimal_webm() -> Vec<u8> {
+        let mut bytes = vec![0x1A, 0x45, 0xDF, 0xA3, 0x9F, 0x42, 0x86, 0x81, 0x01];
+        bytes.extend_from_slice(&[0x42, 0x82, 0x84, b'w', b'e', b'b', b'm']);
+        bytes
+    }
+
+    fn minimal_mp4() -> Vec<u8> {
+        let mut bytes = Vec::new();
+        bytes.extend_from_slice(&[0x00, 0x00, 0x00, 0x18]);
+        bytes.extend_from_slice(b"ftyp");
+        bytes.extend_from_slice(b"isom");
+        bytes.extend_from_slice(&[0x00, 0x00, 0x02, 0x00]);
+        bytes.extend_from_slice(b"isommp41");
+        bytes
+    }
+
+    #[tokio::test]
+    async fn scene_effects_validate_bounds_color_limit_and_forward_compat_downgrade() {
+        let tmp = tempfile::tempdir().unwrap();
+        let store = Store::open_in(tmp.path().join("store")).await.unwrap();
+        let png = minimal_png();
+
+        // 1. Valid manifest using all 6 scene effect kinds + sceneAspectRatio installs & round-trips.
+        let valid_manifest = serde_json::json!({
+            "schemaVersion": 1,
+            "id": "living-scene-valid",
+            "name": "Living Scene Valid",
+            "variants": { "dark": { "--bg-app": "#0b1320", "--text-primary": "#eef4fb" } },
+            "background": {
+                "app": {
+                    "asset": "assets/bg/scene.png",
+                    "fit": "cover",
+                    "position": "center bottom",
+                    "opacity": 0.92,
+                    "blurPx": 0,
+                    "scrimOpacity": 0.12
+                },
+                "sceneAspectRatio": 1.7778,
+                "sceneEffects": [
+                    { "kind": "flicker", "x": 0.64, "y": 0.75, "size": 0.045, "color": "#ffcf7a", "intensity": 0.8, "speed": 1.1 },
+                    { "kind": "smoke", "x": 0.67, "y": 0.62, "size": 0.06, "color": "#dbe7f5", "intensity": 0.6, "speed": 0.85, "angleDeg": 22.0 },
+                    { "kind": "twinkle", "x": 0.55, "y": 0.08, "size": 0.02, "color": "#fff", "intensity": 0.75, "speed": 0.9 },
+                    { "kind": "glow", "x": 0.67, "y": 0.21, "size": 0.14, "color": "#dbeeff", "intensity": 0.55, "speed": 0.6 },
+                    { "kind": "beam", "x": 0.86, "y": 0.41, "size": 0.28, "color": "#ffe4a8", "intensity": 0.5, "speed": 0.7, "angleDeg": -175.0 },
+                    { "kind": "shimmer", "x": 0.52, "y": 0.82, "size": 0.2, "color": "#8ec5ff", "intensity": 0.45, "speed": 0.8 }
+                ]
+            }
+        })
+        .to_string();
+        let valid_zip = build_zip_bytes(&[
+            ("manifest.json", valid_manifest.as_bytes()),
+            ("assets/bg/scene.png", &png),
+        ]);
+        let summary = install_skin_archive_bytes(&store, valid_zip)
+            .await
+            .expect("valid sceneEffects skin installs");
+        assert!(summary.has_background);
+        let detail = get_skin(&store, "living-scene-valid").await.unwrap();
+        let bg = detail.manifest.background.as_ref().unwrap();
+        assert_eq!(bg.scene_effects.len(), 6);
+        assert_eq!(bg.scene_effects[0].kind, SkinSceneEffectKind::Flicker);
+        assert_eq!(bg.scene_effects[1].kind, SkinSceneEffectKind::Smoke);
+        assert_eq!(bg.scene_effects[1].angle_deg, Some(22.0));
+        assert_eq!(bg.scene_effects[4].kind, SkinSceneEffectKind::Beam);
+        assert_eq!(bg.scene_effects[5].kind, SkinSceneEffectKind::Shimmer);
+        assert!((bg.scene_aspect_ratio.unwrap() - 1.7778).abs() < 1e-4);
+
+        // 2. Exceeding MAX_SCENE_EFFECTS (> 24) is rejected with CONFLICT.
+        let too_many_effects: Vec<serde_json::Value> = (0..=MAX_SCENE_EFFECTS)
+            .map(|i| {
+                serde_json::json!({
+                    "kind": "twinkle",
+                    "x": (i as f32) / 30.0,
+                    "y": 0.2
+                })
+            })
+            .collect();
+        let too_many_json = serde_json::json!({
+            "schemaVersion": 1,
+            "id": "too-many-scene-effects",
+            "name": "Too Many Effects",
+            "variants": { "dark": { "--bg-app": "#111316" } },
+            "background": { "sceneEffects": too_many_effects }
+        })
+        .to_string();
+        let err = install_skin_from_json(&store, &too_many_json)
+            .await
+            .expect_err("> 24 sceneEffects must be rejected");
+        assert_eq!(err.code, BraidError::CONFLICT);
+        assert!(err.message.contains("24"), "{}", err.message);
+
+        // 3. Out-of-range coordinates, sizes, intensity, speed, angleDeg, and aspect ratio rejected.
+        let invalid_cases = [
+            (
+                serde_json::json!({ "kind": "flicker", "x": -0.01, "y": 0.5 }),
+                "sceneEffects[0].x",
+            ),
+            (
+                serde_json::json!({ "kind": "flicker", "x": 1.05, "y": 0.5 }),
+                "sceneEffects[0].x",
+            ),
+            (
+                serde_json::json!({ "kind": "flicker", "x": 0.5, "y": -0.1 }),
+                "sceneEffects[0].y",
+            ),
+            (
+                serde_json::json!({ "kind": "flicker", "x": 0.5, "y": 1.01 }),
+                "sceneEffects[0].y",
+            ),
+            (
+                serde_json::json!({ "kind": "glow", "x": 0.5, "y": 0.5, "size": 0.005 }),
+                "sceneEffects[0].size",
+            ),
+            (
+                serde_json::json!({ "kind": "glow", "x": 0.5, "y": 0.5, "size": 0.55 }),
+                "sceneEffects[0].size",
+            ),
+            (
+                serde_json::json!({ "kind": "glow", "x": 0.5, "y": 0.5, "intensity": 0.05 }),
+                "sceneEffects[0].intensity",
+            ),
+            (
+                serde_json::json!({ "kind": "glow", "x": 0.5, "y": 0.5, "intensity": 1.2 }),
+                "sceneEffects[0].intensity",
+            ),
+            (
+                serde_json::json!({ "kind": "smoke", "x": 0.5, "y": 0.5, "speed": 0.1 }),
+                "sceneEffects[0].speed",
+            ),
+            (
+                serde_json::json!({ "kind": "smoke", "x": 0.5, "y": 0.5, "speed": 2.5 }),
+                "sceneEffects[0].speed",
+            ),
+            (
+                serde_json::json!({ "kind": "beam", "x": 0.5, "y": 0.5, "angleDeg": 185.0 }),
+                "sceneEffects[0].angleDeg",
+            ),
+            (
+                serde_json::json!({ "kind": "beam", "x": 0.5, "y": 0.5, "angleDeg": -181.0 }),
+                "sceneEffects[0].angleDeg",
+            ),
+        ];
+        for (effect_val, expected_field) in invalid_cases {
+            let bad = serde_json::json!({
+                "schemaVersion": 1,
+                "id": "bad-scene-range",
+                "name": "Bad Range",
+                "variants": { "dark": { "--bg-app": "#111316" } },
+                "background": { "sceneEffects": [effect_val] }
+            })
+            .to_string();
+            let err = install_skin_from_json(&store, &bad)
+                .await
+                .expect_err("out-of-range scene effect must fail");
+            assert!(
+                err.message.contains(expected_field),
+                "expected {expected_field}, got: {}",
+                err.message
+            );
+        }
+
+        // 4. Invalid hex colors are strictly rejected.
+        for bad_color in [
+            "red",
+            "#12",
+            "#12345",
+            "#gggggg",
+            "#ffcf7a; background: url(https://evil.example)",
+            "rgb(255, 0, 0)",
+        ] {
+            let bad = serde_json::json!({
+                "schemaVersion": 1,
+                "id": "bad-scene-color",
+                "name": "Bad Color",
+                "variants": { "dark": { "--bg-app": "#111316" } },
+                "background": {
+                    "sceneEffects": [{ "kind": "flicker", "x": 0.5, "y": 0.5, "color": bad_color }]
+                }
+            })
+            .to_string();
+            let err = install_skin_from_json(&store, &bad)
+                .await
+                .expect_err(&format!("expected invalid color '{bad_color}' to fail"));
+            assert!(
+                err.message.contains("valid hex color"),
+                "unexpected error for '{bad_color}': {}",
+                err.message
+            );
+        }
+
+        // 5. Unknown future sceneEffects[].kind degrades gracefully (skipped while keeping known effects).
+        let future_scene_json = serde_json::json!({
+            "schemaVersion": 1,
+            "id": "future-scene-kind",
+            "name": "Future Scene Kind",
+            "variants": { "dark": { "--bg-app": "#111316" } },
+            "background": {
+                "sceneEffects": [
+                    { "kind": "flicker", "x": 0.6, "y": 0.7, "color": "#ffcf7a" },
+                    { "kind": "lightning", "x": 0.3, "y": 0.2, "color": "#ffffff" },
+                    { "kind": "fireflies", "x": 0.4, "y": 0.8 }
+                ]
+            }
+        })
+        .to_string();
+        let downgraded = install_skin_from_json(&store, &future_scene_json)
+            .await
+            .expect("unknown future sceneEffects[].kind should be skipped gracefully");
+        assert!(downgraded.has_background);
+        let detail = get_skin(&store, "future-scene-kind").await.unwrap();
+        let kept = &detail.manifest.background.as_ref().unwrap().scene_effects;
+        assert_eq!(kept.len(), 1);
+        assert_eq!(kept[0].kind, SkinSceneEffectKind::Flicker);
+
+        // Reloading on-disk manifest containing unknown future scene effect kind also degrades cleanly.
+        let disk_manifest = themes_dir_for_store(&store)
+            .join("future-scene-kind")
+            .join("manifest.json");
+        fs::write(&disk_manifest, &future_scene_json).unwrap();
+        let reloaded = get_skin(&store, "future-scene-kind").await.unwrap();
+        assert_eq!(
+            reloaded
+                .manifest
+                .background
+                .as_ref()
+                .unwrap()
+                .scene_effects
+                .len(),
+            1
+        );
+    }
+
+    #[tokio::test]
+    async fn video_wallpapers_validate_magic_size_cap_poster_and_preview_fallback() {
+        let tmp = tempfile::tempdir().unwrap();
+        let store = Store::open_in(tmp.path().join("store")).await.unwrap();
+        let png = minimal_png();
+        let webm = minimal_webm();
+        let mp4 = minimal_mp4();
+
+        // 1. Valid .webm with raster posterAsset installs cleanly and exposes posterAsset as previewAsset.
+        let webm_manifest = serde_json::json!({
+            "schemaVersion": 1,
+            "id": "video-webm-poster",
+            "name": "WebM Loop With Poster",
+            "variants": { "dark": { "--bg-app": "#0b1320", "--text-primary": "#eef4fb" } },
+            "background": {
+                "app": {
+                    "asset": "assets/bg/loop.webm",
+                    "posterAsset": "assets/bg/poster.png",
+                    "fit": "cover",
+                    "position": "center",
+                    "opacity": 0.9,
+                    "blurPx": 0,
+                    "scrimOpacity": 0.16
+                },
+                "panelOpacity": 0.68,
+                "panelBlurPx": 4
+            }
+        })
+        .to_string();
+        let webm_zip = build_zip_bytes(&[
+            ("manifest.json", webm_manifest.as_bytes()),
+            ("assets/bg/loop.webm", &webm),
+            ("assets/bg/poster.png", &png),
+        ]);
+        let webm_summary = install_skin_archive_bytes(&store, webm_zip)
+            .await
+            .expect("valid .webm + poster installs");
+        assert!(webm_summary.has_background);
+        assert_eq!(
+            webm_summary.preview_asset.as_deref(),
+            Some("assets/bg/poster.png")
+        );
+        let read_webm = read_skin_asset(&store, "video-webm-poster", "assets/bg/loop.webm")
+            .await
+            .expect("read installed webm");
+        assert_eq!(read_webm.mime_type, "video/webm");
+        assert_eq!(read_webm.size, webm.len() as u64);
+
+        // 2. Valid .mp4 without posterAsset falls back to root preview.png (never exposing .mp4 as previewAsset).
+        let mp4_manifest = serde_json::json!({
+            "schemaVersion": 1,
+            "id": "video-mp4-fallback",
+            "name": "MP4 Loop Fallback",
+            "variants": { "dark": { "--bg-app": "#0b1320" } },
+            "background": {
+                "app": {
+                    "asset": "assets/bg/loop.mp4",
+                    "fit": "cover",
+                    "opacity": 0.9,
+                    "blurPx": 0,
+                    "scrimOpacity": 0.16
+                }
+            }
+        })
+        .to_string();
+        let mp4_zip = build_zip_bytes(&[
+            ("manifest.json", mp4_manifest.as_bytes()),
+            ("assets/bg/loop.mp4", &mp4),
+            ("preview.png", &png),
+        ]);
+        let mp4_summary = install_skin_archive_bytes(&store, mp4_zip)
+            .await
+            .expect("valid .mp4 with root preview installs");
+        assert_eq!(mp4_summary.preview_asset.as_deref(), Some("preview.png"));
+        let read_mp4 = read_skin_asset(&store, "video-mp4-fallback", "assets/bg/loop.mp4")
+            .await
+            .expect("read installed mp4");
+        assert_eq!(read_mp4.mime_type, "video/mp4");
+
+        // 3. Video without posterAsset or preview image leaves previewAsset as None (no broken <img>).
+        let mp4_no_preview_zip = build_zip_bytes(&[
+            ("manifest.json", mp4_manifest.as_bytes()),
+            ("assets/bg/loop.mp4", &mp4),
+        ]);
+        let mp4_none_summary = install_skin_archive_bytes(&store, mp4_no_preview_zip)
+            .await
+            .expect("video skin without static preview installs");
+        assert!(mp4_none_summary.preview_asset.is_none());
+
+        // 4. Forged .webm and forged .mp4 headers are strictly rejected.
+        let fake_webm_zip = build_zip_bytes(&[
+            ("manifest.json", webm_manifest.as_bytes()),
+            ("assets/bg/loop.webm", b"NOT-AN-EBML-STREAM"),
+            ("assets/bg/poster.png", &png),
+        ]);
+        let err = install_skin_archive_bytes(&store, fake_webm_zip)
+            .await
+            .expect_err("forged webm must be rejected");
+        assert!(err.message.contains("file signature"), "{}", err.message);
+
+        let fake_mp4_zip = build_zip_bytes(&[
+            ("manifest.json", mp4_manifest.as_bytes()),
+            ("assets/bg/loop.mp4", b"\x00\x00\x00\x18NOTFmp42\x00\x00"),
+        ]);
+        let err = install_skin_archive_bytes(&store, fake_mp4_zip)
+            .await
+            .expect_err("forged mp4 must be rejected");
+        assert!(err.message.contains("file signature"), "{}", err.message);
+
+        // 5. Video asset exceeding 15 MiB limit is rejected.
+        let mut oversized_webm = vec![0u8; MAX_VIDEO_BYTES + 1];
+        oversized_webm[..4].copy_from_slice(b"\x1a\x45\xdf\xa3");
+        let oversized_zip = build_zip_bytes(&[
+            (
+                "manifest.json",
+                mp4_manifest.replace("loop.mp4", "big.webm").as_bytes(),
+            ),
+            ("assets/bg/big.webm", &oversized_webm),
+        ]);
+        let err = install_skin_archive_bytes(&store, oversized_zip)
+            .await
+            .expect_err("video > 15 MiB must be rejected");
+        assert_eq!(err.code, BraidError::CONFLICT);
+        assert!(
+            err.message.contains("exceeds size limit"),
+            "{}",
+            err.message
+        );
+
+        // 6. posterAsset referencing a video or missing asset is rejected.
+        let bad_poster_video = serde_json::json!({
+            "schemaVersion": 1,
+            "id": "bad-poster-video",
+            "name": "Bad Poster Video",
+            "variants": { "dark": { "--bg-app": "#0b1320" } },
+            "background": {
+                "app": {
+                    "asset": "assets/bg/loop.mp4",
+                    "posterAsset": "assets/bg/loop.mp4",
+                    "fit": "cover"
+                }
+            }
+        })
+        .to_string();
+        let bad_poster_zip = build_zip_bytes(&[
+            ("manifest.json", bad_poster_video.as_bytes()),
+            ("assets/bg/loop.mp4", &mp4),
+        ]);
+        let err = install_skin_archive_bytes(&store, bad_poster_zip)
+            .await
+            .expect_err("video posterAsset must be rejected");
+        assert!(err.message.contains("posterAsset"), "{}", err.message);
+
+        let missing_poster_manifest = serde_json::json!({
+            "schemaVersion": 1,
+            "id": "missing-poster",
+            "name": "Missing Poster",
+            "variants": { "dark": { "--bg-app": "#0b1320" } },
+            "background": {
+                "app": {
+                    "asset": "assets/bg/loop.mp4",
+                    "posterAsset": "assets/bg/missing.png",
+                    "fit": "cover"
+                }
+            }
+        })
+        .to_string();
+        let missing_poster_zip = build_zip_bytes(&[
+            ("manifest.json", missing_poster_manifest.as_bytes()),
+            ("assets/bg/loop.mp4", &mp4),
+        ]);
+        let err = install_skin_archive_bytes(&store, missing_poster_zip)
+            .await
+            .expect_err("missing posterAsset must be rejected");
+        assert!(err.message.contains("missing file"), "{}", err.message);
     }
 }

@@ -28,4 +28,8 @@ blurPx: number,
 /**
  * Readability scrim overlay opacity (`0.0..=0.9`).
  */
-scrimOpacity: number, };
+scrimOpacity: number, 
+/**
+ * Optional static raster poster asset (`assets/...`) shown before video playback or under reduced motion (contract v1.55).
+ */
+posterAsset?: string | null, };

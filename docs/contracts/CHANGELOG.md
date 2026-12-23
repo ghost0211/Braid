@@ -657,7 +657,7 @@
   - `git_draft_generate(input: GitDraftInput) -> GitDraftResult`（TS：`gitDraftGenerate`）
 - **影响的工作包**：WP-139、协议层 `braid-protocol` / `@braid/protocol-ts`、`braid-core`（独立模块 `git_draft.rs` 与 `core.rs` 薄代理）、Tauri 桌面宿主（`commands/git_draft.rs`、`commands/mod.rs`）与前端 `lib/ipc/{types,tauri,mock}.ts`、`features/changes/{AiGitDraftDialog.tsx, ChangesPanel.tsx, changes.css}` 及 `i18n/{zh-CN,en}.ts`。均为向后兼容追加。
 
-## v1.54 · 2026-12-24 · WP-140 SSH 断网/休眠唤醒重连恢复与超大历史会话尾部分页（兼容追加）
+## v1.54 · 2026-12-23 · WP-140 SSH 断网/休眠唤醒重连恢复与超大历史会话尾部分页（兼容追加）
 
 依据 `02-architecture.md` 第 10 节流程，向后兼容追加 1 个响应 DTO 与 2 个桌面 IPC 命令，保留既有 `task_events(taskId, afterSeq, limit)` 与 `ssh_host_test` 100% 不变，零 SQLite 表结构迁移、零新增第三方依赖。
 
@@ -668,3 +668,18 @@
   - `ssh_host_reconnect(hostId: string) -> SshTestResult`（TS：`sshHostReconnect`；清理陈旧的本地 SSH 连接状态并以 5 秒短超时轻探活后重新完整探测已保存主机，刷新相关远端 Provider 状态；不读写任何凭据文件）。
 - **行为兼容增强**：远端 SSH Agent 进程因网络中断/休眠唤醒异常退出时，持久化可恢复的 `Notice` 并将任务从活动态安全回退 `Idle`（保留 `providerSessionId` 与全部历史），下次发送消息或点击「重连 SSH 主机」/「立即重连」时自动基于既有会话标识恢复。
 - **影响的工作包**：WP-140、`braid-protocol` / `@braid/protocol-ts`、`braid-store`（`events.rs`）、`braid-git`（`ssh.rs`）、`braid-core`（`ssh.rs`、`session.rs`、`core.rs`、`event_bus.rs`）、Tauri 桌面宿主（`commands/{task,ssh,mod}.rs`）与前端 `lib/ipc/{types,tauri,mock}.ts`、`stores/transcript.ts`、`features/conversation/{ConversationView,LoadEarlierBar,SshReconnectBar}.tsx` / `conversation.css` 及 `i18n/{zh-CN,en}.ts`。均为向后兼容追加。
+
+## v1.55 · 2026-12-23 · WP-142 皮肤场景锚点微动效与静音循环视频壁纸（兼容追加）
+
+依据 `02-architecture.md` 第 10 节流程，仅在独立协议模块 `crates/braid-protocol/src/skins.rs` 与 `bin/export-types.rs` 中向后兼容追加场景锚点微动效与视频壁纸封面字段（绝不触碰 `ipc.rs` / `events.rs` / `workflow.rs` / `side_question.rs` / `git_draft.rs`；零 SQLite 迁移、零新增依赖）。
+
+- **动机**：支持声明式像素锁定场景微动效（炉火灯笼摇曳、烟囱炊烟、星芒闪烁、月晕呼吸光、灯塔光束、水面波光）在任意窗口缩放比例下精准锚定 `cover` 壁纸对应像素，同时受控放行静音循环本地视频壁纸（`.webm` / `.mp4`）与静态封面图，并严格落实失焦暂停与 `prefers-reduced-motion` 降级护栏。
+- **新增与扩展 DTO（`crates/braid-protocol/src/skins.rs` → `@braid/protocol-ts`）**：
+  - 新增 `SkinSceneEffectKind`（`"flicker" | "smoke" | "twinkle" | "glow" | "beam" | "shimmer"`）。
+  - 新增 `SkinSceneEffect { kind, x, y, size?, color?, intensity?, speed?, angleDeg? }`（`x`/`y` 为 `0.0..=1.0` 原图归一化坐标，`size` `0.01..=0.5`，`intensity` `0.1..=1.0`，`speed` `0.25..=2.0`，`angleDeg` `-180..=180`，`color` 仅允许安全十六进制色值）。
+  - `SkinBackgroundConfig` 末尾追加可选字段 `sceneEffects?: SkinSceneEffect[]`（上限 24 个，缺省空列表）与 `sceneAspectRatio?: number | null`（原图宽高比，前端同时支持从加载壁纸 `naturalWidth / naturalHeight` 自动兜底）。
+  - `SkinBackgroundLayer` 末尾追加可选可空字段 `posterAsset?: string | null`（视频加载前或减少动态效果时显示的静态光栅封面图，并同步纳入 `SkinSummary.previewAsset` 优先级）。
+- **安全与前向兼容校验（`crates/braid-core/src/skins.rs`）**：
+  - `background.{app,sidebar,conversation}.asset` 扩展放行本地 `.webm`（严格校验 EBML 头 `\x1A\x45\xDF\xA3`）与 `.mp4`（严格校验 ISO BMFF `ftyp` 盒字节 `4..8 == b"ftyp"`），单个视频 `<= 15 MiB`、总皮肤包保持 `<= 25 MiB`，严禁外链与流媒体清单。
+  - 清单前向兼容预处理器对未知未来 `sceneEffects[].kind` 记录 `tracing::warn!` 并优雅跳过，同时严格拦截越界坐标、非法颜色、数量超限与伪造视频文件头。
+- **影响的工作包**：WP-142、`crates/braid-protocol/src/{skins.rs, bin/export-types.rs}`、`packages/protocol-ts`、`crates/braid-core/src/{skins.rs, skin_store.rs}`、前端 `stores/skins.ts`、`features/skins/**`、`i18n/{zh-CN,en}.ts`、`scripts/build-skin-marketplace.mjs` 与官方市场 5 套活场景皮肤。均为向后兼容追加。

@@ -3960,7 +3960,13 @@ export const zhCN = {
   "skins.studio.bg.replace": "更换图片",
   "skins.studio.bg.clear": "清除",
   "skins.studio.bg.empty":
-    "未配置背景图（支持 PNG / JPG / WebP / AVIF / GIF / SVG，光栅 <= 8 MiB、SVG <= 512 KiB）",
+    "未配置背景（支持 PNG / JPG / WebP / AVIF / GIF / SVG，光栅 <= 8 MiB、SVG <= 512 KiB；或静音循环 WebM / MP4 视频 <= 15 MiB）",
+  "skins.studio.bg.videoBadge": "静音循环视频",
+  "skins.studio.bg.posterUpload": "上传静态封面（可选）",
+  "skins.studio.bg.posterReplace": "更换静态封面",
+  "skins.studio.bg.posterClear": "清除封面",
+  "skins.studio.bg.posterHint":
+    "视频加载前、系统开启「减弱动态效果」及皮肤卡片缩略图将优先展示该静态封面。",
   "skins.studio.bg.fit": "填充方式",
   "skins.studio.bg.fitCover": "等比填满（cover）",
   "skins.studio.bg.fitContain": "完整显示（contain）",
@@ -4058,6 +4064,8 @@ export const zhCN = {
     "支持 SVG / PNG / WebP / GIF（光栅单图 <= 8 MiB，SVG <= 512 KiB）；GIF 需具备合法 GIF87a/GIF89a 文件头。",
   "skins.studio.error.invalidGif":
     "文件「{name}」不是有效的 GIF 图片（缺少 GIF87a/GIF89a 文件头）。",
+  "skins.studio.error.invalidVideo":
+    "文件「{name}」不是有效的 WebM / MP4 视频（缺少合法 EBML 或 ftyp 文件头）。",
   "skins.studio.error.packageTooLarge": "皮肤包体总大小超过 25 MiB 上限。",
   "skins.studio.css.label": "受控 custom.css（可选）",
   "skins.studio.css.hint":

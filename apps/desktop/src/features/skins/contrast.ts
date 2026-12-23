@@ -1,9 +1,47 @@
 import type { SkinContrastWarning, SkinVariants } from "@braid/protocol-ts";
 
 export const MAX_IMAGE_BYTES = 8 * 1024 * 1024;
+export const MAX_VIDEO_BYTES = 15 * 1024 * 1024;
 export const MAX_FONT_BYTES = 10 * 1024 * 1024;
 export const MAX_SVG_CSS_BYTES = 512 * 1024;
 export const MAX_TOTAL_SKIN_BYTES = 25 * 1024 * 1024;
+export const MAX_SCENE_EFFECTS = 24;
+
+/** Returns `true` when `path` points to a supported local looping video wallpaper (`.webm` / `.mp4`). */
+export function isVideoAssetPath(path: string | null | undefined): boolean {
+  if (!path) return false;
+  return /\.(webm|mp4)$/i.test(path.trim());
+}
+
+/** Validates the EBML header (`0x1A 0x45 0xDF 0xA3`) required for `.webm` video files. */
+export function hasWebmSignature(bytes: Uint8Array): boolean {
+  return (
+    bytes.length >= 4 &&
+    bytes[0] === 0x1a &&
+    bytes[1] === 0x45 &&
+    bytes[2] === 0xdf &&
+    bytes[3] === 0xa3
+  );
+}
+
+/** Validates the ISO BMFF `ftyp` box signature (`bytes[4..8] == "ftyp"`) required for `.mp4` video files. */
+export function hasMp4Signature(bytes: Uint8Array): boolean {
+  return (
+    bytes.length >= 12 &&
+    bytes[4] === 0x66 &&
+    bytes[5] === 0x74 &&
+    bytes[6] === 0x79 &&
+    bytes[7] === 0x70
+  );
+}
+
+/** Returns `true` for strict 3/4/6/8-digit ASCII hex colors (`#rgb`, `#rgba`, `#rrggbb`, `#rrggbbaa`). */
+export function isStrictHexColor(raw: string | null | undefined): boolean {
+  if (!raw) return false;
+  return /^#([0-9a-fA-F]{3}|[0-9a-fA-F]{4}|[0-9a-fA-F]{6}|[0-9a-fA-F]{8})$/.test(
+    raw.trim(),
+  );
+}
 
 /** Checks whether `id` matches the skin identifier contract `^[a-z0-9][a-z0-9_-]{0,63}$`. */
 export function isValidSkinId(id: string): boolean {
@@ -348,8 +386,11 @@ export function normalizeSafeAssetPath(raw: string): string | null {
   if (parts.some((p) => !p || p === "." || p === "..")) return null;
   const joined = parts.join("/");
   if (!joined.startsWith("assets/")) return null;
-  if (!/\.(png|jpe?g|webp|avif|gif|svg|woff2|ttf|otf)$/i.test(joined))
+  if (
+    !/\.(png|jpe?g|webp|avif|gif|webm|mp4|svg|woff2|ttf|otf)$/i.test(joined)
+  ) {
     return null;
+  }
   return joined;
 }
 

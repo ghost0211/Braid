@@ -148,6 +148,8 @@ export type { SkinRegistryCatalog } from "./SkinRegistryCatalog.js";
 export type { SkinRegistrySource } from "./SkinRegistrySource.js";
 export type { SkinRegistrySourceError } from "./SkinRegistrySourceError.js";
 export type { SkinRunningEffect } from "./SkinRunningEffect.js";
+export type { SkinSceneEffect } from "./SkinSceneEffect.js";
+export type { SkinSceneEffectKind } from "./SkinSceneEffectKind.js";
 export type { SkinSettings } from "./SkinSettings.js";
 export type { SkinSummary } from "./SkinSummary.js";
 export type { SkinVariants } from "./SkinVariants.js";

@@ -2129,6 +2129,32 @@ mod tests {
                         .is_some_and(|css| css.contains("::selection"))
                 );
             }
+            if matches!(
+                id.as_str(),
+                "winter-snow"
+                    | "midnight-sakura"
+                    | "old-town-water"
+                    | "harbor-dusk"
+                    | "cosmic-nebula"
+            ) {
+                assert_eq!(
+                    summary.version, "2.1.0",
+                    "{id} should be upgraded to v2.1.0"
+                );
+                let bg = detail
+                    .manifest
+                    .background
+                    .as_ref()
+                    .expect("living scene skin must have background");
+                assert!(
+                    !bg.scene_effects.is_empty(),
+                    "{id} must define sceneEffects"
+                );
+                assert!(
+                    bg.scene_aspect_ratio.is_some(),
+                    "{id} must define sceneAspectRatio"
+                );
+            }
         }
         assert!(
             hd_webp_count >= 30,

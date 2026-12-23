@@ -4153,7 +4153,13 @@ export const en: Record<MessageKey, string> = {
   "skins.studio.bg.replace": "Replace Image",
   "skins.studio.bg.clear": "Clear",
   "skins.studio.bg.empty":
-    "No wallpaper set (PNG / JPG / WebP / AVIF / GIF / SVG; raster <= 8 MiB, SVG <= 512 KiB)",
+    "No wallpaper set (PNG / JPG / WebP / AVIF / GIF / SVG: raster <= 8 MiB, SVG <= 512 KiB; or muted looping WebM / MP4 video <= 15 MiB)",
+  "skins.studio.bg.videoBadge": "Looping Video",
+  "skins.studio.bg.posterUpload": "Upload Poster (Optional)",
+  "skins.studio.bg.posterReplace": "Replace Poster",
+  "skins.studio.bg.posterClear": "Clear Poster",
+  "skins.studio.bg.posterHint":
+    "Shown before video playback, under Reduced Motion, and as the installed skin card thumbnail.",
   "skins.studio.bg.fit": "Fit",
   "skins.studio.bg.fitCover": "Cover",
   "skins.studio.bg.fitContain": "Contain",
@@ -4252,6 +4258,8 @@ export const en: Record<MessageKey, string> = {
     "Supports SVG / PNG / WebP / GIF (raster <= 8 MiB per image, SVG <= 512 KiB); GIF files must carry a valid GIF87a/GIF89a header.",
   "skins.studio.error.invalidGif":
     'File "{name}" is not a valid GIF image (missing GIF87a/GIF89a header).',
+  "skins.studio.error.invalidVideo":
+    'File "{name}" is not a valid WebM / MP4 video (missing EBML or ftyp header).',
   "skins.studio.error.packageTooLarge":
     "The skin package exceeds the 25 MiB total size limit.",
   "skins.studio.css.label": "Controlled custom.css (optional)",

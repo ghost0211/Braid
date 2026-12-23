@@ -3,8 +3,8 @@
   "id": "cosmic-nebula",
   "name": "Cosmic Nebula",
   "author": "Orbit Atelier",
-  "version": "2.0.0",
-  "description": "Deep-space observatory view: magenta and teal nebula clouds, a dense twinkling starfield, a ringed gas giant and a passing comet, with violet glass panels.",
+  "version": "2.1.0",
+  "description": "Deep-space observatory view: magenta and teal nebula clouds, twinkling bright stars, a glowing comet coma and ringed gas giant, with violet glass panels.",
   "tags": [
     "dark",
     "background",
@@ -90,7 +90,109 @@
       "kind": "particles",
       "intensity": 0.5,
       "speed": 0.4
-    }
+    },
+    "sceneAspectRatio": 1.7778,
+    "sceneEffects": [
+      {
+        "kind": "glow",
+        "x": 0.2545,
+        "y": 0.2665,
+        "size": 0.078,
+        "color": "#a8efff",
+        "intensity": 0.74,
+        "speed": 0.75
+      },
+      {
+        "kind": "glow",
+        "x": 0.688,
+        "y": 0.662,
+        "size": 0.145,
+        "color": "#a2dcff",
+        "intensity": 0.42,
+        "speed": 0.45
+      },
+      {
+        "kind": "twinkle",
+        "x": 0.5635,
+        "y": 0.1343,
+        "size": 0.024,
+        "color": "#fff4dc",
+        "intensity": 0.88,
+        "speed": 0.85
+      },
+      {
+        "kind": "twinkle",
+        "x": 0.4349,
+        "y": 0.4676,
+        "size": 0.02,
+        "color": "#f2e4ff",
+        "intensity": 0.82,
+        "speed": 0.94
+      },
+      {
+        "kind": "twinkle",
+        "x": 0.9135,
+        "y": 0.4796,
+        "size": 0.022,
+        "color": "#dceeff",
+        "intensity": 0.84,
+        "speed": 0.78
+      },
+      {
+        "kind": "twinkle",
+        "x": 0.243,
+        "y": 0.476,
+        "size": 0.02,
+        "color": "#ffe6d4",
+        "intensity": 0.78,
+        "speed": 0.9
+      },
+      {
+        "kind": "twinkle",
+        "x": 0.1021,
+        "y": 0.2944,
+        "size": 0.018,
+        "color": "#d8ecff",
+        "intensity": 0.76,
+        "speed": 0.82
+      },
+      {
+        "kind": "twinkle",
+        "x": 0.8417,
+        "y": 0.1204,
+        "size": 0.018,
+        "color": "#f0e4ff",
+        "intensity": 0.76,
+        "speed": 0.96
+      },
+      {
+        "kind": "twinkle",
+        "x": 0.3531,
+        "y": 0.2731,
+        "size": 0.017,
+        "color": "#ffe2b8",
+        "intensity": 0.74,
+        "speed": 0.86
+      },
+      {
+        "kind": "twinkle",
+        "x": 0.924,
+        "y": 0.2324,
+        "size": 0.017,
+        "color": "#d4ecff",
+        "intensity": 0.72,
+        "speed": 0.76
+      },
+      {
+        "kind": "twinkle",
+        "x": 0.5563,
+        "y": 0.6787,
+        "size": 0.016,
+        "color": "#e8dcff",
+        "intensity": 0.72,
+        "speed": 0.92
+      }
+    ]
   },
   "fonts": [],
   "icons": {

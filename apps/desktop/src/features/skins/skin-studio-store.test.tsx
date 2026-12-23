@@ -33,6 +33,14 @@ const WOFF2_BYTES = new TextEncoder().encode("wOF2\x00\x01\x00\x00testfont");
 const SVG_BYTES = new TextEncoder().encode(
   '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8" stroke="currentColor"/></svg>',
 );
+const WEBM_BYTES = Uint8Array.from([
+  0x1a, 0x45, 0xdf, 0xa3, 0x9f, 0x42, 0x86, 0x81, 0x01, 0x42, 0x82, 0x84, 0x77,
+  0x65, 0x62, 0x6d,
+]);
+const MP4_BYTES = Uint8Array.from([
+  0x00, 0x00, 0x00, 0x18, 0x66, 0x74, 0x79, 0x70, 0x69, 0x73, 0x6f, 0x6d, 0x00,
+  0x00, 0x02, 0x00,
+]);
 
 function assertAllIconButtonsAccessible(container: HTMLElement) {
   const buttons = container.querySelectorAll<HTMLButtonElement>("button");
@@ -706,14 +714,26 @@ describe("WP-122 Visual Theme Studio & Online Community Skin Store", () => {
       "gruvbox-dark-medium",
     );
 
-    // WP-135 + HD upgrade: live snowfall skin installs from the store as v2.0.0 with
-    // HD WebP artwork, native `snow` motion kind, lighter default panel blur, and folderRunning slot.
+    // WP-135 + WP-142 living-scene upgrade: winter-snow installs as v2.1.0 with
+    // HD WebP artwork, native `snow` motion kind, pixel-locked sceneEffects, and folderRunning slot.
     const winterEntry = catalog.entries.find(
       (entry) => entry.id === "winter-snow",
     );
-    expect(winterEntry?.version).toBe("2.0.0");
+    expect(winterEntry?.version).toBe("2.1.0");
     expect(winterEntry?.minAppVersion).toBe("0.7.5");
     expect(winterEntry?.tags).toContain("hd");
+
+    for (const livingId of [
+      "winter-snow",
+      "midnight-sakura",
+      "old-town-water",
+      "harbor-dusk",
+      "cosmic-nebula",
+    ]) {
+      const livingEntry = catalog.entries.find((e) => e.id === livingId);
+      expect(livingEntry?.version).toBe("2.1.0");
+      expect(livingEntry?.tags).toContain("hd");
+    }
 
     const hdSkins = catalog.entries.filter((entry) =>
       entry.tags.includes("hd"),
@@ -750,7 +770,7 @@ describe("WP-122 Visual Theme Studio & Online Community Skin Store", () => {
         "winter-snow",
       );
       expect(installed.id).toBe("winter-snow");
-      expect(installed.version).toBe("2.0.0");
+      expect(installed.version).toBe("2.1.0");
       expect(installed.hasBackground).toBe(true);
       expect(installed.hasIcons).toBe(true);
       await useSkinsStore.getState().load();
@@ -758,6 +778,9 @@ describe("WP-122 Visual Theme Studio & Online Community Skin Store", () => {
     });
     expect(document.documentElement.dataset.skin).toBe("winter-snow");
     expect(document.documentElement.dataset.skinBgMotion).toBe("snow");
+    expect(
+      useSkinsStore.getState().sceneBackdrop?.effects.length,
+    ).toBeGreaterThanOrEqual(10);
     expect(
       document.getElementById(ACTIVE_SKIN_STYLE_ID)?.textContent,
     ).toContain("--skin-panel-blur: 4px;");
@@ -1203,5 +1226,95 @@ describe("WP-122 Visual Theme Studio & Online Community Skin Store", () => {
       within(futureCard).getByTestId("remote-min-version-future-nebula")
         .textContent,
     ).toContain("Requires Braid v99.0.0+");
+  });
+
+  test("Skin Studio validates WebM/MP4 magic headers & 15 MiB limit, live-previews video wallpaper with poster, and rolls back cleanly on cancel", async () => {
+    render(
+      <TooltipProvider delayDuration={0}>
+        <SkinsSection />
+        <ToastViewport />
+      </TooltipProvider>,
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: "新建皮肤" }));
+    const dialog = await screen.findByRole("dialog");
+
+    // Switch to Wallpapers tab
+    fireEvent.click(within(dialog).getByRole("tab", { name: "背景图片" }));
+    const bgInput = within(dialog).getByTestId(
+      "bg-upload-input-app",
+    ) as HTMLInputElement;
+    expect(bgInput.getAttribute("accept")).toContain(".webm");
+    expect(bgInput.getAttribute("accept")).toContain(".mp4");
+
+    // 1. Forged .webm without EBML magic header is rejected with explicit error.
+    const fakeWebm = new File(
+      [new Uint8Array([0x00, 0x11, 0x22, 0x33])],
+      "fake.webm",
+      {
+        type: "video/webm",
+      },
+    );
+    fireEvent.change(bgInput, { target: { files: [fakeWebm] } });
+    await waitFor(() => {
+      expect(within(dialog).getByRole("alert").textContent).toContain("EBML");
+    });
+    expect(useSkinsStore.getState().videoBackdrop).toBeNull();
+
+    // 2. Forged .mp4 without ftyp box signature is rejected.
+    const fakeMp4 = new File([new Uint8Array(16).fill(0x41)], "forged.mp4", {
+      type: "video/mp4",
+    });
+    fireEvent.change(bgInput, { target: { files: [fakeMp4] } });
+    await waitFor(() => {
+      expect(within(dialog).getByRole("alert").textContent).toContain("ftyp");
+    });
+
+    // 3. Oversized video (> 15 MiB) is rejected before reading bytes.
+    const oversizedMp4 = new File([MP4_BYTES], "huge.mp4", {
+      type: "video/mp4",
+    });
+    Object.defineProperty(oversizedMp4, "size", {
+      value: 15 * 1024 * 1024 + 1,
+    });
+    fireEvent.change(bgInput, { target: { files: [oversizedMp4] } });
+    await waitFor(() => {
+      expect(within(dialog).getByRole("alert").textContent).toContain("15 MiB");
+    });
+
+    // 4. Valid .webm passes magic & size checks, triggers live video preview, and accepts static poster.
+    const validWebm = new File([WEBM_BYTES], "aurora-loop.webm", {
+      type: "video/webm",
+    });
+    fireEvent.change(bgInput, { target: { files: [validWebm] } });
+    await waitFor(() => {
+      expect(within(dialog).getByTestId("bg-video-badge-app")).toBeTruthy();
+      expect(useSkinsStore.getState().videoBackdrop?.mimeType).toBe(
+        "video/webm",
+      );
+      expect(document.documentElement.dataset.skinBgAppVideo).toBe("true");
+    });
+
+    const posterInput = within(dialog).getByTestId(
+      "bg-poster-input-app",
+    ) as HTMLInputElement;
+    const validPoster = new File([PNG_BYTES], "poster.png", {
+      type: "image/png",
+    });
+    fireEvent.change(posterInput, { target: { files: [validPoster] } });
+    await waitFor(() => {
+      expect(useSkinsStore.getState().videoBackdrop?.posterUrl).toMatch(
+        /^blob:braid-studio-test\//,
+      );
+    });
+
+    // 5. Cancelling Studio restores original default skin and revokes all preview Blob URLs cleanly.
+    fireEvent.click(within(dialog).getByRole("button", { name: "取消" }));
+    await waitFor(() => {
+      expect(useSkinsStore.getState().videoBackdrop).toBeNull();
+      expect(document.documentElement.dataset.skin).toBe("default");
+      expect(document.documentElement.dataset.skinBgAppVideo).toBeUndefined();
+      expect(getActiveSkinBlobCount()).toBe(0);
+    });
   });
 });

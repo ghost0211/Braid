@@ -7,8 +7,8 @@
       "id": "midnight-sakura",
       "name": "Midnight Sakura",
       "author": "Braid Community",
-      "version": "2.0.0",
-      "description": "Soft plum dark workspace with subtle sakura glow and frosted glass accents.",
+      "version": "2.1.0",
+      "description": "Soft plum moonlit sakura garden with a warm flickering stone lantern, gentle pond shimmer, drifting petals, and frosted glass accents.",
       "tags": [
         "dark",
         "background",
@@ -27,9 +27,9 @@
         "#4ade80"
       ],
       "previewImageUrl": "https://raw.githubusercontent.com/ghost0211/Braid/main/marketplace/previews/midnight-sakura.png",
-      "downloadUrl": "https://raw.githubusercontent.com/ghost0211/Braid/main/marketplace/packages/midnight-sakura-2.0.0.braid-skin",
-      "sha256": "dd8360e0cf2132d6c6d198daa4e6ae18cd604435c9316da2b1963ea56adfdb01",
-      "sizeBytes": 191992,
+      "downloadUrl": "https://raw.githubusercontent.com/ghost0211/Braid/main/marketplace/packages/midnight-sakura-2.1.0.braid-skin",
+      "sha256": "0947b165af2839556628fcb12ac98c1b2e21fd5d6b6aa49847689e6498c50421",
+      "sizeBytes": 192261,
       "minAppVersion": "0.6.0"
     },
     {
@@ -589,8 +589,8 @@
       "id": "old-town-water",
       "name": "Old Town Water",
       "author": "Canal Studio",
-      "version": "2.0.0",
-      "description": "Stone bridge, whitewashed walls, dark tiled eaves, and willow-lined canal reflections lit by warm lanterns.",
+      "version": "2.1.0",
+      "description": "Stone bridge, whitewashed walls, dark tiled eaves, flickering Jiangnan eaves lanterns, and shimmering willow-lined canal reflections.",
       "tags": [
         "dark",
         "light",
@@ -611,9 +611,9 @@
         "#7dd3fc"
       ],
       "previewImageUrl": "https://raw.githubusercontent.com/ghost0211/Braid/main/marketplace/previews/old-town-water.png",
-      "downloadUrl": "https://raw.githubusercontent.com/ghost0211/Braid/main/marketplace/packages/old-town-water-2.0.0.braid-skin",
-      "sha256": "307fd30b49537152bc3e6a9aab7425f36717a52fd39477dbb9e3df4870bff42e",
-      "sizeBytes": 221258,
+      "downloadUrl": "https://raw.githubusercontent.com/ghost0211/Braid/main/marketplace/packages/old-town-water-2.1.0.braid-skin",
+      "sha256": "1037a3f019da673153ce1ee4e9767f7627b8db3097db75106173c9f8afaaed3d",
+      "sizeBytes": 221573,
       "minAppVersion": "0.6.0"
     },
     {
@@ -651,8 +651,8 @@
       "id": "harbor-dusk",
       "name": "Harbor Dusk",
       "author": "Lagoon Studio",
-      "version": "2.0.0",
-      "description": "Pastel hillside harbor glowing at dusk with a striped lighthouse, sailboats, calm waves, and sunset reflections.",
+      "version": "2.1.0",
+      "description": "Pastel hillside harbor glowing at dusk with a sweeping lighthouse beacon, warm village windows, calm shimmering waves, and sunset reflections.",
       "tags": [
         "dark",
         "light",
@@ -673,9 +673,9 @@
         "#7dd3fc"
       ],
       "previewImageUrl": "https://raw.githubusercontent.com/ghost0211/Braid/main/marketplace/previews/harbor-dusk.png",
-      "downloadUrl": "https://raw.githubusercontent.com/ghost0211/Braid/main/marketplace/packages/harbor-dusk-2.0.0.braid-skin",
-      "sha256": "1e88846c5f7d8d06a9e91413b13868417374708ed29a54925f1a9a711ef5c211",
-      "sizeBytes": 131765,
+      "downloadUrl": "https://raw.githubusercontent.com/ghost0211/Braid/main/marketplace/packages/harbor-dusk-2.1.0.braid-skin",
+      "sha256": "670a47bd128837f3ecbf1429d706757d5fcde4d39b2004579ef70b45e79176dd",
+      "sizeBytes": 132047,
       "minAppVersion": "0.6.0"
     },
     {
@@ -894,8 +894,8 @@
       "id": "cosmic-nebula",
       "name": "Cosmic Nebula",
       "author": "Orbit Atelier",
-      "version": "2.0.0",
-      "description": "Deep-space observatory view: magenta and teal nebula clouds, a dense twinkling starfield, a ringed gas giant and a passing comet, with violet glass panels.",
+      "version": "2.1.0",
+      "description": "Deep-space observatory view: magenta and teal nebula clouds, twinkling bright stars, a glowing comet coma and ringed gas giant, with violet glass panels.",
       "tags": [
         "dark",
         "background",
@@ -915,17 +915,17 @@
         "#67e8f9"
       ],
       "previewImageUrl": "https://raw.githubusercontent.com/ghost0211/Braid/main/marketplace/previews/cosmic-nebula.png",
-      "downloadUrl": "https://raw.githubusercontent.com/ghost0211/Braid/main/marketplace/packages/cosmic-nebula-2.0.0.braid-skin",
-      "sha256": "ee2bbedb4d28d4e059f6ab6769b5d1862b6df85683238e841f2ce766f73f3c82",
-      "sizeBytes": 143395,
+      "downloadUrl": "https://raw.githubusercontent.com/ghost0211/Braid/main/marketplace/packages/cosmic-nebula-2.1.0.braid-skin",
+      "sha256": "7351da96d495da08af09aab04d0aa1518f73e16d6a2d051f8c4723865d735074",
+      "sizeBytes": 143729,
       "minAppVersion": "0.6.0"
     },
     {
       "id": "winter-snow",
       "name": "Winter Snowfall",
       "author": "Snowfield Studio",
-      "version": "2.0.0",
-      "description": "Blue-hour winter valley with snow-laden pines, a warm-lit cabin and moonlit drifts, plus a live three-layer parallax snowfall that sways in the wind.",
+      "version": "2.1.0",
+      "description": "Blue-hour winter valley with snow-laden pines, a warm-lit cabin with flickering windows and curling chimney smoke, moonlit drifts, twinkling stars, and live three-layer parallax snowfall.",
       "tags": [
         "dark",
         "light",
@@ -946,9 +946,9 @@
         "#ffcf7a"
       ],
       "previewImageUrl": "https://raw.githubusercontent.com/ghost0211/Braid/main/marketplace/previews/winter-snow.png",
-      "downloadUrl": "https://raw.githubusercontent.com/ghost0211/Braid/main/marketplace/packages/winter-snow-2.0.0.braid-skin",
-      "sha256": "e89fc7ebd036e27a60c42c4bc4070552cca1843f582ab4aa0f1f4de3443fe1e5",
-      "sizeBytes": 186012,
+      "downloadUrl": "https://raw.githubusercontent.com/ghost0211/Braid/main/marketplace/packages/winter-snow-2.1.0.braid-skin",
+      "sha256": "5c12aa2aae521439ba28df548a45ba5749e13374007d94fd5c23fd6ac9361134",
+      "sizeBytes": 186426,
       "minAppVersion": "0.7.5"
     }
   ]

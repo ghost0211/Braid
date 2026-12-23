@@ -3,8 +3,8 @@
   "id": "old-town-water",
   "name": "Old Town Water",
   "author": "Canal Studio",
-  "version": "2.0.0",
-  "description": "Stone bridge, whitewashed walls, dark tiled eaves, and willow-lined canal reflections lit by warm lanterns.",
+  "version": "2.1.0",
+  "description": "Stone bridge, whitewashed walls, dark tiled eaves, flickering Jiangnan eaves lanterns, and shimmering willow-lined canal reflections.",
   "tags": [
     "dark",
     "light",
@@ -139,7 +139,118 @@
       "kind": "ripples",
       "intensity": 0.4,
       "speed": 0.6
-    }
+    },
+    "sceneAspectRatio": 1.7778,
+    "sceneEffects": [
+      {
+        "kind": "flicker",
+        "x": 0.148,
+        "y": 0.44,
+        "size": 0.052,
+        "color": "#ffbf69",
+        "intensity": 0.8,
+        "speed": 0.96
+      },
+      {
+        "kind": "flicker",
+        "x": 0.314,
+        "y": 0.309,
+        "size": 0.038,
+        "color": "#ffc675",
+        "intensity": 0.74,
+        "speed": 1.04
+      },
+      {
+        "kind": "flicker",
+        "x": 0.318,
+        "y": 0.474,
+        "size": 0.042,
+        "color": "#ffbf69",
+        "intensity": 0.78,
+        "speed": 0.9
+      },
+      {
+        "kind": "flicker",
+        "x": 0.344,
+        "y": 0.473,
+        "size": 0.036,
+        "color": "#ffc675",
+        "intensity": 0.72,
+        "speed": 1.08
+      },
+      {
+        "kind": "flicker",
+        "x": 0.807,
+        "y": 0.286,
+        "size": 0.04,
+        "color": "#ffc675",
+        "intensity": 0.74,
+        "speed": 0.94
+      },
+      {
+        "kind": "flicker",
+        "x": 0.732,
+        "y": 0.345,
+        "size": 0.034,
+        "color": "#ffbf69",
+        "intensity": 0.7,
+        "speed": 1.02
+      },
+      {
+        "kind": "flicker",
+        "x": 0.774,
+        "y": 0.495,
+        "size": 0.042,
+        "color": "#ffbf69",
+        "intensity": 0.78,
+        "speed": 0.98
+      },
+      {
+        "kind": "flicker",
+        "x": 0.905,
+        "y": 0.489,
+        "size": 0.054,
+        "color": "#ffbf69",
+        "intensity": 0.82,
+        "speed": 0.88
+      },
+      {
+        "kind": "shimmer",
+        "x": 0.555,
+        "y": 0.695,
+        "size": 0.17,
+        "color": "#9fd6e6",
+        "intensity": 0.46,
+        "speed": 0.7
+      },
+      {
+        "kind": "shimmer",
+        "x": 0.355,
+        "y": 0.86,
+        "size": 0.16,
+        "color": "#f5c27a",
+        "intensity": 0.48,
+        "speed": 0.66
+      },
+      {
+        "kind": "shimmer",
+        "x": 0.525,
+        "y": 0.82,
+        "size": 0.2,
+        "color": "#8fd0de",
+        "intensity": 0.42,
+        "speed": 0.62
+      },
+      {
+        "kind": "shimmer",
+        "x": 0.715,
+        "y": 0.815,
+        "size": 0.16,
+        "color": "#f5c27a",
+        "intensity": 0.48,
+        "speed": 0.74
+      }
+    ]
   },
   "fonts": [],
   "icons": {

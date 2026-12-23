@@ -15,6 +15,7 @@ import type {
   SkinPolarity,
   SkinProjectRunningEffect,
   SkinRunningEffect,
+  SkinSceneEffect,
   SkinSettings,
   SkinSummary,
 } from "@braid/protocol-ts";
@@ -59,12 +60,16 @@ import {
   computeSkinContrastWarnings,
   DEFAULT_DARK_TOKENS,
   DEFAULT_LIGHT_TOKENS,
+  hasMp4Signature,
+  hasWebmSignature,
   inspectCustomCssIssues,
   isValidSkinId,
+  isVideoAssetPath,
   MAX_FONT_BYTES,
   MAX_IMAGE_BYTES,
   MAX_SVG_CSS_BYTES,
   MAX_TOTAL_SKIN_BYTES,
+  MAX_VIDEO_BYTES,
   parseHexRgb,
 } from "./contrast";
 import { buildSkinSummary, isBuiltinSkinId } from "./presets";
@@ -264,6 +269,8 @@ interface StudioDraft {
   motionKind: SkinBackgroundMotionKind;
   motionIntensity: number;
   motionSpeed: number;
+  sceneEffects: SkinSceneEffect[];
+  sceneAspectRatio: number | null;
   customCss: string;
 }
 
@@ -341,6 +348,8 @@ function createInitialDraft(
       motionKind: "none",
       motionIntensity: 0.5,
       motionSpeed: 1,
+      sceneEffects: [],
+      sceneAspectRatio: null,
       customCss: "",
     };
   }
@@ -392,6 +401,10 @@ function createInitialDraft(
     motionKind: m.background?.motion?.kind ?? "none",
     motionIntensity: m.background?.motion?.intensity ?? 0.5,
     motionSpeed: m.background?.motion?.speed ?? 1,
+    sceneEffects: (m.background?.sceneEffects ?? []).map((item) => ({
+      ...item,
+    })),
+    sceneAspectRatio: m.background?.sceneAspectRatio ?? null,
     customCss: baseDetail.customCss ?? "",
   };
 }
@@ -443,8 +456,14 @@ function buildManifestFromDraft(draft: StudioDraft): SkinManifest {
           speed: draft.motionSpeed,
         }
       : null;
+  const hasSceneEffects = draft.sceneEffects.length > 0;
   const background: SkinBackgroundConfig | null =
-    draft.bgApp || draft.bgSidebar || draft.bgConversation || hasGlass || motion
+    draft.bgApp ||
+    draft.bgSidebar ||
+    draft.bgConversation ||
+    hasGlass ||
+    motion ||
+    hasSceneEffects
       ? {
           app: draft.bgApp,
           sidebar: draft.bgSidebar,
@@ -452,6 +471,11 @@ function buildManifestFromDraft(draft: StudioDraft): SkinManifest {
           panelOpacity: hasGlass ? draft.panelOpacity : null,
           panelBlurPx: hasGlass ? draft.panelBlurPx : null,
           motion,
+          sceneEffects: hasSceneEffects ? draft.sceneEffects : undefined,
+          sceneAspectRatio:
+            hasSceneEffects && draft.sceneAspectRatio !== null
+              ? draft.sceneAspectRatio
+              : null,
         }
       : null;
 
@@ -561,6 +585,10 @@ function mimeFromExt(ext: string): string {
       return "image/avif";
     case "gif":
       return "image/gif";
+    case "webm":
+      return "video/webm";
+    case "mp4":
+      return "video/mp4";
     case "svg":
       return "image/svg+xml";
     case "woff2":
@@ -860,18 +888,36 @@ export function SkinStudioDialog({
     setUploadError(null);
 
     const ext = fileExtLower(file.name);
-    if (!["png", "jpg", "jpeg", "webp", "avif", "gif", "svg"].includes(ext)) {
+    const isVideo = ext === "webm" || ext === "mp4";
+    if (
+      ![
+        "png",
+        "jpg",
+        "jpeg",
+        "webp",
+        "avif",
+        "gif",
+        "svg",
+        "webm",
+        "mp4",
+      ].includes(ext)
+    ) {
       setUploadError(
         t("skins.studio.error.unsupportedFile", { name: file.name }),
       );
       return;
     }
-    const maxBytes = ext === "svg" ? MAX_SVG_CSS_BYTES : MAX_IMAGE_BYTES;
+    const maxBytes = isVideo
+      ? MAX_VIDEO_BYTES
+      : ext === "svg"
+        ? MAX_SVG_CSS_BYTES
+        : MAX_IMAGE_BYTES;
+    const limitLabel = isVideo ? "15 MiB" : ext === "svg" ? "512 KiB" : "8 MiB";
     if (file.size > maxBytes) {
       setUploadError(
         t("skins.studio.error.fileTooLarge", {
           name: file.name,
-          limit: ext === "svg" ? "512 KiB" : "8 MiB",
+          limit: limitLabel,
         }),
       );
       return;
@@ -879,8 +925,29 @@ export function SkinStudioDialog({
 
     try {
       const bytes = await readFileBytes(file);
+      if (bytes.byteLength > maxBytes) {
+        setUploadError(
+          t("skins.studio.error.fileTooLarge", {
+            name: file.name,
+            limit: limitLabel,
+          }),
+        );
+        return;
+      }
       if (ext === "gif" && !hasGifSignature(bytes)) {
         setUploadError(t("skins.studio.error.invalidGif", { name: file.name }));
+        return;
+      }
+      if (ext === "webm" && !hasWebmSignature(bytes)) {
+        setUploadError(
+          t("skins.studio.error.invalidVideo", { name: file.name }),
+        );
+        return;
+      }
+      if (ext === "mp4" && !hasMp4Signature(bytes)) {
+        setUploadError(
+          t("skins.studio.error.invalidVideo", { name: file.name }),
+        );
         return;
       }
       const dataBase64 = bytesToBase64(bytes);
@@ -889,7 +956,7 @@ export function SkinStudioDialog({
         relativePath,
         mimeType: mimeFromExt(ext),
         dataBase64,
-        size: file.size,
+        size: bytes.byteLength,
       };
       setInlineAssets((prev) => {
         const next = new Map(prev);
@@ -907,9 +974,10 @@ export function SkinStudioDialog({
           asset: relativePath,
           fit: current?.fit ?? "cover",
           position: current?.position ?? "center",
-          opacity: current?.opacity ?? 0.8,
+          opacity: current?.opacity ?? 0.85,
           blurPx: current?.blurPx ?? 0,
-          scrimOpacity: current?.scrimOpacity ?? 0.25,
+          scrimOpacity: current?.scrimOpacity ?? 0.2,
+          posterAsset: isVideo ? (current?.posterAsset ?? null) : null,
         };
         if (layerKey === "app") {
           return {
@@ -925,6 +993,57 @@ export function SkinStudioDialog({
         if (layerKey === "sidebar") return { ...prev, bgSidebar: nextLayer };
         return { ...prev, bgConversation: nextLayer };
       });
+    } catch (error) {
+      reportError(error);
+    }
+  };
+
+  const handleBgPosterUpload = async (
+    layerKey: BgLayerKey,
+    event: ChangeEvent<HTMLInputElement>,
+  ) => {
+    const file = event.target.files?.[0];
+    event.target.value = "";
+    if (!file) return;
+    setUploadError(null);
+
+    const ext = fileExtLower(file.name);
+    if (!["png", "jpg", "jpeg", "webp", "avif", "gif"].includes(ext)) {
+      setUploadError(
+        t("skins.studio.error.unsupportedFile", { name: file.name }),
+      );
+      return;
+    }
+    if (file.size > MAX_IMAGE_BYTES) {
+      setUploadError(
+        t("skins.studio.error.fileTooLarge", {
+          name: file.name,
+          limit: "8 MiB",
+        }),
+      );
+      return;
+    }
+
+    try {
+      const bytes = await readFileBytes(file);
+      if (ext === "gif" && !hasGifSignature(bytes)) {
+        setUploadError(t("skins.studio.error.invalidGif", { name: file.name }));
+        return;
+      }
+      const dataBase64 = bytesToBase64(bytes);
+      const relativePath = `assets/bg/${layerKey}-poster.${ext}`;
+      const assetData: SkinAssetData = {
+        relativePath,
+        mimeType: mimeFromExt(ext),
+        dataBase64,
+        size: bytes.byteLength,
+      };
+      setInlineAssets((prev) => {
+        const next = new Map(prev);
+        next.set(relativePath, assetData);
+        return next;
+      });
+      updateBgLayer(layerKey, { posterAsset: relativePath });
     } catch (error) {
       reportError(error);
     }
@@ -1847,7 +1966,7 @@ export function SkinStudioDialog({
                             <input
                               id={inputId}
                               type="file"
-                              accept=".png,.jpg,.jpeg,.webp,.avif,.gif,.svg"
+                              accept=".png,.jpg,.jpeg,.webp,.avif,.gif,.svg,.webm,.mp4"
                               className="skin-hidden-file-input"
                               data-testid={`bg-upload-input-${key}`}
                               onChange={(event) =>
@@ -1882,9 +2001,69 @@ export function SkinStudioDialog({
                           </p>
                         ) : (
                           <div className="skin-studio-bg-controls">
-                            <span className="skin-studio-asset-path">
-                              {layer.asset}
-                            </span>
+                            <div className="skin-studio-inline-actions">
+                              <span className="skin-studio-asset-path">
+                                {layer.asset}
+                              </span>
+                              {isVideoAssetPath(layer.asset) && (
+                                <span
+                                  className="skin-badge skin-badge--active"
+                                  data-testid={`bg-video-badge-${key}`}
+                                >
+                                  {t("skins.studio.bg.videoBadge")}
+                                </span>
+                              )}
+                            </div>
+                            {isVideoAssetPath(layer.asset) && (
+                              <div className="skin-studio-field">
+                                <div className="skin-studio-inline-actions">
+                                  <input
+                                    id={`skin-bg-poster-${key}`}
+                                    type="file"
+                                    accept=".png,.jpg,.jpeg,.webp,.avif,.gif"
+                                    className="skin-hidden-file-input"
+                                    data-testid={`bg-poster-input-${key}`}
+                                    onChange={(event) =>
+                                      void handleBgPosterUpload(key, event)
+                                    }
+                                  />
+                                  <Button
+                                    variant="ghost"
+                                    onClick={() =>
+                                      document
+                                        .getElementById(`skin-bg-poster-${key}`)
+                                        ?.click()
+                                    }
+                                  >
+                                    <Upload size={12} aria-hidden="true" />
+                                    {layer.posterAsset
+                                      ? t("skins.studio.bg.posterReplace")
+                                      : t("skins.studio.bg.posterUpload")}
+                                  </Button>
+                                  {layer.posterAsset && (
+                                    <>
+                                      <span className="skin-studio-asset-path">
+                                        {layer.posterAsset}
+                                      </span>
+                                      <Button
+                                        variant="ghost"
+                                        onClick={() =>
+                                          updateBgLayer(key, {
+                                            posterAsset: null,
+                                          })
+                                        }
+                                      >
+                                        <Trash2 size={12} aria-hidden="true" />
+                                        {t("skins.studio.bg.posterClear")}
+                                      </Button>
+                                    </>
+                                  )}
+                                </div>
+                                <span className="skin-studio-hint">
+                                  {t("skins.studio.bg.posterHint")}
+                                </span>
+                              </div>
+                            )}
                             <div className="skin-studio-form-grid">
                               <div className="skin-studio-field">
                                 <span className="skin-studio-label">

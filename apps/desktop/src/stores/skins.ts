@@ -17,7 +17,9 @@ import {
   type AppliedSkinRuntimeState,
   applySkinRuntime,
   bindSkinThemeSync,
+  type ResolvedSceneBackdrop,
   type ResolvedSkinIcon,
+  type ResolvedVideoBackdrop,
   teardownSkinRuntime,
 } from "../features/skins/runtime";
 import { api } from "../lib/ipc";
@@ -43,6 +45,8 @@ interface SkinsState {
   folderStyle: SkinFolderStyle;
   projectRunningEffect: SkinProjectRunningEffect;
   backgroundMotion: SkinBackgroundMotion | null;
+  sceneBackdrop: ResolvedSceneBackdrop | null;
+  videoBackdrop: ResolvedVideoBackdrop | null;
   loading: boolean;
   ready: boolean;
   load: () => Promise<void>;
@@ -91,6 +95,8 @@ export const useSkinsStore = create<SkinsState>((set, get) => {
       folderStyle: applied.folderStyle,
       projectRunningEffect: applied.projectRunningEffect,
       backgroundMotion: applied.backgroundMotion,
+      sceneBackdrop: applied.sceneBackdrop,
+      videoBackdrop: applied.videoBackdrop,
     });
   }
 
@@ -107,6 +113,8 @@ export const useSkinsStore = create<SkinsState>((set, get) => {
     folderStyle: "default",
     projectRunningEffect: "pulse",
     backgroundMotion: null,
+    sceneBackdrop: null,
+    videoBackdrop: null,
     loading: false,
     ready: false,
 
@@ -213,6 +221,8 @@ export const useSkinsStore = create<SkinsState>((set, get) => {
         folderStyle: applied.folderStyle,
         projectRunningEffect: applied.projectRunningEffect,
         backgroundMotion: applied.backgroundMotion,
+        sceneBackdrop: applied.sceneBackdrop,
+        videoBackdrop: applied.videoBackdrop,
       }),
 
     reset: () => {
@@ -231,6 +241,8 @@ export const useSkinsStore = create<SkinsState>((set, get) => {
         folderStyle: "default",
         projectRunningEffect: "pulse",
         backgroundMotion: null,
+        sceneBackdrop: null,
+        videoBackdrop: null,
         loading: false,
         ready: false,
       });
