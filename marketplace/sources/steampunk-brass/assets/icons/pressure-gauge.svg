@@ -1,0 +1,7 @@
+<svg viewBox="0 0 24 24" fill="none">
+  <circle cx="12" cy="12" r="9" stroke="currentColor" stroke-width="1.6"/>
+  <circle cx="12" cy="12" r="6.8" stroke="#c98b3a" stroke-width="1"/>
+  <path d="M7.2 15.5l-1 .6M6 12H5M7.2 8.5l-.9-.6M12 5.2V4.2M16.8 8.5l.9-.6M18 12h1" stroke="currentColor" stroke-width="1.2" stroke-linecap="round"/>
+  <path d="M12 12l4-3.5" stroke="#e5735a" stroke-width="1.6" stroke-linecap="round"/>
+  <circle cx="12" cy="12" r="1.2" fill="currentColor"/>
+</svg>

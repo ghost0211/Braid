@@ -1,0 +1,107 @@
+{
+  "schemaVersion": 1,
+  "id": "memphis-pop",
+  "name": "Memphis Pop",
+  "author": "Studio Squiggle",
+  "version": "1.0.0",
+  "description": "Playful 80s Memphis design: candy pastel blobs, black squiggles, zig-zags, confetti sticks and dot grids, with bubbly rounded surfaces and hot-pink accents.",
+  "tags": [
+    "light",
+    "background",
+    "glass",
+    "icons",
+    "fonts",
+    "animated",
+    "playful"
+  ],
+  "previewSwatches": [
+    "#fdf6ec",
+    "#ffffff",
+    "#1b1530",
+    "#c41f72",
+    "#1c6fd1"
+  ],
+  "variants": {
+    "light": {
+      "--bg-app": "#fdf6ec",
+      "--bg-rail": "#fdf6ec",
+      "--bg-sidebar": "#fbeee0",
+      "--bg-panel": "#ffffff",
+      "--bg-elevated": "#ffffff",
+      "--bg-subtle": "#f8ecdd",
+      "--bg-hover": "#f3e2cf",
+      "--bg-selected": "#efd6c4",
+      "--border": "#ecdccb",
+      "--border-subtle": "rgba(27, 21, 48, 0.08)",
+      "--border-strong": "#1b1530",
+      "--text-primary": "#1b1530",
+      "--text-secondary": "#3f3657",
+      "--text-tertiary": "#564c6f",
+      "--accent": "#c41f72",
+      "--text-on-accent": "#ffffff",
+      "--bg-send": "#1b1530",
+      "--text-on-send": "#fff7ee",
+      "--status-running": "#1c6fd1",
+      "--status-approval": "#855700",
+      "--status-approval-text": "#855700",
+      "--status-approval-bg": "rgba(245, 183, 0, 0.14)",
+      "--status-approval-bg-hover": "rgba(245, 183, 0, 0.22)",
+      "--status-done": "#13805a",
+      "--status-error": "#cf1f3a",
+      "--diff-add-bg": "#d9f5e8",
+      "--diff-del-bg": "#ffe0e6",
+      "--bg-code": "#f7efe6",
+      "--text-code": "#1b1530",
+      "--p-agy": "#2f6fe0",
+      "--p-codex": "#0f8a6c",
+      "--p-claude": "#c05a3a",
+      "--p-opencode": "#0b8aa0",
+      "--p-pi": "#a36f05",
+      "--p-kimi": "#5457d6",
+      "--p-minimax": "#c41f72",
+      "--p-acp": "#7c5cd6",
+      "--font-sans": "\"Nunito\", \"Avenir Next Rounded\", \"Avenir Next\", \"Trebuchet MS\", \"PingFang SC\", sans-serif",
+      "--font-mono": "\"JetBrains Mono\", \"Fira Code\", Consolas, monospace",
+      "--radius-chip": "10px",
+      "--radius-control": "14px",
+      "--radius-panel": "18px",
+      "--radius-frame": "20px",
+      "--radius-composer": "24px",
+      "--radius-pill": "999px"
+    }
+  },
+  "codeTheme": {
+    "light": "vitesse-light"
+  },
+  "background": {
+    "app": {
+      "asset": "assets/backgrounds/memphis-pop.png",
+      "fit": "cover",
+      "position": "center",
+      "opacity": 0.9,
+      "blurPx": 0,
+      "scrimOpacity": 0.18
+    },
+    "panelOpacity": 0.72,
+    "panelBlurPx": 10,
+    "motion": {
+      "kind": "particles",
+      "intensity": 0.42,
+      "speed": 0.8
+    }
+  },
+  "fonts": [],
+  "icons": {
+    "appLogo": "assets/icons/memphis-squiggle.svg",
+    "navNewChat": "assets/icons/memphis-plus.svg",
+    "composerSend": "assets/icons/memphis-send.svg",
+    "emptyStateEmblem": "assets/icons/memphis-shapes.svg"
+  },
+  "iconStrokeWidth": 2,
+  "customCssPath": null,
+  "effects": {
+    "runningEffect": "sparkle",
+    "dockStyle": "floating",
+    "folderStyle": "badge"
+  }
+}

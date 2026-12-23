@@ -626,6 +626,233 @@
       "sha256": "34697ab001f139250236e28521b63f97d8400068ae410facb105a79c93a5eaa6",
       "sizeBytes": 63495,
       "minAppVersion": "0.6.0"
+    },
+    {
+      "id": "bauhaus-grid",
+      "name": "Bauhaus Grid",
+      "author": "Werkbund Studio",
+      "version": "1.0.0",
+      "description": "Bauhaus poster composition on warm paper: primary red, yellow and blue circles, squares and triangles on a strict modular grid, with square-cornered panels.",
+      "tags": [
+        "dark",
+        "light",
+        "background",
+        "glass",
+        "icons",
+        "fonts",
+        "animated",
+        "geometric"
+      ],
+      "previewSwatches": [
+        "#f1ebdf",
+        "#fbf8f1",
+        "#151515",
+        "#c8301c",
+        "#1f4fa8"
+      ],
+      "previewImageUrl": "https://raw.githubusercontent.com/ghost0211/Braid/main/marketplace/previews/bauhaus-grid.png",
+      "downloadUrl": "https://raw.githubusercontent.com/ghost0211/Braid/main/marketplace/packages/bauhaus-grid-1.0.0.braid-skin",
+      "sha256": "8108059515d2f48808e0f3a2372fc5de61c8cfb42a1944d6cf6f4f2092c2a5f7",
+      "sizeBytes": 27044,
+      "minAppVersion": "0.6.0"
+    },
+    {
+      "id": "art-deco-noir",
+      "name": "Art Deco Noir",
+      "author": "Gilded Atelier",
+      "version": "1.0.0",
+      "description": "Roaring-twenties black lacquer with gilded sunburst rays, stepped arches, fan motifs and chevron friezes; champagne-gold accents and jade status lights.",
+      "tags": [
+        "dark",
+        "background",
+        "glass",
+        "icons",
+        "fonts",
+        "animated",
+        "luxury"
+      ],
+      "previewSwatches": [
+        "#0d0c0a",
+        "#17150f",
+        "#f3ead2",
+        "#d9b25f",
+        "#5cc8b8"
+      ],
+      "previewImageUrl": "https://raw.githubusercontent.com/ghost0211/Braid/main/marketplace/previews/art-deco-noir.png",
+      "downloadUrl": "https://raw.githubusercontent.com/ghost0211/Braid/main/marketplace/packages/art-deco-noir-1.0.0.braid-skin",
+      "sha256": "46ed41b0c2602dc76f8b97a21eb34fb71a454b5090c0d5b37019c761c0577a18",
+      "sizeBytes": 82256,
+      "minAppVersion": "0.6.0"
+    },
+    {
+      "id": "memphis-pop",
+      "name": "Memphis Pop",
+      "author": "Studio Squiggle",
+      "version": "1.0.0",
+      "description": "Playful 80s Memphis design: candy pastel blobs, black squiggles, zig-zags, confetti sticks and dot grids, with bubbly rounded surfaces and hot-pink accents.",
+      "tags": [
+        "light",
+        "background",
+        "glass",
+        "icons",
+        "fonts",
+        "animated",
+        "playful"
+      ],
+      "previewSwatches": [
+        "#fdf6ec",
+        "#ffffff",
+        "#1b1530",
+        "#c41f72",
+        "#1c6fd1"
+      ],
+      "previewImageUrl": "https://raw.githubusercontent.com/ghost0211/Braid/main/marketplace/previews/memphis-pop.png",
+      "downloadUrl": "https://raw.githubusercontent.com/ghost0211/Braid/main/marketplace/packages/memphis-pop-1.0.0.braid-skin",
+      "sha256": "f55705cdec3a612e72e2b5aa711b5ab860084d4621ed4888fdccfb5f8c1d66b0",
+      "sizeBytes": 24671,
+      "minAppVersion": "0.6.0"
+    },
+    {
+      "id": "dunhuang-mural",
+      "name": "Dunhuang Mural",
+      "author": "Mogao Atelier",
+      "version": "1.0.0",
+      "description": "Weathered Mogao cave fresco in mineral pigments: lotus caisson ceiling, flying apsara ribbons and auspicious cloud scrolls in ochre, malachite and cinnabar.",
+      "tags": [
+        "dark",
+        "light",
+        "background",
+        "glass",
+        "icons",
+        "fonts",
+        "animated",
+        "oriental"
+      ],
+      "previewSwatches": [
+        "#1a1310",
+        "#261c14",
+        "#f4e6cc",
+        "#4fb3a0",
+        "#b8432f"
+      ],
+      "previewImageUrl": "https://raw.githubusercontent.com/ghost0211/Braid/main/marketplace/previews/dunhuang-mural.png",
+      "downloadUrl": "https://raw.githubusercontent.com/ghost0211/Braid/main/marketplace/packages/dunhuang-mural-1.0.0.braid-skin",
+      "sha256": "18cea96a44b13d8b7589aa44e9fc0c3306af9c6f6ceb719ae283f53deabd2bb7",
+      "sizeBytes": 154740,
+      "minAppVersion": "0.6.0"
+    },
+    {
+      "id": "blueprint-draft",
+      "name": "Blueprint Draft",
+      "author": "Drafting Room",
+      "version": "1.0.0",
+      "description": "Engineering cyanotype with a fine drafting grid, white-line gear schematic, dimension arrows and a title block; crisp technical type and highlighter-yellow accents.",
+      "tags": [
+        "dark",
+        "light",
+        "background",
+        "glass",
+        "icons",
+        "fonts",
+        "animated",
+        "technical"
+      ],
+      "previewSwatches": [
+        "#0b2545",
+        "#103158",
+        "#eef5ff",
+        "#ffd25a",
+        "#7fd4ff"
+      ],
+      "previewImageUrl": "https://raw.githubusercontent.com/ghost0211/Braid/main/marketplace/previews/blueprint-draft.png",
+      "downloadUrl": "https://raw.githubusercontent.com/ghost0211/Braid/main/marketplace/packages/blueprint-draft-1.0.0.braid-skin",
+      "sha256": "e1ce7a0421fad5832d5f1a7a813e033609f0e5c08940c0e904f775b500d8f146",
+      "sizeBytes": 98136,
+      "minAppVersion": "0.6.0"
+    },
+    {
+      "id": "amber-crt",
+      "name": "Amber CRT",
+      "author": "Phosphor Labs",
+      "version": "1.0.0",
+      "description": "Vintage amber-phosphor terminal: scanlines, curved-glass vignette, glowing block cursor and monospace everything, for a 1980s mainframe session feel.",
+      "tags": [
+        "dark",
+        "background",
+        "glass",
+        "icons",
+        "fonts",
+        "animated",
+        "retro"
+      ],
+      "previewSwatches": [
+        "#120b02",
+        "#1b1105",
+        "#ffcc66",
+        "#ffb000",
+        "#b8e05a"
+      ],
+      "previewImageUrl": "https://raw.githubusercontent.com/ghost0211/Braid/main/marketplace/previews/amber-crt.png",
+      "downloadUrl": "https://raw.githubusercontent.com/ghost0211/Braid/main/marketplace/packages/amber-crt-1.0.0.braid-skin",
+      "sha256": "d2be166ffd6792e32fea286017d1e25232f1e23e280df67d5cfc58d0ffcd01cf",
+      "sizeBytes": 64968,
+      "minAppVersion": "0.6.0"
+    },
+    {
+      "id": "steampunk-brass",
+      "name": "Steampunk Brass",
+      "author": "Cogwork Guild",
+      "version": "1.0.0",
+      "description": "Victorian engine room of interlocking brass gears, riveted copper pipes, a pressure gauge and drifting steam, set on dark walnut with verdigris highlights.",
+      "tags": [
+        "dark",
+        "background",
+        "glass",
+        "icons",
+        "fonts",
+        "animated",
+        "vintage"
+      ],
+      "previewSwatches": [
+        "#15100b",
+        "#201810",
+        "#f2e3c6",
+        "#c98b3a",
+        "#6fc3b2"
+      ],
+      "previewImageUrl": "https://raw.githubusercontent.com/ghost0211/Braid/main/marketplace/previews/steampunk-brass.png",
+      "downloadUrl": "https://raw.githubusercontent.com/ghost0211/Braid/main/marketplace/packages/steampunk-brass-1.0.0.braid-skin",
+      "sha256": "e956bd5e6b9c57d35da21f310995f924150c15bbf1e66afb0818d4adced9c59a",
+      "sizeBytes": 167998,
+      "minAppVersion": "0.6.0"
+    },
+    {
+      "id": "cosmic-nebula",
+      "name": "Cosmic Nebula",
+      "author": "Orbit Atelier",
+      "version": "1.0.0",
+      "description": "Deep-space observatory view: magenta and teal nebula clouds, a dense twinkling starfield, a ringed gas giant and a passing comet, with violet glass panels.",
+      "tags": [
+        "dark",
+        "background",
+        "glass",
+        "icons",
+        "fonts",
+        "animated",
+        "space"
+      ],
+      "previewSwatches": [
+        "#080817",
+        "#101026",
+        "#eeeaff",
+        "#a78bfa",
+        "#67e8f9"
+      ],
+      "previewImageUrl": "https://raw.githubusercontent.com/ghost0211/Braid/main/marketplace/previews/cosmic-nebula.png",
+      "downloadUrl": "https://raw.githubusercontent.com/ghost0211/Braid/main/marketplace/packages/cosmic-nebula-1.0.0.braid-skin",
+      "sha256": "fe174b613eee3f74c727d53f2ad622ecb0d40efb203e74c4dcfce1de43513cdc",
+      "sizeBytes": 200449,
+      "minAppVersion": "0.6.0"
     }
   ]
 }

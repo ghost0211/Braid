@@ -498,34 +498,36 @@ describe("WP-122 Visual Theme Studio & Online Community Skin Store", () => {
       expect(saveSourcesSpy).toHaveBeenCalled();
       expect(screen.queryByRole("dialog")).toBeNull();
     });
-    // 23 official + 1 custom source skin = 24 entries -> 9/9/6 across 3 pages.
+    // 31 official + 1 custom source skin = 32 entries -> 9/9/9/5 across 4 pages.
     const discoverPagination = within(discoverPanel).getByTestId(
       "skins-discover-pagination",
     );
-    expect(discoverPagination.textContent).toContain("第 1 / 3 页");
+    expect(discoverPagination.textContent).toContain("第 1 / 4 页");
     expect(discoverPanel.querySelectorAll("li.skin-card--remote").length).toBe(
       9,
     );
+    for (const page of [2, 3]) {
+      fireEvent.click(
+        within(discoverPagination).getByRole("button", { name: "下一页" }),
+      );
+      await waitFor(() => {
+        expect(discoverPagination.textContent).toContain(`第 ${page} / 4 页`);
+        expect(
+          discoverPanel.querySelectorAll("li.skin-card--remote").length,
+        ).toBe(9);
+      });
+    }
     fireEvent.click(
       within(discoverPagination).getByRole("button", { name: "下一页" }),
     );
     await waitFor(() => {
-      expect(discoverPagination.textContent).toContain("第 2 / 3 页");
-      expect(
-        discoverPanel.querySelectorAll("li.skin-card--remote").length,
-      ).toBe(9);
-    });
-    fireEvent.click(
-      within(discoverPagination).getByRole("button", { name: "下一页" }),
-    );
-    await waitFor(() => {
-      expect(discoverPagination.textContent).toContain("第 3 / 3 页");
+      expect(discoverPagination.textContent).toContain("第 4 / 4 页");
       expect(
         within(discoverPanel).getByText("Team Skins Featured"),
       ).toBeTruthy();
       expect(
         discoverPanel.querySelectorAll("li.skin-card--remote").length,
-      ).toBe(6);
+      ).toBe(5);
     });
     // Searching resets back to page 1 and hides pagination when results fit one page.
     fireEvent.change(within(discoverPanel).getByLabelText("搜索社区皮肤"), {
@@ -562,7 +564,7 @@ describe("WP-122 Visual Theme Studio & Online Community Skin Store", () => {
     expect(errBanner.textContent).toContain("Broken Mirror");
   });
 
-  test("Marketplace ships twenty-three curated styles including anime, nature, and city skins with verified hashes, rich assets, single-polarity lock, and controlled CSS", async () => {
+  test("Marketplace ships thirty-one curated styles including anime, nature, city, art-movement, and retro-tech skins with verified hashes, rich assets, single-polarity lock, and controlled CSS", async () => {
     const catalog = await api.skinRegistryFetch();
     expect(catalog.errors).toEqual([]);
     const ids = catalog.entries.map((entry) => entry.id);
@@ -590,6 +592,14 @@ describe("WP-122 Visual Theme Studio & Online Community Skin Store", () => {
       "old-town-water",
       "parisian-morning",
       "harbor-dusk",
+      "bauhaus-grid",
+      "art-deco-noir",
+      "memphis-pop",
+      "dunhuang-mural",
+      "blueprint-draft",
+      "amber-crt",
+      "steampunk-brass",
+      "cosmic-nebula",
     ]) {
       expect(ids).toContain(expectedId);
     }
@@ -661,6 +671,36 @@ describe("WP-122 Visual Theme Studio & Online Community Skin Store", () => {
     });
     expect(document.documentElement.dataset.skin).toBe("neon-arcade");
     expect(document.documentElement.dataset.theme).toBe("dark");
+
+    // WP-134: light-only art skin locks light while the user prefers dark, and
+    // expressive effects + background motion survive the mock store install.
+    await act(async () => {
+      await useSettingsStore
+        .getState()
+        .save({ theme: "dark", locale: "zh-CN" });
+      await api.skinRegistryInstall("official", "memphis-pop");
+      await useSkinsStore.getState().load();
+      await useSkinsStore.getState().selectSkin("memphis-pop");
+    });
+    expect(document.documentElement.dataset.skin).toBe("memphis-pop");
+    expect(document.documentElement.dataset.theme).toBe("light");
+    expect(document.documentElement.dataset.skinRunningEffect).toBe("sparkle");
+    expect(document.documentElement.dataset.skinDockStyle).toBe("floating");
+    expect(document.documentElement.dataset.skinBgMotion).toBe("particles");
+
+    // Retro dark-only skin installs its extra statusRunning icon slot.
+    await act(async () => {
+      const installed = await api.skinRegistryInstall("official", "amber-crt");
+      expect(installed.hasBackground).toBe(true);
+      expect(installed.hasIcons).toBe(true);
+      await useSkinsStore.getState().load();
+      await useSkinsStore.getState().selectSkin("amber-crt");
+    });
+    expect(document.documentElement.dataset.skin).toBe("amber-crt");
+    expect(document.documentElement.dataset.theme).toBe("dark");
+    expect(document.documentElement.dataset.skinCodeTheme).toBe(
+      "gruvbox-dark-medium",
+    );
   });
 
   test("static CSS inspector detects all forbidden directives and Studio/Store meet English a11y checks", async () => {

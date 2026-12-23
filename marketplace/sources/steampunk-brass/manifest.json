@@ -1,0 +1,107 @@
+{
+  "schemaVersion": 1,
+  "id": "steampunk-brass",
+  "name": "Steampunk Brass",
+  "author": "Cogwork Guild",
+  "version": "1.0.0",
+  "description": "Victorian engine room of interlocking brass gears, riveted copper pipes, a pressure gauge and drifting steam, set on dark walnut with verdigris highlights.",
+  "tags": [
+    "dark",
+    "background",
+    "glass",
+    "icons",
+    "fonts",
+    "animated",
+    "vintage"
+  ],
+  "previewSwatches": [
+    "#15100b",
+    "#201810",
+    "#f2e3c6",
+    "#c98b3a",
+    "#6fc3b2"
+  ],
+  "variants": {
+    "dark": {
+      "--bg-app": "#15100b",
+      "--bg-rail": "#15100b",
+      "--bg-sidebar": "#1a140d",
+      "--bg-panel": "#201810",
+      "--bg-elevated": "#281e14",
+      "--bg-subtle": "#2c2117",
+      "--bg-hover": "#372a1d",
+      "--bg-selected": "#443424",
+      "--border": "#45331f",
+      "--border-subtle": "rgba(201, 139, 58, 0.1)",
+      "--border-strong": "#7a5c35",
+      "--text-primary": "#f2e3c6",
+      "--text-secondary": "#d6c19b",
+      "--text-tertiary": "#b9a27a",
+      "--accent": "#d3954a",
+      "--text-on-accent": "#1a0f04",
+      "--bg-send": "#f2e3c6",
+      "--text-on-send": "#15100b",
+      "--status-running": "#6fc3b2",
+      "--status-approval": "#e9b65a",
+      "--status-approval-text": "#e9b65a",
+      "--status-approval-bg": "rgba(233, 182, 90, 0.14)",
+      "--status-approval-bg-hover": "rgba(233, 182, 90, 0.22)",
+      "--status-done": "#9ccf7a",
+      "--status-error": "#e5735a",
+      "--diff-add-bg": "rgba(156, 207, 122, 0.16)",
+      "--diff-del-bg": "rgba(229, 115, 90, 0.18)",
+      "--bg-code": "#0f0b07",
+      "--text-code": "#eedcb8",
+      "--p-agy": "#8fa8ff",
+      "--p-codex": "#6fc3b2",
+      "--p-claude": "#ff9e87",
+      "--p-opencode": "#6fdcf2",
+      "--p-pi": "#d3954a",
+      "--p-kimi": "#a8a4ff",
+      "--p-minimax": "#fb7a90",
+      "--p-acp": "#c9a6f5",
+      "--font-sans": "\"Baskerville\", \"Palatino Linotype\", \"Book Antiqua\", \"Songti SC\", \"Noto Serif SC\", serif",
+      "--font-mono": "\"Courier Prime\", \"JetBrains Mono\", Consolas, monospace",
+      "--radius-chip": "3px",
+      "--radius-control": "5px",
+      "--radius-panel": "6px",
+      "--radius-frame": "8px",
+      "--radius-composer": "10px",
+      "--radius-pill": "999px"
+    }
+  },
+  "codeTheme": {
+    "dark": "monokai"
+  },
+  "background": {
+    "app": {
+      "asset": "assets/backgrounds/steampunk-brass.png",
+      "fit": "cover",
+      "position": "center",
+      "opacity": 0.9,
+      "blurPx": 0,
+      "scrimOpacity": 0.16
+    },
+    "panelOpacity": 0.7,
+    "panelBlurPx": 7,
+    "motion": {
+      "kind": "particles",
+      "intensity": 0.3,
+      "speed": 0.6
+    }
+  },
+  "fonts": [],
+  "icons": {
+    "appLogo": "assets/icons/brass-gear.svg",
+    "navNewChat": "assets/icons/brass-valve.svg",
+    "composerSend": "assets/icons/piston-send.svg",
+    "emptyStateEmblem": "assets/icons/pressure-gauge.svg"
+  },
+  "iconStrokeWidth": 1.7,
+  "customCssPath": null,
+  "effects": {
+    "runningEffect": "orbit",
+    "dockStyle": "glow",
+    "folderStyle": "tinted"
+  }
+}
