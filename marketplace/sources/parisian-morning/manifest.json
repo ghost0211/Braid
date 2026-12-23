@@ -3,12 +3,13 @@
   "id": "parisian-morning",
   "name": "Parisian Morning",
   "author": "Boulevard Atelier",
-  "version": "1.0.0",
+  "version": "2.0.0",
   "description": "Sunlit cream-stone boulevard with striped café awnings, plane trees, zinc rooftops, and soft blue-hour evenings.",
   "tags": [
     "dark",
     "light",
     "background",
+    "hd",
     "glass",
     "icons",
     "fonts",
@@ -123,7 +124,7 @@
   },
   "background": {
     "app": {
-      "asset": "assets/backgrounds/parisian-morning.png",
+      "asset": "assets/backgrounds/parisian-morning.webp",
       "fit": "cover",
       "position": "center",
       "opacity": 0.9,
@@ -131,7 +132,7 @@
       "scrimOpacity": 0.16
     },
     "panelOpacity": 0.68,
-    "panelBlurPx": 8,
+    "panelBlurPx": 4,
     "motion": {
       "kind": "petals",
       "intensity": 0.35,

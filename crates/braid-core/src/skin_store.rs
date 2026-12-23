@@ -247,6 +247,38 @@ pub fn is_newer_skin_version(installed: &str, remote: &str) -> bool {
     false
 }
 
+/// Returns `true` when `current_app_version` satisfies an optional `min_app_version` constraint
+/// (i.e., `min_app_version` is absent, empty, or `<= current_app_version`).
+pub fn is_app_version_compatible(current_app_version: &str, min_app_version: Option<&str>) -> bool {
+    let Some(required) = min_app_version.map(str::trim).filter(|v| !v.is_empty()) else {
+        return true;
+    };
+    !is_newer_skin_version(current_app_version, required)
+}
+
+/// Validates that the running Braid version meets a remote skin's `min_app_version` requirement
+/// before downloading its `.braid-skin` archive.
+pub fn check_min_app_version_compatibility(
+    skin_id: &str,
+    min_app_version: Option<&str>,
+    current_app_version: &str,
+) -> Result<()> {
+    if is_app_version_compatible(current_app_version, min_app_version) {
+        return Ok(());
+    }
+    let required = min_app_version
+        .unwrap_or_default()
+        .trim()
+        .trim_start_matches(['v', 'V']);
+    let current = current_app_version.trim().trim_start_matches(['v', 'V']);
+    Err(BraidError::new(
+        BraidError::CONFLICT,
+        format!(
+            "Skin '{skin_id}' requires Braid v{required} or newer (current version: v{current}). Please update Braid before installing."
+        ),
+    ))
+}
+
 fn parse_lenient_semver(raw: &str) -> std::result::Result<Version, semver::Error> {
     if let Ok(v) = Version::parse(raw) {
         return Ok(v);
@@ -837,6 +869,13 @@ async fn install_from_registry_internal(
         )
     })?;
 
+    // Reject incompatible skins before making any network download request for the ZIP archive.
+    check_min_app_version_compatibility(
+        &skin_id,
+        entry.min_app_version.as_deref(),
+        env!("CARGO_PKG_VERSION"),
+    )?;
+
     let download_url = validate_store_url(&entry.download_url, allow_loopback_http)?;
     let expected_sha256 = normalize_sha256_hex(&entry.sha256)?;
 
@@ -1035,6 +1074,7 @@ fn verify_archive_manifest_id(bytes: &[u8], expected_id: &str) -> Result<()> {
 mod tests {
     use std::collections::BTreeMap;
     use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
 
     use base64::Engine as _;
     use braid_protocol::{SkinManifest, SkinVariants};
@@ -2091,9 +2131,200 @@ mod tests {
             }
         }
         assert!(
-            hd_webp_count >= 12,
-            "marketplace should ship at least 12 HD WebP wallpaper skins (found {hd_webp_count})"
+            hd_webp_count >= 30,
+            "marketplace should ship at least 30 HD WebP wallpaper skins (found {hd_webp_count})"
         );
+        let mock_catalog_len = fs::metadata(marketplace_dir.join("mock-catalog.json"))
+            .expect("stat marketplace/mock-catalog.json")
+            .len();
+        assert!(
+            mock_catalog_len <= 2 * 1024 * 1024,
+            "mock-catalog.json should stay <= 2 MiB (found {mock_catalog_len} bytes)"
+        );
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn min_app_version_blocks_incompatible_skins_before_zip_download_and_allows_compatible() {
+        assert!(is_app_version_compatible("0.7.5", None));
+        assert!(is_app_version_compatible("0.7.5", Some("")));
+        assert!(is_app_version_compatible("0.7.5", Some("0.6.0")));
+        assert!(is_app_version_compatible("0.7.5", Some("0.7.5")));
+        assert!(!is_app_version_compatible("0.7.5", Some("0.7.6")));
+        assert!(!is_app_version_compatible("0.7.5", Some("99.0.0")));
+        assert!(!is_app_version_compatible("0.7.5", Some("v0.8.0")));
+
+        let (_dir, store) = test_store().await;
+        let future_zip = build_valid_skin_zip("future-only-skin", "Future Only", "1.0.0");
+        let future_sha = sha256_of(&future_zip);
+        let compat_zip = build_valid_skin_zip("compat-now-skin", "Compat Now", "1.0.0");
+        let compat_sha = sha256_of(&compat_zip);
+
+        let future_hits = Arc::new(AtomicUsize::new(0));
+        let compat_hits = Arc::new(AtomicUsize::new(0));
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let base_url = format!("http://127.0.0.1:{}", listener.local_addr().unwrap().port());
+
+        let reg = serde_json::json!({
+            "schemaVersion": 1,
+            "skins": [
+                {
+                    "id": "future-only-skin",
+                    "name": "Future Only",
+                    "version": "1.0.0",
+                    "downloadUrl": format!("{base_url}/future.braid-skin"),
+                    "sha256": future_sha,
+                    "sizeBytes": future_zip.len(),
+                    "minAppVersion": "99.0.0"
+                },
+                {
+                    "id": "compat-now-skin",
+                    "name": "Compat Now",
+                    "version": "1.0.0",
+                    "downloadUrl": format!("{base_url}/compat.braid-skin"),
+                    "sha256": compat_sha,
+                    "sizeBytes": compat_zip.len(),
+                    "minAppVersion": env!("CARGO_PKG_VERSION")
+                }
+            ]
+        });
+
+        let mut routes: HashMap<String, MockRoute> = HashMap::new();
+        routes.insert(
+            "/registry.json".into(),
+            MockRoute {
+                status: "200 OK",
+                content_type: "application/json",
+                body: serde_json::to_vec(&reg).unwrap(),
+            },
+        );
+        routes.insert(
+            "/future.braid-skin".into(),
+            MockRoute {
+                status: "200 OK",
+                content_type: "application/zip",
+                body: future_zip,
+            },
+        );
+        routes.insert(
+            "/compat.braid-skin".into(),
+            MockRoute {
+                status: "200 OK",
+                content_type: "application/zip",
+                body: compat_zip,
+            },
+        );
+        let routes = Arc::new(routes);
+        let future_hits_srv = Arc::clone(&future_hits);
+        let compat_hits_srv = Arc::clone(&compat_hits);
+
+        let server = tokio::spawn(async move {
+            loop {
+                let Ok((mut socket, _)) = listener.accept().await else {
+                    break;
+                };
+                let routes = Arc::clone(&routes);
+                let future_hits_srv = Arc::clone(&future_hits_srv);
+                let compat_hits_srv = Arc::clone(&compat_hits_srv);
+                tokio::spawn(async move {
+                    let mut req_buf = [0u8; 4096];
+                    let Ok(n) = socket.read(&mut req_buf).await else {
+                        return;
+                    };
+                    let req = String::from_utf8_lossy(&req_buf[..n]);
+                    let path = req
+                        .lines()
+                        .next()
+                        .and_then(|line| line.split_whitespace().nth(1))
+                        .unwrap_or("/");
+                    if path == "/future.braid-skin" {
+                        future_hits_srv.fetch_add(1, Ordering::SeqCst);
+                    } else if path == "/compat.braid-skin" {
+                        compat_hits_srv.fetch_add(1, Ordering::SeqCst);
+                    }
+                    let (status, ct, body) = match routes.get(path) {
+                        Some(r) => (r.status, r.content_type, r.body.as_slice()),
+                        None => ("404 Not Found", "text/plain", b"Not Found".as_slice()),
+                    };
+                    let hdr = format!(
+                        "HTTP/1.1 {status}\r\nContent-Type: {ct}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                        body.len()
+                    );
+                    let _ = socket.write_all(hdr.as_bytes()).await;
+                    let _ = socket.write_all(body).await;
+                    let _ = socket.shutdown().await;
+                });
+            }
+        });
+
+        save_registry_sources_with_policy(
+            &store,
+            vec![
+                SkinRegistrySource {
+                    id: OFFICIAL_REGISTRY_ID.into(),
+                    name: OFFICIAL_REGISTRY_NAME.into(),
+                    url: OFFICIAL_REGISTRY_URL.into(),
+                    enabled: false,
+                    builtin: true,
+                },
+                SkinRegistrySource {
+                    id: "compat-test".into(),
+                    name: "Compat Test".into(),
+                    url: format!("{base_url}/registry.json"),
+                    enabled: true,
+                    builtin: false,
+                },
+            ],
+            true,
+        )
+        .await
+        .unwrap();
+
+        let client = build_http_client(INDEX_FETCH_TIMEOUT, true).expect("client");
+
+        // 1. minAppVersion "99.0.0" MUST be rejected BEFORE downloading the ZIP archive.
+        let err = install_from_registry_internal(
+            &store,
+            "compat-test",
+            "future-only-skin",
+            &client,
+            &client,
+            true,
+            MAX_REGISTRY_INDEX_BYTES,
+            MAX_REMOTE_ARCHIVE_BYTES,
+        )
+        .await
+        .expect_err("skin requiring v99.0.0 must be blocked");
+        assert_eq!(err.code, BraidError::CONFLICT);
+        assert!(
+            err.message.contains("99.0.0") && err.message.contains("requires Braid"),
+            "unexpected error message: {}",
+            err.message
+        );
+        assert_eq!(
+            future_hits.load(Ordering::SeqCst),
+            0,
+            "incompatible skin ZIP must not be downloaded"
+        );
+        assert!(skins::get_skin(&store, "future-only-skin").await.is_err());
+
+        // 2. minAppVersion equal to current app version installs cleanly.
+        let installed = install_from_registry_internal(
+            &store,
+            "compat-test",
+            "compat-now-skin",
+            &client,
+            &client,
+            true,
+            MAX_REGISTRY_INDEX_BYTES,
+            MAX_REMOTE_ARCHIVE_BYTES,
+        )
+        .await
+        .expect("compatible skin should install cleanly");
+        assert_eq!(installed.id, "compat-now-skin");
+        assert_eq!(compat_hits.load(Ordering::SeqCst), 1);
+
         server.abort();
     }
 

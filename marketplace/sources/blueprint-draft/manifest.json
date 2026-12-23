@@ -3,12 +3,13 @@
   "id": "blueprint-draft",
   "name": "Blueprint Draft",
   "author": "Drafting Room",
-  "version": "1.0.0",
+  "version": "2.0.0",
   "description": "Engineering cyanotype with a fine drafting grid, white-line gear schematic, dimension arrows and a title block; crisp technical type and highlighter-yellow accents.",
   "tags": [
     "dark",
     "light",
     "background",
+    "hd",
     "glass",
     "icons",
     "fonts",
@@ -125,15 +126,15 @@
   },
   "background": {
     "app": {
-      "asset": "assets/backgrounds/blueprint-draft.png",
+      "asset": "assets/backgrounds/blueprint-draft.webp",
       "fit": "cover",
       "position": "center",
       "opacity": 0.9,
       "blurPx": 0,
-      "scrimOpacity": 0.18
+      "scrimOpacity": 0.14
     },
-    "panelOpacity": 0.7,
-    "panelBlurPx": 6,
+    "panelOpacity": 0.68,
+    "panelBlurPx": 4,
     "motion": {
       "kind": "grid",
       "intensity": 0.38,

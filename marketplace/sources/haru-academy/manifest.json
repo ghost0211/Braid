@@ -3,12 +3,13 @@
   "id": "haru-academy",
   "name": "Haru Academy",
   "author": "Studio Sora",
-  "version": "1.0.0",
+  "version": "2.0.0",
   "description": "After-school sky and cherry-blossom classroom nostalgia with crisp ribbon icons and soft rounded surfaces.",
   "tags": [
     "dark",
     "light",
     "background",
+    "hd",
     "glass",
     "icons",
     "fonts",
@@ -123,15 +124,15 @@
   },
   "background": {
     "app": {
-      "asset": "assets/backgrounds/haru-academy.png",
+      "asset": "assets/backgrounds/haru-academy.webp",
       "fit": "cover",
       "position": "center",
-      "opacity": 0.86,
+      "opacity": 0.88,
       "blurPx": 0,
-      "scrimOpacity": 0.2
+      "scrimOpacity": 0.16
     },
-    "panelOpacity": 0.68,
-    "panelBlurPx": 9
+    "panelOpacity": 0.66,
+    "panelBlurPx": 4
   },
   "fonts": [],
   "icons": {

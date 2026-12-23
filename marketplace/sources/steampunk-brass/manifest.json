@@ -3,11 +3,12 @@
   "id": "steampunk-brass",
   "name": "Steampunk Brass",
   "author": "Cogwork Guild",
-  "version": "1.0.0",
+  "version": "2.0.0",
   "description": "Victorian engine room of interlocking brass gears, riveted copper pipes, a pressure gauge and drifting steam, set on dark walnut with verdigris highlights.",
   "tags": [
     "dark",
     "background",
+    "hd",
     "glass",
     "icons",
     "fonts",
@@ -76,15 +77,15 @@
   },
   "background": {
     "app": {
-      "asset": "assets/backgrounds/steampunk-brass.png",
+      "asset": "assets/backgrounds/steampunk-brass.webp",
       "fit": "cover",
       "position": "center",
       "opacity": 0.9,
       "blurPx": 0,
-      "scrimOpacity": 0.16
+      "scrimOpacity": 0.12
     },
-    "panelOpacity": 0.7,
-    "panelBlurPx": 7,
+    "panelOpacity": 0.68,
+    "panelBlurPx": 4,
     "motion": {
       "kind": "particles",
       "intensity": 0.3,

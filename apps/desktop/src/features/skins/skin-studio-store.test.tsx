@@ -21,6 +21,7 @@ import {
   SkinIcon,
   SkinsSection,
 } from "./index";
+import { isAppVersionBelowMin } from "./SkinDiscoverPanel";
 
 const PNG_BYTES = Uint8Array.from(
   atob(
@@ -717,7 +718,31 @@ describe("WP-122 Visual Theme Studio & Online Community Skin Store", () => {
     const hdSkins = catalog.entries.filter((entry) =>
       entry.tags.includes("hd"),
     );
-    expect(hdSkins.length).toBeGreaterThanOrEqual(12);
+    expect(hdSkins.length).toBeGreaterThanOrEqual(30);
+    for (const expectedHdId of [
+      "amber-crt",
+      "art-deco-noir",
+      "bauhaus-grid",
+      "blueprint-draft",
+      "dunhuang-mural",
+      "espresso-latte",
+      "evergreen-mist",
+      "haru-academy",
+      "ink-wash",
+      "manga-panel",
+      "mecha-hangar",
+      "memphis-pop",
+      "neon-arcade",
+      "parisian-morning",
+      "prism-wish",
+      "steampunk-brass",
+      "summer-matsuri",
+      "terracotta-dusk",
+    ]) {
+      const upgraded = catalog.entries.find((e) => e.id === expectedHdId);
+      expect(upgraded?.version).toBe("2.0.0");
+      expect(upgraded?.tags).toContain("hd");
+    }
 
     await act(async () => {
       const installed = await api.skinRegistryInstall(
@@ -1020,5 +1045,163 @@ describe("WP-122 Visual Theme Studio & Online Community Skin Store", () => {
     await waitFor(() => {
       expect(screen.getByText("已刷新社区皮肤目录（共 32 套）")).toBeTruthy();
     });
+  });
+
+  test("Community Skin Store blocks skins whose minAppVersion exceeds current app version on both cards and preview modal", async () => {
+    // Pure semver comparison edge cases
+    expect(isAppVersionBelowMin("0.7.5", null)).toBe(false);
+    expect(isAppVersionBelowMin("0.7.5", "")).toBe(false);
+    expect(isAppVersionBelowMin("0.7.5", "0.6.0")).toBe(false);
+    expect(isAppVersionBelowMin("0.7.5", "0.7.5")).toBe(false);
+    expect(isAppVersionBelowMin("0.7.5", "0.7.6")).toBe(true);
+    expect(isAppVersionBelowMin("0.7.5", "99.0.0")).toBe(true);
+    expect(isAppVersionBelowMin("0.7.5", "v0.8.0")).toBe(true);
+    expect(isAppVersionBelowMin("0.7.5-beta.1", "0.7.5")).toBe(true);
+
+    const sources = await api.skinRegistryListSources();
+    const fetchSpy = vi.spyOn(api, "skinRegistryFetch").mockResolvedValue({
+      fetchedAt: Date.now(),
+      sources,
+      errors: [],
+      entries: [
+        {
+          id: "future-nebula",
+          name: "Future Nebula",
+          author: "Future Lab",
+          version: "3.0.0",
+          description: "Requires a newer Braid release.",
+          tags: ["dark", "hd"],
+          previewSwatches: ["#0b1020", "#162038", "#e8f1ff", "#38bdf8"],
+          previewImageUrl: null,
+          downloadUrl: "https://example.com/future-nebula.braid-skin",
+          sha256: "a".repeat(64),
+          sizeBytes: 120_000,
+          minAppVersion: "99.0.0",
+          registryId: "official",
+          installedVersion: null,
+          updateAvailable: false,
+        },
+        {
+          id: "future-update-skin",
+          name: "Future Update Skin",
+          author: "Future Lab",
+          version: "2.0.0",
+          description: "Update requires a newer Braid release.",
+          tags: ["dark"],
+          previewSwatches: ["#101218", "#1c202a", "#edf2ff", "#a78bfa"],
+          previewImageUrl: null,
+          downloadUrl: "https://example.com/future-update.braid-skin",
+          sha256: "b".repeat(64),
+          sizeBytes: 80_000,
+          minAppVersion: "99.1.0",
+          registryId: "official",
+          installedVersion: "1.0.0",
+          updateAvailable: true,
+        },
+        {
+          id: "compatible-skin",
+          name: "Compatible Skin",
+          author: "Braid Community",
+          version: "2.0.0",
+          description: "Works on current Braid.",
+          tags: ["dark", "hd"],
+          previewSwatches: ["#12141a", "#1c2029", "#f0f4ff", "#60a5fa"],
+          previewImageUrl: null,
+          downloadUrl: "https://example.com/compatible.braid-skin",
+          sha256: "c".repeat(64),
+          sizeBytes: 64_000,
+          minAppVersion: "0.7.5",
+          registryId: "official",
+          installedVersion: null,
+          updateAvailable: false,
+        },
+      ],
+    });
+    const installSpy = vi.spyOn(api, "skinRegistryInstall");
+
+    render(
+      <TooltipProvider delayDuration={0}>
+        <SkinsSection />
+        <ToastViewport />
+      </TooltipProvider>,
+    );
+
+    fireEvent.click(screen.getByRole("tab", { name: "发现皮肤" }));
+    const discoverPanel = await screen.findByTestId("skin-discover-panel");
+    await waitFor(() => expect(fetchSpy).toHaveBeenCalledTimes(1));
+
+    // 1. Fresh install incompatible card shows warning badge and disables Install button.
+    const futureCard = discoverPanel.querySelector(
+      '[data-remote-skin-id="future-nebula"]',
+    ) as HTMLElement;
+    expect(
+      within(futureCard).getByTestId("remote-min-version-future-nebula")
+        .textContent,
+    ).toContain("需 Braid v99.0.0+");
+    const futureInstallBtn = within(futureCard).getByRole("button", {
+      name: "安装",
+    }) as HTMLButtonElement;
+    expect(futureInstallBtn.disabled).toBe(true);
+    fireEvent.click(futureInstallBtn);
+    expect(installSpy).not.toHaveBeenCalled();
+
+    // 2. Update-available incompatible card disables Update button too.
+    const updateCard = discoverPanel.querySelector(
+      '[data-remote-skin-id="future-update-skin"]',
+    ) as HTMLElement;
+    expect(
+      within(updateCard).getByTestId("remote-min-version-future-update-skin")
+        .textContent,
+    ).toContain("需 Braid v99.1.0+");
+    const futureUpdateBtn = within(updateCard).getByRole("button", {
+      name: "更新至 v2.0.0",
+    }) as HTMLButtonElement;
+    expect(futureUpdateBtn.disabled).toBe(true);
+
+    // 3. Compatible card has NO warning badge and keeps Install enabled.
+    const compatCard = discoverPanel.querySelector(
+      '[data-remote-skin-id="compatible-skin"]',
+    ) as HTMLElement;
+    expect(
+      within(compatCard).queryByTestId("remote-min-version-compatible-skin"),
+    ).toBeNull();
+    expect(
+      (
+        within(compatCard).getByRole("button", {
+          name: "安装",
+        }) as HTMLButtonElement
+      ).disabled,
+    ).toBe(false);
+
+    // 4. Preview modal for incompatible skin also surfaces version badge & disables Install.
+    fireEvent.click(
+      within(futureCard).getByRole("button", {
+        name: "查看皮肤「Future Nebula」大图预览",
+      }),
+    );
+    const previewDialog = await screen.findByRole("dialog");
+    expect(
+      within(previewDialog).getByTestId("preview-min-version-future-nebula")
+        .textContent,
+    ).toContain("需 Braid v99.0.0+");
+    expect(
+      (
+        within(previewDialog).getByRole("button", {
+          name: "安装",
+        }) as HTMLButtonElement
+      ).disabled,
+    ).toBe(true);
+    fireEvent.click(
+      within(previewDialog).getByRole("button", { name: "关闭" }),
+    );
+
+    // 5. English locale renders "Requires Braid v99.0.0+".
+    await act(async () => {
+      await useSettingsStore.getState().setLocale("en");
+    });
+    expect(
+      within(futureCard).getByTestId("remote-min-version-future-nebula")
+        .textContent,
+    ).toContain("Requires Braid v99.0.0+");
   });
 });

@@ -3,11 +3,12 @@
   "id": "memphis-pop",
   "name": "Memphis Pop",
   "author": "Studio Squiggle",
-  "version": "1.0.0",
+  "version": "2.0.0",
   "description": "Playful 80s Memphis design: candy pastel blobs, black squiggles, zig-zags, confetti sticks and dot grids, with bubbly rounded surfaces and hot-pink accents.",
   "tags": [
     "light",
     "background",
+    "hd",
     "glass",
     "icons",
     "fonts",
@@ -76,15 +77,15 @@
   },
   "background": {
     "app": {
-      "asset": "assets/backgrounds/memphis-pop.png",
+      "asset": "assets/backgrounds/memphis-pop.webp",
       "fit": "cover",
       "position": "center",
       "opacity": 0.9,
       "blurPx": 0,
-      "scrimOpacity": 0.18
+      "scrimOpacity": 0.16
     },
     "panelOpacity": 0.72,
-    "panelBlurPx": 10,
+    "panelBlurPx": 3,
     "motion": {
       "kind": "particles",
       "intensity": 0.42,

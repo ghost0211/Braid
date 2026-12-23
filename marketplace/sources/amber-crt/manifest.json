@@ -3,11 +3,12 @@
   "id": "amber-crt",
   "name": "Amber CRT",
   "author": "Phosphor Labs",
-  "version": "1.0.0",
+  "version": "2.0.0",
   "description": "Vintage amber-phosphor terminal: scanlines, curved-glass vignette, glowing block cursor and monospace everything, for a 1980s mainframe session feel.",
   "tags": [
     "dark",
     "background",
+    "hd",
     "glass",
     "icons",
     "fonts",
@@ -75,15 +76,15 @@
   },
   "background": {
     "app": {
-      "asset": "assets/backgrounds/amber-crt.png",
+      "asset": "assets/backgrounds/amber-crt.webp",
       "fit": "cover",
       "position": "center",
       "opacity": 0.9,
       "blurPx": 0,
       "scrimOpacity": 0.12
     },
-    "panelOpacity": 0.72,
-    "panelBlurPx": 4,
+    "panelOpacity": 0.7,
+    "panelBlurPx": 3,
     "motion": {
       "kind": "grid",
       "intensity": 0.2,

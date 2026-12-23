@@ -3,12 +3,13 @@
   "id": "evergreen-mist",
   "name": "Evergreen Mist",
   "author": "Studio Moss",
-  "version": "1.0.1",
+  "version": "2.0.0",
   "description": "Misty pine-forest palette with soft mint light shafts, frosted glass panels, and botanical icon glyphs.",
   "tags": [
     "dark",
     "light",
     "background",
+    "hd",
     "glass",
     "icons",
     "fonts",
@@ -122,15 +123,15 @@
   },
   "background": {
     "app": {
-      "asset": "assets/backgrounds/evergreen-mist.png",
+      "asset": "assets/backgrounds/evergreen-mist.webp",
       "fit": "cover",
       "position": "center",
       "opacity": 0.9,
       "blurPx": 0,
-      "scrimOpacity": 0.18
+      "scrimOpacity": 0.14
     },
-    "panelOpacity": 0.68,
-    "panelBlurPx": 8
+    "panelOpacity": 0.66,
+    "panelBlurPx": 4
   },
   "fonts": [],
   "icons": {

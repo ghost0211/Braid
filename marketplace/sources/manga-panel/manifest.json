@@ -3,11 +3,12 @@
   "id": "manga-panel",
   "name": "Manga Panel",
   "author": "Ink Panel",
-  "version": "1.0.0",
+  "version": "2.0.0",
   "description": "Monochrome manga paper with screentone halftone wallpaper, ink speed-line icons, and cinnabar-red focus rings.",
   "tags": [
     "light",
     "background",
+    "hd",
     "glass",
     "icons",
     "fonts",
@@ -74,15 +75,15 @@
   },
   "background": {
     "app": {
-      "asset": "assets/backgrounds/manga-panel.png",
+      "asset": "assets/backgrounds/manga-panel.webp",
       "fit": "cover",
       "position": "center",
       "opacity": 0.9,
       "blurPx": 0,
       "scrimOpacity": 0.14
     },
-    "panelOpacity": 0.72,
-    "panelBlurPx": 4
+    "panelOpacity": 0.7,
+    "panelBlurPx": 3
   },
   "fonts": [],
   "icons": {

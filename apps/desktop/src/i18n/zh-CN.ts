@@ -4075,6 +4075,9 @@ export const zhCN = {
   "skins.store.action.apply": "应用",
   "skins.store.shaVerified": "SHA-256 强制校验：{hash}",
   "skins.store.installedVersion": "当前 v{version}",
+  "skins.store.requiresAppVersion": "需 Braid v{version}+",
+  "skins.store.requiresAppVersionHint":
+    "此皮肤需要 Braid v{version} 或更高版本（当前为 v{current}），请先更新应用后再安装。",
   "skins.store.loading": "正在按需拉取社区皮肤目录…",
   "skins.store.empty": "当前筛选条件下没有找到皮肤",
   "skins.store.emptyNoSources":
