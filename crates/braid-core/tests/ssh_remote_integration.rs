@@ -936,7 +936,7 @@ async fn scenario(root: &Path) {
     core.task_prompt(&task.id, prompt("disconnect"))
         .await
         .unwrap();
-    wait_event(&core, &task.id, seq, |ev| matches!(ev, TaskEvent::Error { message, .. } if message.contains("SSH") && message.contains("断开"))).await;
+    wait_event(&core, &task.id, seq, |ev| matches!(ev, TaskEvent::Notice { message, .. } if message.contains("SSH") && message.contains("断开"))).await;
     assert!(store.ssh_hosts().delete("other").await.unwrap());
     core.shutdown().await;
     agy.shutdown_pool().await;

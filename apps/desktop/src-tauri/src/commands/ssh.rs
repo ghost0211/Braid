@@ -42,6 +42,14 @@ pub(super) async fn ssh_host_test(host: SshHostConfig) -> Result<SshTestResult> 
 }
 
 #[tauri::command]
+pub(super) async fn ssh_host_reconnect(
+    state: State<'_, Arc<AppState>>,
+    host_id: String,
+) -> Result<SshTestResult> {
+    state.core().ssh_host_reconnect(&host_id).await
+}
+
+#[tauri::command]
 pub(super) async fn ssh_config_aliases() -> Result<Vec<String>> {
     let key = if cfg!(windows) { "USERPROFILE" } else { "HOME" };
     let Some(home) = std::env::var_os(key) else {

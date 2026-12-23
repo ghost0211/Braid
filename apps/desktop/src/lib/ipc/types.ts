@@ -71,6 +71,7 @@ import type {
   Task,
   TaskCliResumeInfo,
   TaskEventEnvelope,
+  TaskEventsTailPage,
   TaskFilter,
   TaskId,
   TaskPatch,
@@ -131,6 +132,8 @@ export interface BraidApi {
   sshHostSave(host: SshHostConfig): Promise<SshHostConfig>;
   sshHostDelete(hostId: string): Promise<void>;
   sshHostTest(host: SshHostConfig): Promise<SshTestResult>;
+  /** Clears stale SSH transport state and re-probes a saved host (v1.54). */
+  sshHostReconnect(hostId: string): Promise<SshTestResult>;
   sshConfigAliases(): Promise<string[]>;
   sshListDir(
     sshHostId: string,
@@ -212,6 +215,12 @@ export interface BraidApi {
     afterSeq: number,
     limit: number,
   ): Promise<TaskEventEnvelope[]>;
+  /** Loads the newest tail page (or the page before `beforeSeq`) of task events (v1.54). */
+  taskEventsTail(
+    taskId: TaskId,
+    beforeSeq?: number | null,
+    limit?: number | null,
+  ): Promise<TaskEventsTailPage>;
   taskPrompt(taskId: TaskId, content: ContentBlock[]): Promise<TurnId>;
   /** Returns the current steerable Braid turn, or null while blocked or unsupported. */
   taskSteeringTurn(taskId: TaskId): Promise<TurnId | null>;

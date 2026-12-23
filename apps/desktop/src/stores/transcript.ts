@@ -13,6 +13,7 @@ import type {
   SlashCommand,
   StopReason,
   TaskEventEnvelope,
+  TaskEventsTailPage,
   TokenUsage,
   ToolKind,
   ToolOutput,
@@ -203,6 +204,12 @@ export interface TranscriptState {
   /** Maps scoped child tool `id` -> owning top-level parent tool `id`. */
   childToolParent: Record<string, string>;
   lastSeq: number;
+  /** Earliest loaded event sequence, or 0 when no events are loaded. */
+  earliestSeq: number;
+  /** Whether older pages exist before `earliestSeq` and can be loaded on demand. */
+  hasMore: boolean;
+  /** True while an older page is being fetched and prepended. */
+  loadingEarlier: boolean;
   turns: TranscriptTurn[];
   /** Deduplicated trimmed user prompts in chronological order for Composer history navigation. */
   userPromptHistory: string[];
@@ -299,6 +306,9 @@ function emptyState(taskId: string): TranscriptState {
     toolByRawItemId: {},
     childToolParent: {},
     lastSeq: 0,
+    earliestSeq: 0,
+    hasMore: false,
+    loadingEarlier: false,
     turns: [],
     userPromptHistory: [],
     availableCommands: [],
@@ -1271,6 +1281,7 @@ export function reduce(
   if (envelope.seq !== state.lastSeq + 1) return state;
   const { next, cow } = createFoldDraft(state);
   foldEvent(next, cow, envelope);
+  if (next.earliestSeq === 0) next.earliestSeq = envelope.seq;
   if (cow.items && next.items.length > 0) {
     importedByItems.set(next.items, cow.imported);
   }
@@ -1290,15 +1301,66 @@ export function applySequentialEvents(
     .sort((left, right) => left.seq - right.seq);
   const { next, cow } = createFoldDraft(state);
   let changed = false;
+  let firstApplied: number | undefined;
 
   for (const envelope of ordered) {
     if (envelope.seq <= next.lastSeq) continue;
     if (envelope.seq !== next.lastSeq + 1) break;
     foldEvent(next, cow, envelope);
+    if (firstApplied === undefined) firstApplied = envelope.seq;
     changed = true;
   }
 
   if (!changed) return state;
+  if (next.earliestSeq === 0 && firstApplied !== undefined) {
+    next.earliestSeq = firstApplied;
+  }
+  if (cow.items && next.items.length > 0) {
+    importedByItems.set(next.items, cow.imported);
+  }
+  return next;
+}
+
+/**
+ * Builds a complete transcript state from a tail page that may start at any sequence.
+ * The page is deduplicated, sorted ascending, and folded with `earliestSeq` anchored at
+ * its first event so subsequent live increments continue seamlessly.
+ */
+export function applyTailEvents(
+  taskId: string,
+  envelopes: readonly TaskEventEnvelope[],
+  hasMore: boolean,
+): TranscriptState {
+  const ordered = [...envelopes]
+    .filter((envelope) => envelope.taskId === taskId)
+    .sort((left, right) => left.seq - right.seq);
+  const unique: TaskEventEnvelope[] = [];
+  for (const envelope of ordered) {
+    if (unique.length === 0 || envelope.seq > unique[unique.length - 1].seq) {
+      unique.push(envelope);
+    }
+  }
+  const empty = emptyState(taskId);
+  if (unique.length === 0) {
+    return { ...empty, hasMore, loading: false, ready: true, error: null };
+  }
+  const firstSeq = unique[0].seq;
+  const seed: TranscriptState = {
+    ...empty,
+    lastSeq: firstSeq > 0 ? firstSeq - 1 : 0,
+    earliestSeq: firstSeq,
+    hasMore,
+  };
+  const { next, cow } = createFoldDraft(seed);
+  for (const envelope of unique) {
+    foldEvent(next, cow, envelope);
+  }
+  next.earliestSeq = firstSeq;
+  next.hasMore = hasMore;
+  next.lastSeq = unique[unique.length - 1].seq;
+  next.loading = false;
+  next.ready = true;
+  next.error = null;
   if (cow.items && next.items.length > 0) {
     importedByItems.set(next.items, cow.imported);
   }
@@ -1319,12 +1381,143 @@ export function nextExpectedSeq(state: TranscriptState): number {
 }
 
 const PAGE_SIZE = 1000;
+const TAIL_INITIAL_LIMIT = 250;
+const EARLIER_PAGE_LIMIT = 250;
+
+/** Raw loaded history retained only so earlier pages can be prepended and refolded. */
+const loadedEnvelopesByTask = new Map<string, TaskEventEnvelope[]>();
+
+function setLoadedEnvelopes(
+  taskId: string,
+  envelopes: readonly TaskEventEnvelope[],
+) {
+  const bySeq = new Map<number, TaskEventEnvelope>();
+  for (const envelope of envelopes) {
+    if (envelope.taskId === taskId) bySeq.set(envelope.seq, envelope);
+  }
+  loadedEnvelopesByTask.set(
+    taskId,
+    [...bySeq.values()].sort((left, right) => left.seq - right.seq),
+  );
+}
+
+function mergeLoadedEnvelopes(
+  taskId: string,
+  envelopes: readonly TaskEventEnvelope[],
+) {
+  const existing = loadedEnvelopesByTask.get(taskId);
+  if (!existing) {
+    setLoadedEnvelopes(taskId, envelopes);
+    return;
+  }
+  const bySeq = new Map(existing.map((envelope) => [envelope.seq, envelope]));
+  for (const envelope of envelopes) {
+    if (envelope.taskId === taskId) bySeq.set(envelope.seq, envelope);
+  }
+  loadedEnvelopesByTask.set(
+    taskId,
+    [...bySeq.values()].sort((left, right) => left.seq - right.seq),
+  );
+}
+
+function rememberLiveEnvelope(taskId: string, envelope: TaskEventEnvelope) {
+  const existing = loadedEnvelopesByTask.get(taskId);
+  if (!existing) return;
+  const last = existing[existing.length - 1];
+  if (!last || envelope.seq > last.seq) {
+    existing.push(envelope);
+    return;
+  }
+  if (envelope.seq === last.seq) {
+    existing[existing.length - 1] = envelope;
+    return;
+  }
+  if (existing.some((item) => item.seq === envelope.seq)) return;
+  existing.push(envelope);
+  existing.sort((left, right) => left.seq - right.seq);
+}
+
+function hasTailData(page: TaskEventsTailPage): boolean {
+  return page.events.length > 0 || page.hasMore || page.earliestSeq !== null;
+}
+
+function expectedLastSeqFor(taskId: string): number | undefined {
+  return useTasksStore.getState().tasks.find((task) => task.id === taskId)
+    ?.lastEventSeq;
+}
+
+async function fetchFullLegacyHistory(
+  taskId: string,
+  currentLoad: () => boolean,
+): Promise<TranscriptState> {
+  let accumulated = emptyState(taskId);
+  const loaded: TaskEventEnvelope[] = [];
+  while (true) {
+    const cursor = accumulated.lastSeq;
+    const page = await api.taskEvents(taskId, cursor, PAGE_SIZE);
+    if (!currentLoad()) return accumulated;
+    if (page.length === 0) break;
+    const applied = applySequentialEvents(accumulated, page);
+    accumulated = applied;
+    loaded.push(...page);
+    if (applied.lastSeq === cursor) break;
+    if (page.length < PAGE_SIZE) break;
+  }
+  if (loaded.length > 0) setLoadedEnvelopes(taskId, loaded);
+  return accumulated;
+}
+
+async function fetchInitialState(
+  taskId: string,
+  currentLoad: () => boolean,
+): Promise<TranscriptState> {
+  let tail: TaskEventsTailPage | null = null;
+  try {
+    tail = await api.taskEventsTail(taskId, null, TAIL_INITIAL_LIMIT);
+  } catch {
+    tail = null;
+  }
+  if (!currentLoad()) return emptyState(taskId);
+  if (!tail || !hasTailData(tail)) {
+    // Older backends/mocks without tail data fall back to full pagination.
+    return fetchFullLegacyHistory(taskId, currentLoad);
+  }
+
+  let state = applyTailEvents(taskId, tail.events, tail.hasMore);
+  setLoadedEnvelopes(taskId, tail.events);
+  const expected = expectedLastSeqFor(taskId);
+  if (expected !== undefined) {
+    while (state.lastSeq < expected) {
+      const cursor = state.lastSeq;
+      const page = await api.taskEvents(taskId, cursor, PAGE_SIZE);
+      if (!currentLoad()) return state;
+      if (page.length === 0) break;
+      const next = applySequentialEvents(state, page);
+      if (next.lastSeq === cursor) break;
+      state = next;
+      mergeLoadedEnvelopes(taskId, page);
+      if (page.length < PAGE_SIZE) break;
+    }
+  }
+  return state;
+}
+
+async function fetchAllHistoryForRebuild(
+  taskId: string,
+  currentLoad: () => boolean,
+): Promise<void> {
+  await fetchFullLegacyHistory(taskId, currentLoad);
+}
 
 interface TranscriptStore {
   tasks: Record<string, TranscriptState>;
   ensureTask: (taskId: string, expectedLastSeq?: number) => void;
   retry: (taskId: string) => void;
   resetTask: (taskId: string) => Promise<void>;
+  /** Loads and prepends one older page before the currently loaded tail. */
+  loadEarlier: (taskId: string) => Promise<void>;
+  /** Loads every remaining older page until `hasMore` becomes false. */
+  loadAllEarlier: (taskId: string) => Promise<void>;
 }
 
 const inflight = new Map<string, Promise<void>>();
@@ -1332,6 +1525,7 @@ const offscreenReloads = new Set<string>();
 const queuedCatchUp = new Set<string>();
 const generations = new Map<string, number>();
 const statusReconcileTimers = new Map<string, ReturnType<typeof setTimeout>>();
+const earlierInflight = new Map<string, Promise<void>>();
 let connected = false;
 
 /**
@@ -1399,23 +1593,32 @@ function loadTask(
     }));
 
     try {
-      // Accumulate all pages offscreen before committing so long multi-page histories
-      // never expose a partial Page 1 snapshot to ConversationView scroll restoration.
+      // Accumulate offscreen before committing so initial tail/pages never expose a
+      // partial snapshot to ConversationView scroll restoration.
       let accumulated = get().tasks[taskId] ?? before;
-      while (true) {
-        const cursor = accumulated.lastSeq;
-        const page = await api.taskEvents(taskId, cursor, PAGE_SIZE);
-        if (!currentLoad()) return;
-        const latest = get().tasks[taskId];
-        if (latest && latest.lastSeq > accumulated.lastSeq) {
-          accumulated = latest;
-        }
-        if (page.length === 0) break;
+      const coldEmpty =
+        accumulated.lastSeq === 0 &&
+        accumulated.earliestSeq === 0 &&
+        accumulated.items.length === 0;
+      if (coldEmpty) {
+        accumulated = await fetchInitialState(taskId, currentLoad);
+      } else {
+        while (true) {
+          const cursor = accumulated.lastSeq;
+          const page = await api.taskEvents(taskId, cursor, PAGE_SIZE);
+          if (!currentLoad()) return;
+          const latest = get().tasks[taskId];
+          if (latest && latest.lastSeq > accumulated.lastSeq) {
+            accumulated = latest;
+          }
+          if (page.length === 0) break;
 
-        const applied = applySequentialEvents(accumulated, page);
-        accumulated = applied;
-        if (applied.lastSeq === cursor) break;
-        if (page.length < PAGE_SIZE) break;
+          const applied = applySequentialEvents(accumulated, page);
+          accumulated = applied;
+          mergeLoadedEnvelopes(taskId, page);
+          if (applied.lastSeq === cursor) break;
+          if (page.length < PAGE_SIZE) break;
+        }
       }
 
       if (!currentLoad()) return;
@@ -1432,6 +1635,7 @@ function loadTask(
               loading: false,
               ready: true,
               error: null,
+              loadingEarlier: current.loadingEarlier ?? false,
             },
           },
         };
@@ -1477,17 +1681,7 @@ function reloadTaskOffscreen(
   offscreenReloads.add(taskId);
   const operation = (async () => {
     try {
-      let rebuilt = emptyState(taskId);
-      while (true) {
-        const cursor = rebuilt.lastSeq;
-        const page = await api.taskEvents(taskId, cursor, PAGE_SIZE);
-        if (!currentLoad()) return;
-        if (page.length === 0) break;
-
-        rebuilt = applySequentialEvents(rebuilt, page);
-        if (rebuilt.lastSeq === cursor) break;
-        if (page.length < PAGE_SIZE) break;
-      }
+      const rebuilt = await fetchInitialState(taskId, currentLoad);
 
       if (!currentLoad()) return;
       offscreenReloads.delete(taskId);
@@ -1499,6 +1693,7 @@ function reloadTaskOffscreen(
             loading: false,
             ready: true,
             error: null,
+            loadingEarlier: false,
           },
         },
       }));
@@ -1537,6 +1732,108 @@ function reloadTaskOffscreen(
   return operation;
 }
 
+function loadEarlierPage(
+  taskId: string,
+  set: (updater: (state: TranscriptStore) => Partial<TranscriptStore>) => void,
+  get: () => TranscriptStore,
+): Promise<void> {
+  const existing = earlierInflight.get(taskId);
+  if (existing) return existing;
+  const initial = get().tasks[taskId];
+  if (!initial?.hasMore || initial.loadingEarlier) {
+    return Promise.resolve();
+  }
+  const operation = (async () => {
+    set((store) => {
+      const current = store.tasks[taskId];
+      if (!current?.hasMore || current.loadingEarlier) return {};
+      return {
+        tasks: {
+          ...store.tasks,
+          [taskId]: { ...current, loadingEarlier: true },
+        },
+      };
+    });
+    const cursor = get().tasks[taskId]?.earliestSeq ?? initial.earliestSeq;
+    try {
+      const page = await api.taskEventsTail(taskId, cursor, EARLIER_PAGE_LIMIT);
+      const latest = get().tasks[taskId] ?? initial;
+      if (page.events.length === 0) {
+        set((store) => {
+          const current = store.tasks[taskId];
+          if (!current) return {};
+          return {
+            tasks: {
+              ...store.tasks,
+              [taskId]: {
+                ...current,
+                loadingEarlier: false,
+                hasMore: false,
+                earliestSeq: page.earliestSeq ?? current.earliestSeq,
+              },
+            },
+          };
+        });
+        return;
+      }
+      if (!loadedEnvelopesByTask.has(taskId)) {
+        // Rare path: state was seeded without the store loader; rebuild from storage.
+        await fetchAllHistoryForRebuild(taskId, () => true);
+      }
+      mergeLoadedEnvelopes(taskId, page.events);
+      const buffer = loadedEnvelopesByTask.get(taskId) ?? [];
+      const rebuilt = applyTailEvents(taskId, buffer, page.hasMore);
+      set((store) => {
+        if (!store.tasks[taskId]) return {};
+        return {
+          tasks: {
+            ...store.tasks,
+            [taskId]: {
+              ...rebuilt,
+              loading: latest.loading ?? false,
+              ready: true,
+              error: null,
+              loadingEarlier: false,
+            },
+          },
+        };
+      });
+    } catch (error) {
+      set((store) => {
+        const current = store.tasks[taskId];
+        if (!current) return {};
+        return {
+          tasks: {
+            ...store.tasks,
+            [taskId]: {
+              ...current,
+              loadingEarlier: false,
+              error: errorMessage(error),
+            },
+          },
+        };
+      });
+    } finally {
+      earlierInflight.delete(taskId);
+    }
+  })();
+  earlierInflight.set(taskId, operation);
+  return operation;
+}
+
+async function loadAllEarlierPages(
+  taskId: string,
+  set: (updater: (state: TranscriptStore) => Partial<TranscriptStore>) => void,
+  get: () => TranscriptStore,
+): Promise<void> {
+  while (get().tasks[taskId]?.hasMore) {
+    const before = get().tasks[taskId]?.earliestSeq;
+    await loadEarlierPage(taskId, set, get);
+    const after = get().tasks[taskId];
+    if (!after?.hasMore || after.earliestSeq === before) break;
+  }
+}
+
 function connect(): void {
   if (connected) return;
   connected = true;
@@ -1552,6 +1849,7 @@ function connect(): void {
     if (envelope.seq <= current.lastSeq) return;
     if (envelope.seq === current.lastSeq + 1) {
       const next = reduce(current, envelope);
+      rememberLiveEnvelope(envelope.taskId, envelope);
       useTranscriptStore.setState((store) => ({
         tasks: {
           ...store.tasks,
@@ -1621,12 +1919,22 @@ export const useTranscriptStore = create<TranscriptStore>((set, get) => ({
     inflight.delete(taskId);
     offscreenReloads.delete(taskId);
     queuedCatchUp.delete(taskId);
+    earlierInflight.delete(taskId);
     const existing = get().tasks[taskId];
     if (existing && existing.items.length > 0) {
       return reloadTaskOffscreen(taskId, set, get, generation);
     }
+    loadedEnvelopesByTask.delete(taskId);
     set(({ tasks }) => ({ tasks: { ...tasks, [taskId]: emptyState(taskId) } }));
     return loadTask(taskId, set, get, true);
+  },
+  loadEarlier: (taskId) => {
+    connect();
+    return loadEarlierPage(taskId, set, get);
+  },
+  loadAllEarlier: (taskId) => {
+    connect();
+    return loadAllEarlierPages(taskId, set, get);
   },
 }));
 

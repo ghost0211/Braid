@@ -1,6 +1,6 @@
 //! Top-level [`BraidCore`] facade exposing a 1-to-1 API for Tauri IPC commands.
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
@@ -15,9 +15,10 @@ use braid_protocol::{
     HandoffTaskInput, ImportExternalSessionInput, MergeStrategy, ModelInfo, PendingApproval,
     PendingQuestion, ProviderConfig, ProviderInfo, ProviderInventory, ProviderStatus,
     ProviderUpdateInfo, ProviderUpdateResult, ProviderUsage, QuestionAnswer, ScheduledTask,
-    ScheduledTaskRun, Settings, SlashCommand, StartIndependentReviewInput, Task, TaskCliResumeInfo,
-    TaskEventEnvelope, TaskFilter, TaskId, TaskPatch, TaskStatus, TurnId, UpdateSchedulePatch,
-    Workspace, WorkspaceOpenTarget, WorkspacePatch, WorktreePruneResult,
+    ScheduledTaskRun, Settings, SlashCommand, SshTestResult, StartIndependentReviewInput, Task,
+    TaskCliResumeInfo, TaskEventEnvelope, TaskEventsTailPage, TaskFilter, TaskId, TaskPatch,
+    TaskStatus, TurnId, UpdateSchedulePatch, Workspace, WorkspaceOpenTarget, WorkspacePatch,
+    WorktreePruneResult,
 };
 use braid_store::Store;
 use parking_lot::{Mutex, RwLock};
@@ -1531,6 +1532,60 @@ impl BraidCore {
         self.sessions.task_events(task_id, after_seq, limit).await
     }
 
+    /// Fetches the latest/tail page of persisted task events (v1.54).
+    pub async fn task_events_tail(
+        &self,
+        task_id: &str,
+        before_seq: Option<u64>,
+        limit: Option<u32>,
+    ) -> Result<TaskEventsTailPage> {
+        self.sessions
+            .task_events_tail(task_id, before_seq, limit)
+            .await
+    }
+
+    /// Clears stale local SSH connection state, re-probes a saved host, and refreshes
+    /// the status of registered remote providers that belong to this host (v1.54).
+    pub async fn ssh_host_reconnect(&self, host_id: &str) -> Result<SshTestResult> {
+        let host = self
+            .store
+            .ssh_hosts()
+            .get(host_id)
+            .await
+            .map_err(map_store_error)?
+            .ok_or_else(|| {
+                BraidError::new(
+                    BraidError::NOT_FOUND,
+                    format!("SSH host '{host_id}' was not found"),
+                )
+            })?;
+        if !host.enabled {
+            return Ok(SshTestResult {
+                error: Some("该 SSH 主机已在设置中停用，请先启用后再重连。".into()),
+                ..Default::default()
+            });
+        }
+        let ssh = crate::ssh::Ssh::new(host).map_err(crate::ssh::map_ssh_error)?;
+        let result = ssh.reconnect_test().await;
+        if result.reachable {
+            let mut providers = BTreeSet::new();
+            if let Ok(tasks) = self.store.tasks().list(None).await {
+                for task in tasks {
+                    if crate::ssh::provider_host(&task.provider) == Some(host_id) {
+                        providers.insert(task.provider);
+                    }
+                }
+            }
+            for provider_id in providers {
+                if self.registry.is_enabled(&provider_id) {
+                    // Best effort: update cached probe status so remote agents recover to Ready.
+                    let _ = self.provider_probe(&provider_id).await;
+                }
+            }
+        }
+        Ok(result)
+    }
+
     /// Starts a new prompt turn on an existing task.
     pub async fn task_prompt(&self, task_id: &str, content: Vec<ContentBlock>) -> Result<TurnId> {
         self.sessions.prompt(task_id, content).await
@@ -2729,6 +2784,41 @@ mod tests {
         assert_eq!(manual_disabled.status_detail.as_deref(), Some("已停用"));
         assert!(!core.is_provider_enabled("kimi"));
 
+        core.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn ssh_host_reconnect_rejects_missing_and_disabled_hosts_without_spawning() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open_in(dir.path()).await.unwrap();
+        let core = BraidCore::new(store.clone()).await;
+
+        let missing = core.ssh_host_reconnect("missing-host").await.unwrap_err();
+        assert_eq!(missing.code, BraidError::NOT_FOUND);
+
+        store
+            .ssh_hosts()
+            .save(&braid_protocol::SshHostConfig {
+                id: "disabled-host".into(),
+                name: "Disabled".into(),
+                host: "disabled.invalid".into(),
+                port: None,
+                user: None,
+                identity_file: None,
+                extra_ssh_args: vec![],
+                default_remote_root: None,
+                agy_command: None,
+                codex_command: None,
+                opencode_command: None,
+                pi_command: None,
+                enabled: false,
+                claude_command: None,
+            })
+            .await
+            .unwrap();
+        let disabled = core.ssh_host_reconnect("disabled-host").await.unwrap();
+        assert!(!disabled.reachable);
+        assert!(disabled.error.unwrap().contains("停用"));
         core.shutdown().await;
     }
 }

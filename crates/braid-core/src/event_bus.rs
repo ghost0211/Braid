@@ -72,6 +72,7 @@ pub(crate) struct TaskTrackingMeta {
     pub active_turn_id: Option<TurnId>,
     persisted_start: Option<TurnId>,
     recoverable_turn_rejection: Option<TurnId>,
+    ssh_disconnect_turn: Option<TurnId>,
     pub provider: Option<String>,
 }
 
@@ -664,7 +665,23 @@ impl WorkerContext {
         mut event: TaskEvent,
     ) -> Result<TaskEventEnvelope> {
         let mut crash_decision: Option<CrashDecision> = None;
-        if let TaskEvent::Error {
+        let ssh_disconnect = if let TaskEvent::Error { ref message, .. } = event {
+            self.task_provider(&task_id)
+                .await
+                .as_deref()
+                .is_some_and(|provider| crate::ssh::is_ssh_disconnect_error(provider, message))
+        } else {
+            false
+        };
+        if ssh_disconnect {
+            // A remote SSH agent dying from a network drop / sleep/wake is a recoverable
+            // transport interruption, not a permanent task failure. Persist a clear notice
+            // and let the next prompt resume from the retained provider session ID.
+            event = TaskEvent::Notice {
+                level: NoticeLevel::Warning,
+                message: crate::ssh::SSH_DISCONNECT_NOTICE.to_owned(),
+            };
+        } else if let TaskEvent::Error {
             ref message,
             ref mut recoverable,
             ..
@@ -1050,10 +1067,71 @@ impl WorkerContext {
                 }
             }
 
+            TaskEvent::Notice { message, .. } if message == crate::ssh::SSH_DISCONNECT_NOTICE => {
+                let updated = self
+                    .handle_ssh_disconnected(task_id, env.turn_id.as_deref(), env.ts)
+                    .await;
+                let _ = self.broadcast_tx.send(CoreEvent::TaskEvent(env.clone()));
+                if let Some(task) = updated {
+                    let _ = self.broadcast_tx.send(CoreEvent::TaskUpdated(task));
+                }
+                self.scheduler.release(task_id);
+            }
+
             _ => {
                 let _ = self.broadcast_tx.send(CoreEvent::TaskEvent(env.clone()));
             }
         }
+    }
+
+    /// Releases the dead remote session handle and gracefully returns the task to `Idle`
+    /// while retaining its persisted `provider_session_id` and full history.
+    async fn handle_ssh_disconnected(
+        &self,
+        task_id: &str,
+        envelope_turn_id: Option<&str>,
+        ts: i64,
+    ) -> Option<Task> {
+        self.approvals.clear_task_pending(task_id);
+        self.questions.clear_task_blocking(task_id);
+        let active_turn = {
+            let mut meta = self.task_meta.lock();
+            let entry = meta.entry(task_id.to_owned()).or_default();
+            let active = entry.active_turn_id.take();
+            let guarded = active
+                .clone()
+                .or_else(|| envelope_turn_id.map(str::to_owned));
+            if guarded.is_some() {
+                entry.ssh_disconnect_turn = guarded;
+            }
+            active
+        };
+        if let Some(turn_id) = active_turn {
+            let _ = self
+                .store
+                .turns()
+                .finish(&turn_id, ts, StopReason::Error, None)
+                .await;
+        }
+        let removed_session = { self.sessions.write().remove(task_id) };
+        if let Some(session) = removed_session
+            && let Err(err) = session.shutdown().await
+        {
+            warn!(task_id, error = %err, "Failed to shut down disconnected SSH session");
+        }
+        self.lifecycle.clear_activity(task_id);
+        self.store
+            .tasks()
+            .update_runtime(
+                task_id,
+                TaskRuntimePatch {
+                    status: Some(TaskStatus::Idle),
+                    unread: Some(false),
+                    ..Default::default()
+                },
+            )
+            .await
+            .ok()
     }
 
     async fn handle_permission_requested(
@@ -1233,6 +1311,17 @@ impl WorkerContext {
         // Only clear BlockingRpc questions on turn end; PromptReply questions remain
         // pending across end_turn until the user submits or sends a text reply.
         self.questions.clear_task_blocking(task_id);
+        let ssh_disconnect_turn = {
+            let mut meta = self.task_meta.lock();
+            meta.get_mut(task_id).is_some_and(|entry| {
+                if entry.ssh_disconnect_turn.as_deref() == Some(turn_id) {
+                    entry.ssh_disconnect_turn = None;
+                    true
+                } else {
+                    false
+                }
+            })
+        };
         self.lifecycle.touch_activity(task_id);
         let recoverable_rejection = {
             let mut meta = self.task_meta.lock();
@@ -1307,7 +1396,7 @@ impl WorkerContext {
         let mut turn_crash = None;
         let next_status = match stop_reason {
             StopReason::Cancelled => TaskStatus::Cancelled,
-            StopReason::Error if recoverable_rejection => TaskStatus::Idle,
+            StopReason::Error if recoverable_rejection || ssh_disconnect_turn => TaskStatus::Idle,
             StopReason::Error => {
                 turn_crash = Some(self.lifecycle.record_crash(task_id, Some(turn_id)));
                 TaskStatus::Failed

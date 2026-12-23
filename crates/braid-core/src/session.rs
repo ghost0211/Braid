@@ -12,8 +12,9 @@ use braid_git::Git;
 use braid_protocol::{
     ApprovalPolicy, ContentBlock, CreateTaskInput, DiffStats, EditAndResendInput, HandoffPreview,
     HandoffTaskInput, HandoffWorktreeMode, ImportExternalSessionInput, NoticeLevel, QuestionAnswer,
-    QuestionItem, QuestionReplyMode, StopReason, Task, TaskEvent, TaskEventEnvelope, TaskFilter,
-    TaskId, TaskParent, TaskParentKind, TaskPatch, TaskStatus, ToolStatus, TurnId, Workspace,
+    QuestionItem, QuestionReplyMode, StopReason, Task, TaskEvent, TaskEventEnvelope,
+    TaskEventsTailPage, TaskFilter, TaskId, TaskParent, TaskParentKind, TaskPatch, TaskStatus,
+    ToolStatus, TurnId, Workspace,
 };
 use braid_store::{EventInput, Store, TaskRuntimePatch};
 use parking_lot::Mutex;
@@ -185,6 +186,23 @@ impl SessionManager {
         self.store
             .events()
             .after(task_id, after_seq, limit)
+            .await
+            .map_err(map_store_error)
+    }
+
+    /// Returns the newest page (or the page strictly before `before_seq`) of persisted task
+    /// events in ascending sequence order, defaulting to the latest 250 events.
+    pub async fn task_events_tail(
+        &self,
+        task_id: &str,
+        before_seq: Option<u64>,
+        limit: Option<u32>,
+    ) -> Result<TaskEventsTailPage> {
+        self.get_task(task_id).await?;
+        let limit = limit.unwrap_or(250) as usize;
+        self.store
+            .events()
+            .tail(task_id, before_seq, limit)
             .await
             .map_err(map_store_error)
     }
@@ -3743,6 +3761,7 @@ mod tests {
         name: Option<&'static str>,
         sinks: Arc<Mutex<HashMap<TaskId, EventSink>>>,
         prompts: Arc<Mutex<HashMap<TurnId, Vec<ContentBlock>>>>,
+        resumed: Arc<Mutex<Vec<String>>>,
         active_turn: Arc<Mutex<Option<TurnId>>>,
         steered: Arc<Mutex<Vec<(TurnId, String)>>>,
         disable_steering: bool,
@@ -3911,6 +3930,7 @@ mod tests {
             provider_session_id: &str,
             sink: EventSink,
         ) -> Result<Box<dyn ProviderSession>> {
+            self.resumed.lock().push(provider_session_id.to_owned());
             self.sinks.lock().insert(spec.task_id.clone(), sink.clone());
             *self.setup.lock() = Some(spec);
             Ok(Box::new(ControlledSession {
@@ -5878,6 +5898,165 @@ mod tests {
             BraidError::CONFLICT
         );
 
+        core.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn ssh_network_disconnect_notice_returns_idle_and_resumes_on_next_prompt() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let store = Store::open_in(&dir.path().join("data"))
+            .await
+            .expect("open store");
+        let core = BraidCore::new(store.clone()).await;
+        let provider = Arc::new(ControlledProvider {
+            name: Some("ssh:devbox:codex"),
+            emit_prompts: true,
+            ..Default::default()
+        });
+        core.register_provider(provider.clone());
+        store
+            .ssh_hosts()
+            .save(&braid_protocol::SshHostConfig {
+                id: "devbox".into(),
+                name: "Devbox".into(),
+                host: "devbox.example".into(),
+                port: Some(22),
+                user: Some("dev".into()),
+                identity_file: None,
+                extra_ssh_args: vec![],
+                default_remote_root: None,
+                agy_command: None,
+                codex_command: None,
+                opencode_command: None,
+                pi_command: None,
+                enabled: true,
+                claude_command: None,
+            })
+            .await
+            .unwrap();
+        let workspace = Workspace {
+            id: "ws-remote".into(),
+            name: "Remote Project".into(),
+            path: "/home/dev/project".into(),
+            ssh_host_id: Some("devbox".into()),
+            is_git: false,
+            default_provider: None,
+            pinned: false,
+            archived: false,
+            created_at: 1,
+            default_model: None,
+            default_effort: None,
+            default_approval_policy: None,
+            default_use_worktree: None,
+        };
+        store.workspaces().insert(&workspace).await.unwrap();
+
+        // Empty initial prompt boots a live remote session in Idle.
+        let task = core
+            .task_create(CreateTaskInput {
+                workspace_id: workspace.id.clone(),
+                provider: "ssh:devbox:codex".into(),
+                model: None,
+                mode: None,
+                effort: None,
+                approval_policy: ApprovalPolicy::Ask,
+                use_worktree: false,
+                base_branch: None,
+                title: Some("SSH 重连测试".into()),
+                initial_prompt: vec![],
+            })
+            .await
+            .unwrap();
+        assert_eq!(task.status, TaskStatus::Idle);
+        assert!(task.provider_session_id.is_some());
+        // Use an explicit external session ID so resume can be distinguished from a fresh start.
+        store
+            .tasks()
+            .update_runtime(
+                &task.id,
+                TaskRuntimePatch {
+                    provider_session_id: Some(Some("external-session-42".into())),
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap();
+
+        let turn_id = core
+            .task_prompt(&task.id, prompt_text("第一轮"))
+            .await
+            .unwrap();
+        wait_for_prompt(&provider, &turn_id).await;
+        tokio::time::timeout(Duration::from_secs(3), async {
+            while core.task_get(&task.id).await.unwrap().status != TaskStatus::Running {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .unwrap();
+        let sink = provider.sinks.lock()[&task.id].clone();
+        sink.emit(
+            Some(turn_id.clone()),
+            TaskEvent::Error {
+                message: "client_loop: send disconnect: Broken pipe".into(),
+                recoverable: true,
+                raw: None,
+            },
+        );
+        sink.emit(
+            Some(turn_id.clone()),
+            TaskEvent::TurnCompleted {
+                turn_id: turn_id.clone(),
+                stop_reason: StopReason::Error,
+                usage: None,
+                duration_ms: 15,
+            },
+        );
+        core.event_bus().flush().await;
+
+        // Remote disconnect must degrade gracefully to Idle with a persisted recoverable Notice,
+        // preserving the external session ID and releasing the stale runtime handle.
+        let idle = core.task_get(&task.id).await.unwrap();
+        assert_eq!(idle.status, TaskStatus::Idle);
+        assert_eq!(
+            idle.provider_session_id.as_deref(),
+            Some("external-session-42")
+        );
+        assert!(!core.lifecycle().is_crash_circuit_open(&task.id));
+        assert!(!core.scheduler().is_tracked(&task.id));
+        assert_eq!(provider.shutdowns.load(Ordering::SeqCst), 1);
+        let events = core.task_events(&task.id, 0, 100).await.unwrap();
+        assert!(events.iter().any(|env| matches!(
+            &env.event,
+            TaskEvent::Notice {
+                level: NoticeLevel::Warning,
+                message,
+            } if message == crate::ssh::SSH_DISCONNECT_NOTICE
+        )));
+        assert!(
+            !events
+                .iter()
+                .any(|env| matches!(&env.event, TaskEvent::Error { .. }))
+        );
+
+        // The next prompt transparently resumes the retained session ID.
+        let next_turn = core
+            .task_prompt(&task.id, prompt_text("重连后继续"))
+            .await
+            .unwrap();
+        wait_for_prompt(&provider, &next_turn).await;
+        assert_eq!(
+            &*provider.resumed.lock(),
+            &["external-session-42".to_owned()]
+        );
+        assert_eq!(
+            core.task_get(&task.id)
+                .await
+                .unwrap()
+                .provider_session_id
+                .as_deref(),
+            Some("external-session-42")
+        );
         core.shutdown().await;
     }
 }
