@@ -29,6 +29,10 @@ use crate::raw_log::{LogDirection, LogTarget, RawLogRouter};
 pub const JSONRPC_METHOD_NOT_FOUND: i64 = -32601;
 /// Standard JSON-RPC 2.0 "Internal error" error code.
 pub const JSONRPC_INTERNAL_ERROR: i64 = -32603;
+/// ACP resource/session not found error code (e.g. `agy` 1.6.x cross-surface session mismatch).
+pub const JSONRPC_RESOURCE_NOT_FOUND: i64 = -32002;
+/// ACP quota exhausted error code (e.g. OpenCode ACP `-32003`).
+pub const JSONRPC_QUOTA_EXHAUSTED: i64 = -32003;
 
 /// Wire-accurate JSON-RPC 2.0 ID supporting both integer and string values.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]

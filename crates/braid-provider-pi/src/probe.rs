@@ -153,15 +153,26 @@ enum CliRunError {
     Timeout(Duration),
 }
 
+const HELP_TIMEOUT: Duration = Duration::from_secs(5);
+
 async fn run_pi_version(
     executable: &Path,
     config: &PiConfig,
     timeout: Duration,
 ) -> std::result::Result<CliOutput, CliRunError> {
+    run_pi_cli_flag(executable, config, "--version", timeout).await
+}
+
+async fn run_pi_cli_flag(
+    executable: &Path,
+    config: &PiConfig,
+    flag: &str,
+    timeout: Duration,
+) -> std::result::Result<CliOutput, CliRunError> {
     if let (Some(ssh), Some(program)) = (config.remote(), config.ssh_program()) {
         let env_setup = build_remote_env_setup(&config.env);
         let output = match ssh
-            .agent_output_with_setup(program, &["--version"], &env_setup, timeout)
+            .agent_output_with_setup(program, &[flag], &env_setup, timeout)
             .await
         {
             Ok(output) => {
@@ -184,7 +195,7 @@ async fn run_pi_version(
         });
     }
 
-    let (program, args) = resolve_spawn_target(executable, vec!["--version".to_string()]);
+    let (program, args) = resolve_spawn_target(executable, vec![flag.to_string()]);
     let mut cmd = Command::new(&program);
     cmd.args(&args)
         .stdin(Stdio::null())
@@ -218,6 +229,23 @@ async fn run_pi_version(
         }),
         Ok(Err(err)) => Err(CliRunError::Spawn(err)),
         Err(_) => Err(CliRunError::Timeout(timeout)),
+    }
+}
+
+/// Parses whether `pi --help` advertises the native `--fork <path|id>` flag (Pi 1.11+).
+pub fn parse_supports_fork(stdout: &str, stderr: &str) -> bool {
+    let combined = format!("{stdout}\n{stderr}");
+    combined.split_whitespace().any(|tok| {
+        let cleaned = tok.trim_matches(|c: char| matches!(c, ',' | ';' | ':' | '(' | ')' | '['));
+        cleaned == "--fork" || cleaned.starts_with("--fork=")
+    })
+}
+
+/// Probes whether the configured `pi` binary supports `--fork <path|id>`.
+pub async fn probe_supports_fork(executable: &Path, config: &PiConfig) -> bool {
+    match run_pi_cli_flag(executable, config, "--help", HELP_TIMEOUT).await {
+        Ok(out) if out.success => parse_supports_fork(&out.stdout, &out.stderr),
+        _ => false,
     }
 }
 
@@ -810,5 +838,22 @@ mod tests {
         assert!(outcome.info.capabilities.plan);
         let detail = outcome.info.status_detail.unwrap();
         assert!(detail.contains("pi"));
+    }
+
+    #[test]
+    fn detects_fork_flag_in_pi_help_output() {
+        let v1_11_help = r#"Options:
+  --session <path|id>  Open a session
+  --fork <path|id>     Fork a session by file path or full/partial ID
+  --mode <mode>        Output mode
+"#;
+        assert!(parse_supports_fork(v1_11_help, ""));
+
+        let old_help = r#"Options:
+  --session <path|id>  Open a session
+  --mode <mode>        Output mode
+"#;
+        assert!(!parse_supports_fork(old_help, ""));
+        assert!(!parse_supports_fork("  --forking-mode", ""));
     }
 }

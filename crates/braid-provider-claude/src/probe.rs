@@ -23,8 +23,8 @@ use tracing::debug;
 
 use crate::PROVIDER_ID;
 use crate::launch::{
-    ClaudeConfig, STRIPPED_ENV_VARS, build_probe_spawn_options, build_remote_env_setup,
-    has_gateway_or_api_key_env, resolve_spawn_target,
+    ClaudeCliCapabilities, ClaudeConfig, STRIPPED_ENV_VARS, build_probe_spawn_options,
+    build_remote_env_setup, has_gateway_or_api_key_env, resolve_spawn_target,
 };
 use crate::models::{
     build_claude_models, convert_claude_commands, convert_slash_command_names,
@@ -38,6 +38,7 @@ use crate::types::{
 };
 
 const VERSION_TIMEOUT: Duration = Duration::from_secs(10);
+const HELP_TIMEOUT: Duration = Duration::from_secs(5);
 const AUTH_STATUS_TIMEOUT: Duration = Duration::from_secs(10);
 const PROBE_HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(15);
 const PROBE_SHUTDOWN_GRACE: Duration = Duration::from_secs(2);
@@ -101,6 +102,52 @@ pub struct ProbeOutcome {
     pub info: ProviderInfo,
     pub models: Option<Vec<ModelInfo>>,
     pub commands: Option<Vec<SlashCommand>>,
+    pub cli_capabilities: Option<ClaudeCliCapabilities>,
+}
+
+/// Parses optional CLI flags supported by `claude` from `claude --help` output.
+///
+/// Returns `None` when the output does not resemble Claude Code's help text so
+/// callers fall back cleanly to [`ClaudeCliCapabilities::default`].
+pub fn parse_cli_capabilities(stdout: &str, stderr: &str) -> Option<ClaudeCliCapabilities> {
+    let combined = format!("{stdout}\n{stderr}").to_ascii_lowercase();
+    if !combined.contains("usage:")
+        && !combined.contains("options:")
+        && !combined.contains("--output-format")
+    {
+        return None;
+    }
+    Some(ClaudeCliCapabilities {
+        forward_subagent_text: combined.contains("--forward-subagent-text"),
+        effort: combined.contains("--effort"),
+        fork_session: combined.contains("--fork-session"),
+    })
+}
+
+/// Probes optional CLI flags via `claude --help` (strictly offline, zero tokens).
+pub async fn probe_cli_capabilities(
+    executable: &Path,
+    config: &ClaudeConfig,
+) -> ClaudeCliCapabilities {
+    match run_claude_cli(executable, config, &["--help"], HELP_TIMEOUT).await {
+        Ok(out) => {
+            if let Some(caps) = parse_cli_capabilities(&out.stdout, &out.stderr) {
+                debug!(
+                    forward_subagent_text = caps.forward_subagent_text,
+                    effort = caps.effort,
+                    fork_session = caps.fork_session,
+                    "Detected Claude Code CLI flag capabilities"
+                );
+                caps
+            } else {
+                ClaudeCliCapabilities::default()
+            }
+        }
+        Err(err) => {
+            debug!(error = ?err, "claude --help unavailable; using default CLI flag capabilities");
+            ClaudeCliCapabilities::default()
+        }
+    }
 }
 
 /// Parses a version string from `claude --version` output
@@ -424,6 +471,7 @@ pub(crate) async fn probe_claude_with_env_check(
             ),
             models: None,
             commands: None,
+            cli_capabilities: None,
         };
     };
 
@@ -445,6 +493,7 @@ pub(crate) async fn probe_claude_with_env_check(
                 ),
                 models: None,
                 commands: None,
+                cli_capabilities: None,
             };
         }
         Err(CliRunError::NotFound) => {
@@ -458,6 +507,7 @@ pub(crate) async fn probe_claude_with_env_check(
                 ),
                 models: None,
                 commands: None,
+                cli_capabilities: None,
             };
         }
         Err(CliRunError::Timeout(dur)) => {
@@ -474,6 +524,7 @@ pub(crate) async fn probe_claude_with_env_check(
                 ),
                 models: None,
                 commands: None,
+                cli_capabilities: None,
             };
         }
         Err(CliRunError::Spawn(err)) => {
@@ -487,9 +538,12 @@ pub(crate) async fn probe_claude_with_env_check(
                 ),
                 models: None,
                 commands: None,
+                cli_capabilities: None,
             };
         }
     };
+
+    let cli_capabilities = probe_cli_capabilities(&executable, config).await;
 
     // Step 1: Run `claude auth status` (zero credentials read from disk).
     let auth_status = match run_claude_cli(
@@ -540,6 +594,7 @@ pub(crate) async fn probe_claude_with_env_check(
             info: build_provider_info(config, ProviderStatus::Ready, version, Some(exe_str), None),
             models: Some(models),
             commands: (!commands.is_empty()).then_some(commands),
+            cli_capabilities: Some(cli_capabilities),
         }
     } else {
         ProbeOutcome {
@@ -552,6 +607,7 @@ pub(crate) async fn probe_claude_with_env_check(
             ),
             models: None,
             commands: None,
+            cli_capabilities: Some(cli_capabilities),
         }
     }
 }
@@ -881,5 +937,40 @@ mod tests {
             .unwrap_err();
         assert!(err.message.contains("stdout: update"), "{err:?}");
         assert!(err.message.contains("stderr: simulated failure"), "{err:?}");
+    }
+
+    #[test]
+    fn parses_cli_capabilities_from_help_output() {
+        let modern_help = r#"Usage: claude [options]
+Options:
+  --effort <level>
+  --fork-session
+  --forward-subagent-text
+  --output-format <format>
+"#;
+        assert_eq!(
+            parse_cli_capabilities(modern_help, ""),
+            Some(ClaudeCliCapabilities {
+                forward_subagent_text: true,
+                effort: true,
+                fork_session: true,
+            })
+        );
+
+        let old_help = r#"Usage: claude [options]
+Options:
+  --output-format <format>
+  --resume <session>
+"#;
+        assert_eq!(
+            parse_cli_capabilities(old_help, ""),
+            Some(ClaudeCliCapabilities {
+                forward_subagent_text: false,
+                effort: false,
+                fork_session: false,
+            })
+        );
+
+        assert_eq!(parse_cli_capabilities("", ""), None);
     }
 }

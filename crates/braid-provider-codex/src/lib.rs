@@ -1275,8 +1275,12 @@ impl CodexSession {
     ) -> Result<()> {
         self.begin_turn_state(&session_arc, turn_id, content, false)?;
         session_arc.lock().review_turn_active = true;
+        let effort = self.runtime.lock().effort.clone();
 
-        let resp = match conn.review_start(&self.thread_id, target).await {
+        let resp = match conn
+            .review_start(&self.thread_id, target, effort.as_ref())
+            .await
+        {
             Ok(resp) => resp,
             Err(err) => {
                 Self::abort_turn_state(&session_arc);

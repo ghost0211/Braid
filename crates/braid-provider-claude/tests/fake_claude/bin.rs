@@ -108,6 +108,20 @@ fn main() {
         return;
     }
 
+    if args.first().map(String::as_str) == Some("--help") {
+        if let Ok(help_flags) = std::env::var("FAKE_CLAUDE_HELP_FLAGS") {
+            println!("Usage: claude [options]\nOptions:\n  --output-format <format>");
+            for flag in help_flags
+                .split(',')
+                .map(str::trim)
+                .filter(|f| !f.is_empty())
+            {
+                println!("  {flag}");
+            }
+        }
+        return;
+    }
+
     if args.len() >= 2 && args[0] == "auth" && args[1] == "status" {
         let auth_mode =
             std::env::var("FAKE_CLAUDE_AUTH_MODE").unwrap_or_else(|_| "official".to_string());
@@ -160,6 +174,15 @@ fn main() {
     let mut cli_fork = false;
     let mut cli_model: Option<String> = None;
     let mut cli_mode = "default".to_string();
+
+    if let Ok(rejected) = std::env::var("FAKE_CLAUDE_REJECT_FLAGS") {
+        for flag in rejected.split(',').map(str::trim).filter(|f| !f.is_empty()) {
+            if args.iter().any(|a| a == flag) {
+                eprintln!("error: unknown option '{flag}'");
+                std::process::exit(1);
+            }
+        }
+    }
 
     let mut i = 0;
     while i < args.len() {

@@ -26,7 +26,7 @@ pub mod raw_log;
 pub mod transport;
 pub mod types;
 
-pub use error::AcpError;
+pub use error::{AcpError, QUOTA_EXHAUSTED_CODE};
 pub use generic::{
     GenericAcpConfig, GenericAcpFlavor, GenericAcpProvider, custom_acp_provider_id,
     generic_acp_provider, generic_acp_provider_with_config, validate_custom_acp_config,
@@ -55,8 +55,8 @@ pub use provider::{AcpFlavor, AcpProvider, AcpSession};
 pub use raw_log::{LogDirection, LogTarget, RawLogRouter};
 pub use transport::{
     AcpTransport, InboundNotification, InboundRequest, InboundRequestAction,
-    JSONRPC_INTERNAL_ERROR, JSONRPC_METHOD_NOT_FOUND, JsonRpcError, JsonRpcId, PendingRpcCall,
-    TransportHandler,
+    JSONRPC_INTERNAL_ERROR, JSONRPC_METHOD_NOT_FOUND, JSONRPC_QUOTA_EXHAUSTED,
+    JSONRPC_RESOURCE_NOT_FOUND, JsonRpcError, JsonRpcId, PendingRpcCall, TransportHandler,
 };
 pub use types::{
     ACP_PROTOCOL_VERSION, AcpAvailableCommand, AcpCommandInput, AcpContentBlock, AcpModeDescriptor,

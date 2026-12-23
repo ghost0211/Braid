@@ -241,6 +241,11 @@ pub trait AcpFlavor: Send + Sync + 'static {
     fn extra_mapping(&self, _update: &Value) -> Vec<TaskEvent> {
         Vec::new()
     }
+
+    /// Maps flavor-specific ACP RPC errors into user-friendly [`BraidError`]s.
+    fn map_acp_error(&self, _operation: &str, err: AcpError) -> BraidError {
+        BraidError::from(err)
+    }
 }
 
 /// Generic ACP provider backed by an [`AcpFlavor`] and an [`AcpProcessPool`].
@@ -585,12 +590,10 @@ impl<F: AcpFlavor> Provider for AcpProvider<F> {
             .replay_history(&resolved.wire_session_id, load_cwd)
             .await
             .map_err(|err| {
-                if self.flavor.id() == crate::kimi::PROVIDER_ID
-                    && crate::presets::is_optional_method_missing(&err)
-                {
+                if self.flavor.id() == crate::kimi::PROVIDER_ID && err.is_method_not_found() {
                     BraidError::not_implemented("Kimi session/load")
                 } else {
-                    err
+                    self.flavor.map_acp_error("session/load", err)
                 }
             })?;
         let mut mapper = AcpMapper::new(cwd);
@@ -774,7 +777,11 @@ impl<F: AcpFlavor> Provider for AcpProvider<F> {
             mcp_servers: Vec::new(),
         })
         .map_err(|err| AcpError::Protocol(err.to_string()))?;
-        let response = lease.connection().request("session/fork", params).await?;
+        let response = lease
+            .connection()
+            .request_acp("session/fork", params)
+            .await
+            .map_err(|err| self.flavor.map_acp_error("session/fork", err))?;
         let setup: SessionSetupResult = serde_json::from_value(response)
             .map_err(|err| AcpError::Protocol(format!("Invalid session/fork response: {err}")))?;
         Ok(setup
@@ -844,7 +851,9 @@ impl<F: AcpFlavor> Provider for AcpProvider<F> {
             conn.register_session(wire_session_id, spec.raw_log_path.clone(), initial_state);
 
         // Prefer `session/resume` (does not replay history chunks); fall back to `session/load`.
+        let mut attempted_op = "session/load";
         let setup_res = if can_resume {
+            attempted_op = "session/resume";
             match conn.session_resume(wire_session_id, &spec.cwd).await {
                 Ok(setup) => Ok(setup),
                 Err(err) if err.is_method_not_found() && can_load => {
@@ -852,6 +861,7 @@ impl<F: AcpFlavor> Provider for AcpProvider<F> {
                         session_id = %wire_session_id,
                         "session/resume returned -32601; falling back to session/load"
                     );
+                    attempted_op = "session/load";
                     session_arc.lock().suppressing_load_replay = true;
                     conn.session_load(wire_session_id, &spec.cwd).await
                 }
@@ -866,7 +876,7 @@ impl<F: AcpFlavor> Provider for AcpProvider<F> {
             Err(err) => {
                 conn.unregister_session(wire_session_id);
                 lease.release();
-                return Err(BraidError::from(err));
+                return Err(self.flavor.map_acp_error(attempted_op, err));
             }
         };
 
@@ -1249,6 +1259,23 @@ impl<F: AcpFlavor> ProviderSession for AcpSession<F> {
                     );
                 }
                 Err(err) => {
+                    let quota_raw = match &err {
+                        AcpError::Rpc {
+                            code: crate::transport::JSONRPC_QUOTA_EXHAUSTED,
+                            message,
+                            data,
+                        } => Some(
+                            json!({
+                                "code": crate::error::QUOTA_EXHAUSTED_CODE,
+                                "rpcCode": crate::transport::JSONRPC_QUOTA_EXHAUSTED,
+                                "message": message,
+                                "data": data,
+                            })
+                            .to_string(),
+                        ),
+                        _ => None,
+                    };
+                    let mapped_err = flavor.map_acp_error("session/prompt", err);
                     let mut state = session_arc.lock();
                     let finish_events = state.mapper.finish_turn();
                     state.current_turn_id = None;
@@ -1258,9 +1285,9 @@ impl<F: AcpFlavor> ProviderSession for AcpSession<F> {
                     state.sink.emit(
                         Some(turn_id.clone()),
                         TaskEvent::Error {
-                            message: err.to_string(),
+                            message: mapped_err.message,
                             recoverable: true,
-                            raw: None,
+                            raw: quota_raw,
                         },
                     );
                     state.sink.emit(

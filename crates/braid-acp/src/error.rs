@@ -3,6 +3,11 @@
 use braid_core::error::BraidError;
 use thiserror::Error;
 
+use crate::transport::{JSONRPC_QUOTA_EXHAUSTED, JSONRPC_RESOURCE_NOT_FOUND};
+
+/// Stable structured [`BraidError::code`] emitted when an ACP server reports quota exhaustion (`-32003`).
+pub const QUOTA_EXHAUSTED_CODE: &str = "quota_exhausted";
+
 /// Internal error enum for ACP transport, protocol, and pool operations.
 #[derive(Debug, Error)]
 pub enum AcpError {
@@ -44,6 +49,28 @@ impl AcpError {
         matches!(self, Self::Rpc { code: -32601, .. })
     }
 
+    /// Returns true if the remote agent reported a missing or cross-surface resource/session (`-32002`).
+    pub fn is_resource_not_found(&self) -> bool {
+        matches!(
+            self,
+            Self::Rpc {
+                code: JSONRPC_RESOURCE_NOT_FOUND,
+                ..
+            }
+        )
+    }
+
+    /// Returns true if the remote agent reported quota exhaustion (`-32003`).
+    pub fn is_quota_exhausted(&self) -> bool {
+        matches!(
+            self,
+            Self::Rpc {
+                code: JSONRPC_QUOTA_EXHAUSTED,
+                ..
+            }
+        )
+    }
+
     /// Returns true if the remote agent rejected media attachments because a pending
     /// interactive question must be answered in plain text (JSON-RPC `-32602`).
     pub fn is_pending_question_media_rejection(&self) -> bool {
@@ -76,9 +103,53 @@ impl From<AcpError> for BraidError {
             AcpError::TransportClosed { .. } => {
                 BraidError::new(BraidError::PROVIDER_UNAVAILABLE, err.to_string())
             }
+            AcpError::Rpc {
+                code: JSONRPC_QUOTA_EXHAUSTED,
+                message,
+                data,
+            } => {
+                let detail = match data {
+                    Some(d) => format!(
+                        "配额/额度已耗尽（quota exhausted, -32003）：{message}（{d}）。请检查账户额度、等待重置，或切换其他 Agent/模型继续。"
+                    ),
+                    None => format!(
+                        "配额/额度已耗尽（quota exhausted, -32003）：{message}。请检查账户额度、等待重置，或切换其他 Agent/模型继续。"
+                    ),
+                };
+                BraidError::new(QUOTA_EXHAUSTED_CODE, detail)
+            }
             AcpError::Rpc { .. } | AcpError::Timeout { .. } | AcpError::Protocol(_) => {
                 BraidError::new(BraidError::INTERNAL, err.to_string())
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn maps_quota_exhausted_32003_and_detects_resource_not_found_32002() {
+        let quota_err = AcpError::Rpc {
+            code: JSONRPC_QUOTA_EXHAUSTED,
+            message: "Monthly quota exceeded".into(),
+            data: Some(serde_json::json!({ "resetAt": "2027-01-01T00:00:00Z" })),
+        };
+        assert!(quota_err.is_quota_exhausted());
+        let braid_err: BraidError = quota_err.into();
+        assert_eq!(braid_err.code, QUOTA_EXHAUSTED_CODE);
+        assert!(braid_err.message.contains("quota exhausted"));
+        assert!(braid_err.message.contains("额度已耗尽"));
+        assert!(braid_err.message.contains("-32003"));
+        assert!(braid_err.message.contains("Monthly quota exceeded"));
+
+        let missing_err = AcpError::Rpc {
+            code: JSONRPC_RESOURCE_NOT_FOUND,
+            message: "session not found".into(),
+            data: None,
+        };
+        assert!(missing_err.is_resource_not_found());
+        assert!(!missing_err.is_quota_exhausted());
     }
 }

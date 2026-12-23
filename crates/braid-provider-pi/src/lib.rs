@@ -41,7 +41,9 @@ use serde_json::{Map, Value, json};
 use tracing::{debug, warn};
 
 pub use crate::launch::PiConfig;
-use crate::launch::{build_session_spawn_options, normalize_cache_path_for};
+use crate::launch::{
+    build_fork_spawn_options, build_session_spawn_options, normalize_cache_path_for,
+};
 use crate::mapper::{
     ExtensionUiOutcome, PendingExtensionDialog, PendingExtensionQuestion, PiMapper,
     content_blocks_to_pi_prompt,
@@ -52,6 +54,7 @@ use crate::models::{
 };
 use crate::probe::{
     INSTALL_GUIDANCE, fetch_pi_commands, fetch_pi_models, fetch_pi_models_fresh, probe_pi,
+    probe_supports_fork,
 };
 use crate::raw_log::RawLogWriter;
 use crate::transport::{PiTransport, PiTransportHandler};
@@ -98,6 +101,7 @@ pub struct PiProvider {
     cache_ttl: Duration,
     cached_models: Arc<Mutex<Option<CachedModels>>>,
     cached_commands: Arc<Mutex<HashMap<String, CachedCommands>>>,
+    cached_supports_fork: Mutex<Option<bool>>,
     active_transports: Arc<Mutex<Vec<Weak<LiveTransportSlot>>>>,
 }
 
@@ -124,6 +128,7 @@ impl PiProvider {
             cache_ttl: DEFAULT_CACHE_TTL,
             cached_models: Arc::new(Mutex::new(None)),
             cached_commands: Arc::new(Mutex::new(HashMap::new())),
+            cached_supports_fork: Mutex::new(None),
             active_transports: Arc::new(Mutex::new(Vec::new())),
         }
     }
@@ -139,10 +144,20 @@ impl PiProvider {
         self.clear_caches();
     }
 
-    /// Clears cached models and per-cwd slash commands.
+    /// Clears cached models, per-cwd slash commands, and probed CLI flags.
     pub fn clear_caches(&self) {
         *self.cached_models.lock() = None;
         self.cached_commands.lock().clear();
+        *self.cached_supports_fork.lock() = None;
+    }
+
+    async fn resolve_supports_fork(&self, executable: &Path, config: &PiConfig) -> bool {
+        if let Some(cached) = *self.cached_supports_fork.lock() {
+            return cached;
+        }
+        let supported = probe_supports_fork(executable, config).await;
+        *self.cached_supports_fork.lock() = Some(supported);
+        supported
     }
 
     /// Returns cached models if populated and not expired.
@@ -381,6 +396,68 @@ impl Provider for PiProvider {
             .ok_or_else(|| BraidError::new(BraidError::PROVIDER_UNAVAILABLE, INSTALL_GUIDANCE))?;
 
         let mode = normalize_mode(spec.mode.as_deref());
+
+        // Prefer native Pi 1.11+ `--fork <path|id>` when supported (local and SSH remote).
+        if self.resolve_supports_fork(&executable, &cfg).await {
+            match build_fork_spawn_options(&executable, &cfg, spec, mode, source_session) {
+                Ok(fork_options) => {
+                    let process = spawn_agent_with_options(&fork_options)?;
+                    let slot = Arc::new(LiveTransportSlot::new());
+                    let handler = Arc::new(ForkHelperHandler {
+                        slot: Arc::clone(&slot),
+                    });
+                    let transport = PiTransport::spawn(
+                        process,
+                        RawLogWriter::noop(),
+                        Arc::clone(&handler) as Arc<dyn PiTransportHandler>,
+                    )
+                    .map_err(BraidError::from)?;
+                    slot.replace(Some((transport.clone(), Arc::new(AtomicBool::new(false)))));
+
+                    let fork_outcome = async {
+                        let state_data = transport
+                            .request("get_state", Map::new(), Some(RPC_CONTROL_TIMEOUT))
+                            .await
+                            .map_err(BraidError::from)?;
+                        let state: PiStateData = state_data
+                            .and_then(|v| serde_json::from_value(v).ok())
+                            .unwrap_or_default();
+                        let forked_id = state
+                            .session_file
+                            .filter(|s| !s.trim().is_empty())
+                            .or_else(|| state.session_id.filter(|s| !s.trim().is_empty()))
+                            .filter(|id| id.trim() != source_session);
+                        Ok::<Option<String>, BraidError>(forked_id)
+                    }
+                    .await;
+
+                    let _ = slot.replace(None);
+                    transport.shutdown(SESSION_SHUTDOWN_GRACE).await;
+
+                    match fork_outcome {
+                        Ok(Some(forked_id)) => return Ok(Some(forked_id)),
+                        Ok(None) => {
+                            debug!(
+                                source_session = %source_session,
+                                "Pi `--fork` did not produce a distinct session ID; falling back to RPC `clone`"
+                            );
+                        }
+                        Err(err) => {
+                            warn!(
+                                source_session = %source_session,
+                                error = %err,
+                                "Pi `--fork` failed; falling back to RPC `clone`"
+                            );
+                            *self.cached_supports_fork.lock() = Some(false);
+                        }
+                    }
+                }
+                Err(err) => {
+                    return Err(err);
+                }
+            }
+        }
+
         let options =
             build_session_spawn_options(&executable, &cfg, spec, mode, Some(source_session))?;
         let process = spawn_agent_with_options(&options)?;

@@ -277,6 +277,22 @@ impl TransportHandler for ConnectionDispatcher {
             return;
         }
 
+        // Codex 0.180.0+ emits connection-scoped `thread/sample/textDelta` notifications
+        // carrying `requestId` (without `threadId`). Safely ignore provisional deltas.
+        if notification.method == "thread/sample/textDelta" {
+            if let Ok(parsed) = serde_json::from_value::<
+                crate::types::ThreadSampleTextDeltaNotification,
+            >(notification.params)
+            {
+                debug!(
+                    request_id = ?parsed.request_id,
+                    delta_len = parsed.delta.len(),
+                    "Ignoring provisional Codex thread/sample/textDelta notification"
+                );
+            }
+            return;
+        }
+
         let Some(thread_id) = extract_thread_id(&notification.params).map(str::to_string) else {
             debug!(method = %notification.method, "Ignoring process-level Codex notification");
             return;
@@ -1076,25 +1092,45 @@ impl CodexConnection {
         Ok(())
     }
 
-    /// Starts an inline automated code review (`review/start`).
+    /// Starts an inline automated code review (`review/start`), safely forwarding
+    /// `effort` when specified and falling back without `effort` if the server rejects
+    /// the optional parameter.
     pub(crate) async fn review_start(
         &self,
         thread_id: &str,
         target: Value,
+        effort: Option<&braid_protocol::Effort>,
     ) -> std::result::Result<ReviewStartResponse, CodexError> {
-        let raw = self
+        let params = build_review_start_params(thread_id, target.clone(), effort);
+        let raw = match self
             .transport
             .request(
                 "review/start",
-                json!({
-                    "threadId": thread_id,
-                    "delivery": "inline",
-                    "target": target,
-                }),
+                params,
                 Some(self.request_timeout),
                 Some(LogTarget::Thread(thread_id.to_string())),
             )
-            .await?;
+            .await
+        {
+            Ok(raw) => raw,
+            Err(err) if effort.is_some() && is_review_effort_unsupported_error(&err) => {
+                debug!(
+                    thread_id = %thread_id,
+                    error = %err,
+                    "Codex review/start rejected optional effort parameter; retrying without effort"
+                );
+                let fallback_params = build_review_start_params(thread_id, target, None);
+                self.transport
+                    .request(
+                        "review/start",
+                        fallback_params,
+                        Some(self.request_timeout),
+                        Some(LogTarget::Thread(thread_id.to_string())),
+                    )
+                    .await?
+            }
+            Err(err) => return Err(err),
+        };
         serde_json::from_value(raw)
             .map_err(|e| CodexError::Protocol(format!("Invalid review/start response: {e}")))
     }
@@ -1773,9 +1809,72 @@ fn summarize_skill_description(raw: &str, max_chars: usize) -> String {
     out
 }
 
+/// Builds `review/start` JSON-RPC parameters, attaching `effort` when requested.
+pub(crate) fn build_review_start_params(
+    thread_id: &str,
+    target: Value,
+    effort: Option<&braid_protocol::Effort>,
+) -> Value {
+    let mut params = json!({
+        "threadId": thread_id,
+        "delivery": "inline",
+        "target": target,
+    });
+    if let Some(eff) = effort {
+        params["effort"] = Value::String(crate::models::effort_to_codex_value(eff).to_string());
+    }
+    params
+}
+
+/// Returns `true` when `codex app-server` rejected the optional `effort` field on `review/start`.
+pub(crate) fn is_review_effort_unsupported_error(err: &CodexError) -> bool {
+    match err {
+        CodexError::Rpc {
+            code: -32602 | -32600,
+            message,
+            ..
+        } => {
+            let lower = message.to_ascii_lowercase();
+            lower.contains("effort")
+                || lower.contains("unknown field")
+                || lower.contains("unexpected field")
+                || lower.contains("invalid params")
+        }
+        _ => false,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn review_start_params_forward_effort_and_detect_unsupported_fallback() {
+        let with_effort = build_review_start_params(
+            "thr-1",
+            json!({ "type": "uncommittedChanges" }),
+            Some(&braid_protocol::Effort::High),
+        );
+        assert_eq!(with_effort["threadId"], "thr-1");
+        assert_eq!(with_effort["delivery"], "inline");
+        assert_eq!(with_effort["effort"], "high");
+
+        let without_effort =
+            build_review_start_params("thr-1", json!({ "type": "uncommittedChanges" }), None);
+        assert!(without_effort.get("effort").is_none());
+
+        assert!(is_review_effort_unsupported_error(&CodexError::Rpc {
+            code: -32602,
+            message: "unknown field `effort`, expected one of `threadId`, `target`, `delivery`"
+                .into(),
+            data: None,
+        }));
+        assert!(!is_review_effort_unsupported_error(&CodexError::Rpc {
+            code: -32001,
+            message: "unauthorized".into(),
+            data: None,
+        }));
+    }
 
     #[test]
     fn pool_key_shares_identical_launches_and_isolates_full_auto_and_per_task() {

@@ -26,8 +26,11 @@ use std::time::{Duration, Instant};
 use async_trait::async_trait;
 use braid_acp::provider::ExternalSessionSource;
 use braid_acp::types::SessionConfigOption;
-use braid_acp::{AcpConnection, AcpFlavor, AcpLaunch, AcpPoolConfig, AcpProcessPool, AcpProvider};
-use braid_core::error::Result;
+use braid_acp::{
+    AcpConnection, AcpError, AcpFlavor, AcpLaunch, AcpPoolConfig, AcpProcessPool, AcpProvider,
+    JSONRPC_QUOTA_EXHAUSTED, QUOTA_EXHAUSTED_CODE,
+};
+use braid_core::error::{BraidError, Result};
 use braid_core::provider::SessionSpec;
 use braid_core::ssh::Ssh;
 use braid_protocol::{
@@ -927,6 +930,26 @@ impl AcpFlavor for OpenCodeFlavor {
         events.extend(map_compaction_update(update));
         events
     }
+
+    fn map_acp_error(&self, _operation: &str, err: AcpError) -> BraidError {
+        if let AcpError::Rpc {
+            code: JSONRPC_QUOTA_EXHAUSTED,
+            message,
+            data,
+        } = &err
+        {
+            let detail = match data {
+                Some(d) => format!(
+                    "OpenCode 配额/额度已耗尽（quota exhausted, -32003）：{message}（{d}）。请检查 OpenCode 账户额度、等待重置，或切换其他 Agent/模型继续。"
+                ),
+                None => format!(
+                    "OpenCode 配额/额度已耗尽（quota exhausted, -32003）：{message}。请检查 OpenCode 账户额度、等待重置，或切换其他 Agent/模型继续。"
+                ),
+            };
+            return BraidError::new(QUOTA_EXHAUSTED_CODE, detail);
+        }
+        BraidError::from(err)
+    }
 }
 
 #[cfg(test)]
@@ -1084,5 +1107,35 @@ mod tests {
         assert!(init.agent_info.is_some());
         lease.release();
         provider.shutdown_pool().await;
+    }
+
+    #[test]
+    fn maps_opencode_32003_quota_exhausted_to_structured_error() {
+        let flavor = OpenCodeFlavor::new();
+        let err = flavor.map_acp_error(
+            "session/prompt",
+            AcpError::Rpc {
+                code: JSONRPC_QUOTA_EXHAUSTED,
+                message: "daily usage limit reached".into(),
+                data: Some(serde_json::json!({ "remaining": 0 })),
+            },
+        );
+        assert_eq!(err.code, QUOTA_EXHAUSTED_CODE);
+        assert!(err.message.contains("OpenCode"));
+        assert!(err.message.contains("额度已耗尽"));
+        assert!(err.message.contains("quota exhausted"));
+        assert!(err.message.contains("-32003"));
+        assert!(err.message.contains("daily usage limit reached"));
+
+        let err_no_data = flavor.map_acp_error(
+            "session/prompt",
+            AcpError::Rpc {
+                code: JSONRPC_QUOTA_EXHAUSTED,
+                message: "quota exceeded".into(),
+                data: None,
+            },
+        );
+        assert_eq!(err_no_data.code, QUOTA_EXHAUSTED_CODE);
+        assert!(err_no_data.message.contains("quota exceeded"));
     }
 }
