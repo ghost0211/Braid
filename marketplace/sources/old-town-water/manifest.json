@@ -3,12 +3,13 @@
   "id": "old-town-water",
   "name": "Old Town Water",
   "author": "Canal Studio",
-  "version": "1.0.0",
+  "version": "2.0.0",
   "description": "Stone bridge, whitewashed walls, dark tiled eaves, and willow-lined canal reflections lit by warm lanterns.",
   "tags": [
     "dark",
     "light",
     "background",
+    "hd",
     "glass",
     "icons",
     "fonts",
@@ -125,15 +126,15 @@
   },
   "background": {
     "app": {
-      "asset": "assets/backgrounds/old-town-water.png",
+      "asset": "assets/backgrounds/old-town-water.webp",
       "fit": "cover",
       "position": "center",
       "opacity": 0.9,
       "blurPx": 0,
-      "scrimOpacity": 0.16
+      "scrimOpacity": 0.14
     },
-    "panelOpacity": 0.68,
-    "panelBlurPx": 8,
+    "panelOpacity": 0.66,
+    "panelBlurPx": 3,
     "motion": {
       "kind": "ripples",
       "intensity": 0.4,

@@ -41,11 +41,16 @@ export {
   bindSkinThemeSync,
   getActiveSkinBlobCount,
   type ResolvedSkinIcon,
+  reapplyActiveSkinForDisplayOverride,
   reapplyActiveSkinForThemeChange,
   skinAssetToObjectUrl,
   teardownSkinRuntime,
 } from "./runtime";
 export { SkinDiscoverPanel } from "./SkinDiscoverPanel";
+export {
+  SkinDisplayTuningCard,
+  type SkinDisplayTuningCardProps,
+} from "./SkinDisplayTuningCard";
 export { SkinDynamicBackdrop } from "./SkinDynamicBackdrop";
 export {
   providerToSkinIconSlot,

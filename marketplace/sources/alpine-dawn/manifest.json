@@ -3,12 +3,13 @@
   "id": "alpine-dawn",
   "name": "Alpine Dawn",
   "author": "North Ridge",
-  "version": "1.0.0",
+  "version": "2.0.0",
   "description": "Snow-capped alpine peaks glowing under a quiet sunrise, with crisp icy surfaces and drifting snow particles.",
   "tags": [
     "dark",
     "light",
     "background",
+    "hd",
     "glass",
     "icons",
     "fonts",
@@ -125,15 +126,15 @@
   },
   "background": {
     "app": {
-      "asset": "assets/backgrounds/alpine-dawn.png",
+      "asset": "assets/backgrounds/alpine-dawn.webp",
       "fit": "cover",
       "position": "center",
       "opacity": 0.9,
       "blurPx": 0,
-      "scrimOpacity": 0.16
+      "scrimOpacity": 0.12
     },
     "panelOpacity": 0.66,
-    "panelBlurPx": 9,
+    "panelBlurPx": 3,
     "motion": {
       "kind": "particles",
       "intensity": 0.35,

@@ -705,13 +705,27 @@ describe("WP-122 Visual Theme Studio & Online Community Skin Store", () => {
       "gruvbox-dark-medium",
     );
 
-    // WP-135: live snowfall skin installs from the store with the native `snow` motion
-    // kind, dual-polarity tokens, and the folderRunning icon slot.
+    // WP-135 + HD upgrade: live snowfall skin installs from the store as v2.0.0 with
+    // HD WebP artwork, native `snow` motion kind, lighter default panel blur, and folderRunning slot.
+    const winterEntry = catalog.entries.find(
+      (entry) => entry.id === "winter-snow",
+    );
+    expect(winterEntry?.version).toBe("2.0.0");
+    expect(winterEntry?.minAppVersion).toBe("0.7.5");
+    expect(winterEntry?.tags).toContain("hd");
+
+    const hdSkins = catalog.entries.filter((entry) =>
+      entry.tags.includes("hd"),
+    );
+    expect(hdSkins.length).toBeGreaterThanOrEqual(12);
+
     await act(async () => {
       const installed = await api.skinRegistryInstall(
         "official",
         "winter-snow",
       );
+      expect(installed.id).toBe("winter-snow");
+      expect(installed.version).toBe("2.0.0");
       expect(installed.hasBackground).toBe(true);
       expect(installed.hasIcons).toBe(true);
       await useSkinsStore.getState().load();
@@ -719,6 +733,9 @@ describe("WP-122 Visual Theme Studio & Online Community Skin Store", () => {
     });
     expect(document.documentElement.dataset.skin).toBe("winter-snow");
     expect(document.documentElement.dataset.skinBgMotion).toBe("snow");
+    expect(
+      document.getElementById(ACTIVE_SKIN_STYLE_ID)?.textContent,
+    ).toContain("--skin-panel-blur: 4px;");
     // User preference is still dark from the Memphis check above -> dark variant + Nord.
     expect(document.documentElement.dataset.theme).toBe("dark");
     expect(document.documentElement.dataset.skinLockedTheme).toBeUndefined();

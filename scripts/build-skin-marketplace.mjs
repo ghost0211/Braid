@@ -27,6 +27,9 @@ const BASE_URL = (
   "https://raw.githubusercontent.com/ghost0211/Braid/main/marketplace"
 ).replace(/\/+$/, "");
 const MIN_APP_VERSION = "0.6.0";
+const SKIN_MIN_APP_VERSIONS = {
+  "winter-snow": "0.7.5",
+};
 
 const SKIN_ORDER = [
   "midnight-sakura",
@@ -5724,17 +5727,36 @@ const WALLPAPER_SIZES = {
   "winter-snow": [1280, 800],
 };
 
+function isCuratedWallpaperAsset(relPath) {
+  return /\.(webp|jpe?g|avif)$/i.test(relPath);
+}
+
+function hasValidPngHeader(filePath) {
+  if (!fs.existsSync(filePath)) return false;
+  const buf = fs.readFileSync(filePath);
+  return (
+    buf.length >= 8 &&
+    buf[0] === 0x89 &&
+    buf[1] === 0x50 &&
+    buf[2] === 0x4e &&
+    buf[3] === 0x47
+  );
+}
+
 function ensureGeneratedAssets(skinId, manifest, sourceDir) {
   const painter = PAINTERS[skinId];
   if (manifest.background) {
     for (const layerName of ["app", "sidebar", "conversation"]) {
       const layer = manifest.background[layerName];
       if (!layer) continue;
+      const outPath = path.join(sourceDir, layer.asset);
+      if (isCuratedWallpaperAsset(layer.asset) && fs.existsSync(outPath)) {
+        continue;
+      }
       if (!painter)
         throw new Error(
           `[${skinId}] no procedural painter for background layer`,
         );
-      const outPath = path.join(sourceDir, layer.asset);
       fs.mkdirSync(path.dirname(outPath), { recursive: true });
       const isTile = layer.fit === "tile";
       const [coverW, coverH] = WALLPAPER_SIZES[skinId] ?? [800, 500];
@@ -5747,6 +5769,15 @@ function ensureGeneratedAssets(skinId, manifest, sourceDir) {
 }
 
 function writePreview(skinId, manifest) {
+  const previewPath = path.join(PREVIEWS_DIR, `${skinId}.png`);
+  const appAsset = manifest.background?.app?.asset;
+  if (
+    appAsset &&
+    isCuratedWallpaperAsset(appAsset) &&
+    hasValidPngHeader(previewPath)
+  ) {
+    return;
+  }
   const width = 480;
   const height = 300;
   const painter = PAINTERS[skinId];
@@ -5756,10 +5787,7 @@ function writePreview(skinId, manifest) {
       : paintGenericPreview(width, height, manifest.previewSwatches);
   canvas.overlaySwatchBar(manifest.previewSwatches);
   fs.mkdirSync(PREVIEWS_DIR, { recursive: true });
-  fs.writeFileSync(
-    path.join(PREVIEWS_DIR, `${skinId}.png`),
-    encodePng(width, height, canvas.rgb),
-  );
+  fs.writeFileSync(previewPath, encodePng(width, height, canvas.rgb));
 }
 
 function main() {
@@ -5814,7 +5842,7 @@ function main() {
       downloadUrl: `${BASE_URL}/packages/${archiveName}`,
       sha256,
       sizeBytes: archive.length,
-      minAppVersion: MIN_APP_VERSION,
+      minAppVersion: SKIN_MIN_APP_VERSIONS[skinId] ?? MIN_APP_VERSION,
     };
     registryEntries.push(entry);
 

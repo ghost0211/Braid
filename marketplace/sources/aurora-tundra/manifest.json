@@ -3,11 +3,12 @@
   "id": "aurora-tundra",
   "name": "Aurora Tundra",
   "author": "Polar Night",
-  "version": "1.0.0",
+  "version": "2.0.0",
   "description": "Green and violet aurora curtains dancing above snowy pine silhouettes and a frozen mirror lake.",
   "tags": [
     "dark",
     "background",
+    "hd",
     "glass",
     "icons",
     "fonts",
@@ -76,15 +77,15 @@
   },
   "background": {
     "app": {
-      "asset": "assets/backgrounds/aurora-tundra.png",
+      "asset": "assets/backgrounds/aurora-tundra.webp",
       "fit": "cover",
       "position": "center",
       "opacity": 0.9,
       "blurPx": 0,
-      "scrimOpacity": 0.16
+      "scrimOpacity": 0.12
     },
     "panelOpacity": 0.64,
-    "panelBlurPx": 10,
+    "panelBlurPx": 4,
     "motion": {
       "kind": "aurora",
       "intensity": 0.65,

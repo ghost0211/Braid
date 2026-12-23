@@ -3,12 +3,13 @@
   "id": "lavender-breeze",
   "name": "Lavender Breeze",
   "author": "Provence Atelier",
-  "version": "1.0.0",
+  "version": "2.0.0",
   "description": "Rolling lavender fields under a pastel sky with a distant windmill, drifting pollen motes, and soft lilac glass.",
   "tags": [
     "dark",
     "light",
     "background",
+    "hd",
     "glass",
     "icons",
     "fonts",
@@ -125,15 +126,15 @@
   },
   "background": {
     "app": {
-      "asset": "assets/backgrounds/lavender-breeze.png",
+      "asset": "assets/backgrounds/lavender-breeze.webp",
       "fit": "cover",
       "position": "center",
       "opacity": 0.9,
       "blurPx": 0,
-      "scrimOpacity": 0.16
+      "scrimOpacity": 0.14
     },
     "panelOpacity": 0.66,
-    "panelBlurPx": 10,
+    "panelBlurPx": 4,
     "motion": {
       "kind": "particles",
       "intensity": 0.4,

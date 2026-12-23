@@ -21,6 +21,7 @@ import {
   teardownSkinRuntime,
 } from "../features/skins/runtime";
 import { api } from "../lib/ipc";
+import { pruneDeletedSkinOverride } from "./skin-overrides";
 
 const DEFAULT_SKIN_SETTINGS: SkinSettings = {
   activeSkinId: "default",
@@ -190,6 +191,7 @@ export const useSkinsStore = create<SkinsState>((set, get) => {
 
     deleteSkin: async (skinId) => {
       await api.skinDelete(skinId);
+      pruneDeletedSkinOverride(skinId);
       const [settings, skins] = await Promise.all([
         api.skinSettingsGet(),
         api.skinList(),

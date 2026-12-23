@@ -3,11 +3,12 @@
   "id": "rain-city",
   "name": "Rain City",
   "author": "Midnight Block",
-  "version": "1.0.0",
+  "version": "2.0.0",
   "description": "Rain-slicked metropolis at night with glowing windows, neon storefront reflections, and amber streetlight warmth.",
   "tags": [
     "dark",
     "background",
+    "hd",
     "glass",
     "icons",
     "fonts",
@@ -76,15 +77,15 @@
   },
   "background": {
     "app": {
-      "asset": "assets/backgrounds/rain-city.png",
+      "asset": "assets/backgrounds/rain-city.webp",
       "fit": "cover",
       "position": "center bottom",
       "opacity": 0.9,
       "blurPx": 0,
-      "scrimOpacity": 0.16
+      "scrimOpacity": 0.12
     },
     "panelOpacity": 0.64,
-    "panelBlurPx": 8,
+    "panelBlurPx": 3,
     "motion": {
       "kind": "ripples",
       "intensity": 0.45,

@@ -3,12 +3,13 @@
   "id": "autumn-woods",
   "name": "Autumn Woods",
   "author": "Amber Trail",
-  "version": "1.0.0",
+  "version": "2.0.0",
   "description": "Maple-red forest slopes mirrored in a quiet autumn lake, with warm lantern-like highlights and falling leaves.",
   "tags": [
     "dark",
     "light",
     "background",
+    "hd",
     "glass",
     "icons",
     "fonts",
@@ -125,15 +126,15 @@
   },
   "background": {
     "app": {
-      "asset": "assets/backgrounds/autumn-woods.png",
+      "asset": "assets/backgrounds/autumn-woods.webp",
       "fit": "cover",
       "position": "center",
       "opacity": 0.9,
       "blurPx": 0,
-      "scrimOpacity": 0.16
+      "scrimOpacity": 0.14
     },
-    "panelOpacity": 0.68,
-    "panelBlurPx": 8,
+    "panelOpacity": 0.66,
+    "panelBlurPx": 4,
     "motion": {
       "kind": "petals",
       "intensity": 0.5,

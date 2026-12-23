@@ -54,6 +54,7 @@ import {
   skinPreviewCacheKey,
 } from "./preview-cache";
 import { SkinDiscoverPanel } from "./SkinDiscoverPanel";
+import { SkinDisplayTuningCard } from "./SkinDisplayTuningCard";
 import {
   paginateSkins,
   SKIN_PAGE_SIZE,
@@ -201,6 +202,7 @@ export function SkinsSection() {
   const t = useT();
   const skins = useSkinsStore((state) => state.skins);
   const settings = useSkinsStore((state) => state.settings);
+  const activeDetail = useSkinsStore((state) => state.activeDetail);
   const lockedPolarity = useSkinsStore((state) => state.lockedPolarity);
   const ready = useSkinsStore((state) => state.ready);
   const load = useSkinsStore((state) => state.load);
@@ -629,6 +631,16 @@ export function SkinsSection() {
                 })}
               </div>
             )}
+
+            {!settings.safeMode &&
+              activeDetail &&
+              activeDetail.summary.id !== "default" &&
+              activeDetail.manifest.background?.app && (
+                <SkinDisplayTuningCard
+                  detail={activeDetail}
+                  displayName={localizedSkinName(activeDetail.summary, t)}
+                />
+              )}
 
             {skins.length > 0 && (
               <>

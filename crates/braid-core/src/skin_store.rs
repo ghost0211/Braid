@@ -2007,6 +2007,7 @@ mod tests {
         assert!(catalog.errors.is_empty(), "{:?}", catalog.errors);
         assert_eq!(catalog.entries.len(), expected.len());
 
+        let mut hd_webp_count = 0usize;
         for (id, version) in expected {
             let entry = catalog
                 .entries
@@ -2056,7 +2057,13 @@ mod tests {
                     let asset = skins::read_skin_asset(&store, &id, &layer.asset)
                         .await
                         .unwrap_or_else(|err| panic!("read background {id}: {}", err.message));
-                    assert_eq!(asset.mime_type, "image/png");
+                    let expected_mime = if layer.asset.ends_with(".webp") {
+                        hd_webp_count += 1;
+                        "image/webp"
+                    } else {
+                        "image/png"
+                    };
+                    assert_eq!(asset.mime_type, expected_mime);
                     assert!(asset.size > 100);
                 }
             }
@@ -2083,6 +2090,10 @@ mod tests {
                 );
             }
         }
+        assert!(
+            hd_webp_count >= 12,
+            "marketplace should ship at least 12 HD WebP wallpaper skins (found {hd_webp_count})"
+        );
         server.abort();
     }
 

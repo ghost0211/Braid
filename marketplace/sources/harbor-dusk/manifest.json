@@ -3,12 +3,13 @@
   "id": "harbor-dusk",
   "name": "Harbor Dusk",
   "author": "Lagoon Studio",
-  "version": "1.0.0",
+  "version": "2.0.0",
   "description": "Pastel hillside harbor glowing at dusk with a striped lighthouse, sailboats, calm waves, and sunset reflections.",
   "tags": [
     "dark",
     "light",
     "background",
+    "hd",
     "glass",
     "icons",
     "fonts",
@@ -125,15 +126,15 @@
   },
   "background": {
     "app": {
-      "asset": "assets/backgrounds/harbor-dusk.png",
+      "asset": "assets/backgrounds/harbor-dusk.webp",
       "fit": "cover",
       "position": "center bottom",
       "opacity": 0.9,
       "blurPx": 0,
-      "scrimOpacity": 0.16
+      "scrimOpacity": 0.12
     },
     "panelOpacity": 0.66,
-    "panelBlurPx": 9,
+    "panelBlurPx": 3,
     "motion": {
       "kind": "ripples",
       "intensity": 0.45,

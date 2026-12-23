@@ -16,6 +16,10 @@ import {
   useSettingsStore,
 } from "../../stores/settings";
 import {
+  getSkinDisplayOverride,
+  subscribeSkinDisplayOverrides,
+} from "../../stores/skin-overrides";
+import {
   ALLOWED_SHIKI_THEMES,
   filterSafeTokens,
   normalizeSafeAssetPath,
@@ -110,9 +114,19 @@ let activeAssets: LoadedSkinAssets | null = null;
 let activeSkinDetail: SkinDetail | null = null;
 let activeAllowCustomCss = false;
 let activeSafeMode = false;
+let isPreviewMode = false;
 let previewForcedTheme: "dark" | "light" | null = null;
+let unsubscribeDisplayOverrides: (() => void) | null = null;
 let applySequence = 0;
 let styleRevision = 0;
+
+function ensureDisplayOverrideSubscription() {
+  if (unsubscribeDisplayOverrides) return;
+  unsubscribeDisplayOverrides = subscribeSkinDisplayOverrides(() => {
+    if (!activeSkinDetail || isPreviewMode || activeSafeMode) return;
+    renderActiveSkinToDom();
+  });
+}
 
 function resolveUserTheme(): "dark" | "light" {
   const theme = useSettingsStore.getState().settings.theme;
@@ -201,6 +215,7 @@ function buildBackgroundLayerVars(
   prefix: "app" | "sidebar" | "conversation",
   layer: SkinBackgroundLayer | null | undefined,
   urlMap: Map<string, string>,
+  scrimOverride?: number,
 ): { active: boolean; declarations: string[] } {
   if (!layer) return { active: false, declarations: [] };
   const blobUrl = urlMap.get(layer.asset);
@@ -216,7 +231,9 @@ function buildBackgroundLayerVars(
   const position = layer.position?.trim() || "center";
   const opacity = Math.min(1, Math.max(0, layer.opacity));
   const blur = Math.min(24, Math.max(0, layer.blurPx));
-  const scrim = Math.min(0.9, Math.max(0, layer.scrimOpacity));
+  const rawScrim =
+    typeof scrimOverride === "number" ? scrimOverride : layer.scrimOpacity;
+  const scrim = Math.min(0.9, Math.max(0, rawScrim));
 
   return {
     active: true,
@@ -355,7 +372,15 @@ function renderActiveSkinToDom(): AppliedSkinRuntimeState {
   }
 
   const bg = detail.manifest.background;
-  const appBg = buildBackgroundLayerVars("app", bg?.app, urlMap);
+  const displayOverride = isPreviewMode
+    ? null
+    : getSkinDisplayOverride(detail.summary.id);
+  const appBg = buildBackgroundLayerVars(
+    "app",
+    bg?.app,
+    urlMap,
+    displayOverride?.bgScrimOpacity,
+  );
   const sidebarBg = buildBackgroundLayerVars("sidebar", bg?.sidebar, urlMap);
   const convBg = buildBackgroundLayerVars(
     "conversation",
@@ -368,18 +393,29 @@ function renderActiveSkinToDom(): AppliedSkinRuntimeState {
     ...convBg.declarations,
   );
 
+  const effectivePanelOpacity =
+    typeof displayOverride?.panelOpacity === "number"
+      ? Math.min(1, Math.max(0.45, displayOverride.panelOpacity))
+      : typeof bg?.panelOpacity === "number"
+        ? Math.min(1, Math.max(0.55, bg.panelOpacity))
+        : null;
+  const effectivePanelBlurPx =
+    typeof displayOverride?.panelBlurPx === "number"
+      ? Math.min(24, Math.max(0, displayOverride.panelBlurPx))
+      : typeof bg?.panelBlurPx === "number"
+        ? Math.min(24, Math.max(0, bg.panelBlurPx))
+        : null;
+
   const hasGlass = Boolean(
     bg &&
-      ((typeof bg.panelOpacity === "number" && bg.panelOpacity < 0.999) ||
-        (typeof bg.panelBlurPx === "number" && bg.panelBlurPx > 0)),
+      ((effectivePanelOpacity !== null && effectivePanelOpacity < 0.999) ||
+        (effectivePanelBlurPx !== null && effectivePanelBlurPx > 0)),
   );
-  if (typeof bg?.panelOpacity === "number") {
-    const clamped = Math.min(1, Math.max(0.55, bg.panelOpacity));
-    rootDecls.push(`  --skin-panel-opacity: ${clamped};`);
+  if (effectivePanelOpacity !== null) {
+    rootDecls.push(`  --skin-panel-opacity: ${effectivePanelOpacity};`);
   }
-  if (typeof bg?.panelBlurPx === "number") {
-    const clamped = Math.min(24, Math.max(0, bg.panelBlurPx));
-    rootDecls.push(`  --skin-panel-blur: ${clamped}px;`);
+  if (effectivePanelBlurPx !== null) {
+    rootDecls.push(`  --skin-panel-blur: ${effectivePanelBlurPx}px;`);
   }
   if (typeof detail.manifest.iconStrokeWidth === "number") {
     const clamped = Math.min(
@@ -474,6 +510,7 @@ export async function applySkinRuntime(
   options: { allowCustomCss: boolean; safeMode: boolean },
 ): Promise<AppliedSkinRuntimeState | null> {
   const seq = ++applySequence;
+  isPreviewMode = false;
   previewForcedTheme = null;
 
   // Built-in default or safe mode: drop all custom assets and restore pure default tokens.
@@ -545,6 +582,8 @@ export async function applySkinRuntime(
   activeSkinDetail = detail;
   activeAllowCustomCss = options.allowCustomCss;
   activeSafeMode = options.safeMode;
+  isPreviewMode = false;
+  ensureDisplayOverrideSubscription();
 
   const applied = renderActiveSkinToDom();
 
@@ -630,6 +669,7 @@ export async function applySkinPreview(
   activeSkinDetail = detail;
   activeAllowCustomCss = options.allowCustomCss;
   activeSafeMode = false;
+  isPreviewMode = true;
   previewForcedTheme = options.forceTheme ?? null;
 
   const applied = renderActiveSkinToDom();
@@ -646,14 +686,23 @@ export function reapplyActiveSkinForThemeChange(): AppliedSkinRuntimeState {
   return renderActiveSkinToDom();
 }
 
+/** Re-renders the active skin immediately when per-skin display tuning overrides change. */
+export function reapplyActiveSkinForDisplayOverride(): AppliedSkinRuntimeState | null {
+  if (!activeSkinDetail || isPreviewMode || activeSafeMode) return null;
+  return renderActiveSkinToDom();
+}
+
 /** Tears down injected `<style>`, attributes, and all Blob URLs (used on unmount/test reset). */
 export function teardownSkinRuntime() {
   applySequence += 1;
+  unsubscribeDisplayOverrides?.();
+  unsubscribeDisplayOverrides = null;
   const previous = activeAssets;
   activeAssets = null;
   activeSkinDetail = null;
   activeAllowCustomCss = false;
   activeSafeMode = false;
+  isPreviewMode = false;
   previewForcedTheme = null;
   if (typeof document !== "undefined") {
     document.getElementById(ACTIVE_SKIN_STYLE_ID)?.remove();

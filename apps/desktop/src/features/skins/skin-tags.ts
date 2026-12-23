@@ -4,6 +4,7 @@ import { type SkinUserTagsMap, skinTagKey } from "../../stores/skin-tags";
 
 /** Canonical style category tag keys, ordered for primary display in tag filter bars. */
 export const STYLE_TAG_ORDER = [
+  "hd",
   "anime",
   "nature",
   "city",
@@ -34,6 +35,7 @@ const SOURCE_ONLY_TAG_KEYS = new Set(["builtin", "custom"]);
 
 /** Canonical tag keys that have dedicated bilingual labels in i18n (`skins.tag.<key>`). */
 const LOCALIZED_TAG_KEYS = new Set<string>([
+  "hd",
   "anime",
   "nature",
   "city",

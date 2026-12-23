@@ -3,11 +3,12 @@
   "id": "cosmic-nebula",
   "name": "Cosmic Nebula",
   "author": "Orbit Atelier",
-  "version": "1.0.0",
+  "version": "2.0.0",
   "description": "Deep-space observatory view: magenta and teal nebula clouds, a dense twinkling starfield, a ringed gas giant and a passing comet, with violet glass panels.",
   "tags": [
     "dark",
     "background",
+    "hd",
     "glass",
     "icons",
     "fonts",
@@ -76,15 +77,15 @@
   },
   "background": {
     "app": {
-      "asset": "assets/backgrounds/cosmic-nebula.png",
+      "asset": "assets/backgrounds/cosmic-nebula.webp",
       "fit": "cover",
       "position": "center",
       "opacity": 0.94,
       "blurPx": 0,
-      "scrimOpacity": 0.12
+      "scrimOpacity": 0.1
     },
     "panelOpacity": 0.66,
-    "panelBlurPx": 12,
+    "panelBlurPx": 4,
     "motion": {
       "kind": "particles",
       "intensity": 0.5,

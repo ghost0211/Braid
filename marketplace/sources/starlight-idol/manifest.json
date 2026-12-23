@@ -3,12 +3,13 @@
   "id": "starlight-idol",
   "name": "Starlight Idol",
   "author": "Aster Stage",
-  "version": "1.0.0",
+  "version": "2.0.0",
   "description": "Starlight concert stage with glowing spotlight beams, pastel neon accents, and sparkling idol emblem.",
   "tags": [
     "dark",
     "light",
     "background",
+    "hd",
     "glass",
     "icons",
     "fonts",
@@ -123,15 +124,15 @@
   },
   "background": {
     "app": {
-      "asset": "assets/backgrounds/starlight-idol.png",
+      "asset": "assets/backgrounds/starlight-idol.webp",
       "fit": "cover",
       "position": "center",
       "opacity": 0.9,
       "blurPx": 0,
-      "scrimOpacity": 0.16
+      "scrimOpacity": 0.12
     },
     "panelOpacity": 0.66,
-    "panelBlurPx": 10
+    "panelBlurPx": 4
   },
   "fonts": [],
   "icons": {

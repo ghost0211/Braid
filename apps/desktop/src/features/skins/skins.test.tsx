@@ -21,6 +21,10 @@ import {
 } from "../../components/ui";
 import { api } from "../../lib/ipc";
 import { bindAppearance, useSettingsStore } from "../../stores/settings";
+import {
+  getSkinDisplayOverride,
+  resetSkinDisplayOverridesForTests,
+} from "../../stores/skin-overrides";
 import { resetSkinUserTagsForTests } from "../../stores/skin-tags";
 import { bindSkins, useSkinsStore } from "../../stores/skins";
 import { AppearanceSection } from "../settings/AppearanceSection";
@@ -28,6 +32,7 @@ import { ProjectFolderIcon } from "../sidebar/FolderIcons";
 import { readTerminalTheme } from "../terminal/xterm";
 import {
   ACTIVE_SKIN_STYLE_ID,
+  applySkinPreview,
   computeSkinContrastWarnings,
   getActiveSkinBlobCount,
   parseSafeSvgElement,
@@ -129,6 +134,7 @@ describe("WP-121 Skin engine runtime, icons, security, and Appearance UI", () =>
   beforeEach(async () => {
     localStorage.clear();
     resetSkinUserTagsForTests();
+    resetSkinDisplayOverridesForTests();
     blobCounter = 0;
     createObjectURLSpy = vi.fn(() => {
       blobCounter += 1;
@@ -1277,5 +1283,122 @@ describe("WP-121 Skin engine runtime, icons, security, and Appearance UI", () =>
     expect(screen.getByTestId("skins-installed-count").textContent).toBe(
       "共 7 套",
     );
+  });
+
+  test("SkinDisplayTuningCard tunes panel blur, opacity, and scrim live per skin without affecting studio preview or other skins", async () => {
+    await act(async () => {
+      await useSkinsStore
+        .getState()
+        .saveCustom(makeRichSkinInput("hd-tune-alpha"));
+      await useSkinsStore
+        .getState()
+        .saveCustom(makeRichSkinInput("hd-tune-beta"));
+    });
+
+    const view = render(
+      <TooltipProvider delayDuration={0}>
+        <SkinsSection />
+      </TooltipProvider>,
+    );
+
+    // Built-in default skin has no wallpaper -> tuning card stays hidden.
+    expect(screen.queryByTestId("skin-display-tuning")).toBeNull();
+
+    // Activate hd-tune-alpha (defaults: blur 10px, opacity 0.82, scrim 0.5).
+    await act(async () => {
+      await useSkinsStore.getState().selectSkin("hd-tune-alpha");
+    });
+
+    const tuningCard = await screen.findByTestId("skin-display-tuning");
+    expect(tuningCard.textContent).toContain("Rich Skin hd-tune-alpha");
+    expect(
+      document.getElementById(ACTIVE_SKIN_STYLE_ID)?.textContent,
+    ).toContain("--skin-panel-blur: 10px;");
+
+    // One-click "Crisp Wallpaper (0px Blur)" preset immediately updates live CSS variables.
+    fireEvent.click(within(tuningCard).getByTestId("skin-tuning-preset-crisp"));
+    const afterCrispCss =
+      document.getElementById(ACTIVE_SKIN_STYLE_ID)?.textContent ?? "";
+    expect(afterCrispCss).toContain("--skin-panel-blur: 0px;");
+    expect(afterCrispCss).toContain("--skin-panel-opacity: 0.62;");
+    expect(afterCrispCss).toContain("--skin-bg-app-scrim-opacity: 0.08;");
+    expect(document.documentElement.dataset.skinGlass).toBe("true");
+    expect(getSkinDisplayOverride("hd-tune-alpha")).toEqual({
+      panelBlurPx: 0,
+      panelOpacity: 0.62,
+      bgScrimOpacity: 0.08,
+    });
+
+    // Individual range slider overrides persist and apply immediately.
+    fireEvent.change(within(tuningCard).getByLabelText("毛玻璃模糊"), {
+      target: { value: "3" },
+    });
+    fireEvent.change(within(tuningCard).getByLabelText("面板不透明度"), {
+      target: { value: "0.52" },
+    });
+    fireEvent.change(within(tuningCard).getByLabelText("背景暗度遮罩"), {
+      target: { value: "0.04" },
+    });
+    const afterSlidersCss =
+      document.getElementById(ACTIVE_SKIN_STYLE_ID)?.textContent ?? "";
+    expect(afterSlidersCss).toContain("--skin-panel-blur: 3px;");
+    expect(afterSlidersCss).toContain("--skin-panel-opacity: 0.52;");
+    expect(afterSlidersCss).toContain("--skin-bg-app-scrim-opacity: 0.04;");
+
+    // Switching to another skin keeps overrides isolated per skin.
+    await act(async () => {
+      await useSkinsStore.getState().selectSkin("hd-tune-beta");
+    });
+    expect(
+      document.getElementById(ACTIVE_SKIN_STYLE_ID)?.textContent,
+    ).toContain("--skin-panel-blur: 10px;");
+    expect(getSkinDisplayOverride("hd-tune-beta")).toBeNull();
+
+    // Switching back to hd-tune-alpha restores its persisted override automatically.
+    await act(async () => {
+      await useSkinsStore.getState().selectSkin("hd-tune-alpha");
+    });
+    expect(
+      document.getElementById(ACTIVE_SKIN_STYLE_ID)?.textContent,
+    ).toContain("--skin-panel-blur: 3px;");
+
+    // Theme Studio live preview ignores saved display overrides so draft edits stay faithful.
+    const alphaDetail = await api.skinGet("hd-tune-alpha");
+    await act(async () => {
+      await applySkinPreview(alphaDetail, {
+        fallbackSkinId: "hd-tune-alpha",
+        allowCustomCss: false,
+      });
+    });
+    expect(
+      document.getElementById(ACTIVE_SKIN_STYLE_ID)?.textContent,
+    ).toContain("--skin-panel-blur: 10px;");
+
+    // Restore active skin, then reset via button -> restores skin manifest defaults.
+    await act(async () => {
+      await useSkinsStore.getState().selectSkin("hd-tune-alpha");
+    });
+    fireEvent.click(
+      within(screen.getByTestId("skin-display-tuning")).getByRole("button", {
+        name: "恢复皮肤默认",
+      }),
+    );
+    expect(getSkinDisplayOverride("hd-tune-alpha")).toBeNull();
+    expect(
+      document.getElementById(ACTIVE_SKIN_STYLE_ID)?.textContent,
+    ).toContain("--skin-panel-blur: 10px;");
+
+    // Re-apply an override, delete skin -> override is pruned cleanly.
+    fireEvent.click(
+      within(screen.getByTestId("skin-display-tuning")).getByTestId(
+        "skin-tuning-preset-crisp",
+      ),
+    );
+    expect(getSkinDisplayOverride("hd-tune-alpha")).not.toBeNull();
+    await act(async () => {
+      await useSkinsStore.getState().deleteSkin("hd-tune-alpha");
+    });
+    expect(getSkinDisplayOverride("hd-tune-alpha")).toBeNull();
+    view.unmount();
   });
 });
