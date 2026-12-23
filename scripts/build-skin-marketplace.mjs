@@ -52,6 +52,14 @@ const SKIN_ORDER = [
   "old-town-water",
   "parisian-morning",
   "harbor-dusk",
+  "bauhaus-grid",
+  "art-deco-noir",
+  "memphis-pop",
+  "dunhuang-mural",
+  "blueprint-draft",
+  "amber-crt",
+  "steampunk-brass",
+  "cosmic-nebula",
 ];
 
 // ---------------------------------------------------------------------------
@@ -3408,6 +3416,1562 @@ function paintHarborDusk(width, height) {
   return c;
 }
 
+// ---------------------------------------------------------------------------
+// WP-134 art-movement & retro-tech painters + shared shape helpers
+// ---------------------------------------------------------------------------
+
+/** Alpha-blends an axis-aligned rectangle. */
+function fillRectAlpha(canvas, x0, y0, x1, y1, color, alpha) {
+  const minX = Math.max(0, Math.floor(Math.min(x0, x1)));
+  const maxX = Math.min(canvas.width - 1, Math.ceil(Math.max(x0, x1)) - 1);
+  const minY = Math.max(0, Math.floor(Math.min(y0, y1)));
+  const maxY = Math.min(canvas.height - 1, Math.ceil(Math.max(y0, y1)) - 1);
+  for (let y = minY; y <= maxY; y += 1) {
+    for (let x = minX; x <= maxX; x += 1) {
+      canvas.blendPixel(x, y, color, alpha);
+    }
+  }
+}
+
+/**
+ * Anti-aliased flat disc, optionally restricted to the angular sector
+ * `[startAngle, endAngle]` (radians, screen space with y pointing down).
+ */
+function fillDisc(
+  canvas,
+  cx,
+  cy,
+  radius,
+  color,
+  alpha,
+  startAngle = 0,
+  endAngle = Math.PI * 2,
+) {
+  const tau = Math.PI * 2;
+  const span = endAngle - startAngle;
+  const fullCircle = span >= tau - 1e-6;
+  const minX = Math.max(0, Math.floor(cx - radius - 1));
+  const maxX = Math.min(canvas.width - 1, Math.ceil(cx + radius + 1));
+  const minY = Math.max(0, Math.floor(cy - radius - 1));
+  const maxY = Math.min(canvas.height - 1, Math.ceil(cy + radius + 1));
+  for (let y = minY; y <= maxY; y += 1) {
+    for (let x = minX; x <= maxX; x += 1) {
+      const dx = x - cx;
+      const dy = y - cy;
+      const d = Math.hypot(dx, dy);
+      if (d > radius + 0.5) continue;
+      if (!fullCircle) {
+        const angle = (((Math.atan2(dy, dx) - startAngle) % tau) + tau) % tau;
+        if (angle > span) continue;
+      }
+      const edge = Math.min(1, Math.max(0, radius + 0.5 - d));
+      canvas.blendPixel(x, y, color, alpha * edge);
+    }
+  }
+}
+
+/** Strokes a polyline through `points` with constant thickness. */
+function strokePath(canvas, points, color, alpha, thickness = 1) {
+  for (let i = 0; i < points.length - 1; i += 1) {
+    const [x0, y0] = points[i];
+    const [x1, y1] = points[i + 1];
+    canvas.drawLine(x0, y0, x1, y1, color, alpha, thickness);
+  }
+}
+
+/** Strokes a dashed circle (construction lines, orbits). */
+function dashedRing(canvas, cx, cy, radius, dashes, color, alpha, thickness) {
+  const steps = Math.max(24, Math.ceil(radius * 2 * Math.PI));
+  for (let i = 0; i < steps; i += 1) {
+    const t = i / steps;
+    if (Math.floor(t * dashes * 2) % 2 === 1) continue;
+    const a0 = t * Math.PI * 2;
+    const a1 = ((i + 1) / steps) * Math.PI * 2;
+    canvas.drawLine(
+      cx + Math.cos(a0) * radius,
+      cy + Math.sin(a0) * radius,
+      cx + Math.cos(a1) * radius,
+      cy + Math.sin(a1) * radius,
+      color,
+      alpha,
+      thickness,
+    );
+  }
+}
+
+/** Builds a toothed gear outline polygon. */
+function gearPolygon(cx, cy, radius, teeth, toothDepth, rotation = 0) {
+  const points = [];
+  const step = (Math.PI * 2) / teeth;
+  const inner = radius - toothDepth;
+  for (let i = 0; i < teeth; i += 1) {
+    const a = rotation + i * step;
+    const corners = [
+      [a, inner],
+      [a + step * 0.12, radius],
+      [a + step * 0.46, radius],
+      [a + step * 0.58, inner],
+    ];
+    for (const [angle, r] of corners) {
+      points.push([cx + Math.cos(angle) * r, cy + Math.sin(angle) * r]);
+    }
+  }
+  return points;
+}
+
+/** Deterministic 2D value noise in `[0, 1]` (bilinear, smoothstep-eased). */
+function valueNoise2(x, y, seed) {
+  const xi = Math.floor(x);
+  const yi = Math.floor(y);
+  const xf = x - xi;
+  const yf = y - yi;
+  const corner = (ix, iy) =>
+    hash01(((ix * 73856093) ^ (iy * 19349663) ^ (seed * 83492791)) | 0);
+  const sx = xf * xf * (3 - 2 * xf);
+  const sy = yf * yf * (3 - 2 * yf);
+  const top = corner(xi, yi) + (corner(xi + 1, yi) - corner(xi, yi)) * sx;
+  const bottom =
+    corner(xi, yi + 1) + (corner(xi + 1, yi + 1) - corner(xi, yi + 1)) * sx;
+  return top + (bottom - top) * sy;
+}
+
+/** Fractal (fBm) value noise in roughly `[0, 1]`. */
+function fbm2(x, y, seed, octaves = 4) {
+  let sum = 0;
+  let amp = 0.5;
+  let freq = 1;
+  let norm = 0;
+  for (let o = 0; o < octaves; o += 1) {
+    sum += amp * valueNoise2(x * freq, y * freq, seed + o * 17);
+    norm += amp;
+    amp *= 0.5;
+    freq *= 2.03;
+  }
+  return sum / norm;
+}
+
+function paintBauhausGrid(width, height) {
+  const c = new Canvas(width, height);
+  const paperTop = hexToRgb("#efe8da");
+  const paperBottom = hexToRgb("#e1d6c1");
+  c.fill((u, v) => mixRgb(paperTop, paperBottom, v * 0.75 + u * 0.15));
+  const ink = hexToRgb("#161616");
+  const red = hexToRgb("#c8301c");
+  const yellow = hexToRgb("#f0b923");
+  const blue = hexToRgb("#1f4fa8");
+  // Modular construction grid.
+  const cell = width / 24;
+  for (let i = 0; i <= 24; i += 1) {
+    const x = Math.round(i * cell);
+    c.drawLine(x, 0, x, height, ink, i % 4 === 0 ? 0.1 : 0.045, 1);
+  }
+  for (let y = 0, i = 0; y <= height; y += cell, i += 1) {
+    c.drawLine(
+      0,
+      Math.round(y),
+      width,
+      Math.round(y),
+      ink,
+      i % 4 === 0 ? 0.1 : 0.045,
+      1,
+    );
+  }
+  // Poster composition, weighted to the right so the sidebar stays calm.
+  fillDisc(c, width, 0, height * 0.24, yellow, 0.92, Math.PI / 2, Math.PI);
+  fillDisc(c, width * 0.66, height * 0.43, height * 0.27, red, 0.92);
+  fillRectAlpha(
+    c,
+    width * 0.73,
+    height * 0.5,
+    width * 0.9,
+    height * 0.92,
+    blue,
+    0.9,
+  );
+  c.fillPolygon(
+    [
+      [width * 0.4, height * 0.92],
+      [width * 0.52, height * 0.56],
+      [width * 0.64, height * 0.92],
+    ],
+    yellow,
+    0.92,
+  );
+  fillDisc(
+    c,
+    width * 0.2,
+    height,
+    height * 0.15,
+    blue,
+    0.85,
+    Math.PI,
+    Math.PI * 2,
+  );
+  // Heavy black construction bars.
+  fillRectAlpha(
+    c,
+    width * 0.48,
+    height * 0.16,
+    width * 0.96,
+    height * 0.16 + Math.max(4, height * 0.018),
+    ink,
+    0.9,
+  );
+  fillRectAlpha(
+    c,
+    width * 0.585,
+    height * 0.08,
+    width * 0.585 + Math.max(3, width * 0.008),
+    height * 0.97,
+    ink,
+    0.88,
+  );
+  fillRectAlpha(
+    c,
+    width * 0.36,
+    height * 0.94,
+    width * 0.98,
+    height * 0.94 + Math.max(2, height * 0.008),
+    ink,
+    0.75,
+  );
+  // Outline circle, dots and a red rule as typographic accents.
+  c.strokeRing(
+    width * 0.87,
+    height * 0.31,
+    height * 0.055,
+    Math.max(2, height * 0.008),
+    ink,
+    0.85,
+  );
+  fillDisc(c, width * 0.87, height * 0.31, height * 0.018, red, 0.95);
+  for (let i = 0; i < 5; i += 1) {
+    fillDisc(
+      c,
+      width * (0.32 + i * 0.028),
+      height * 0.22,
+      height * 0.011,
+      ink,
+      0.82,
+    );
+  }
+  fillRectAlpha(
+    c,
+    width * 0.3,
+    height * 0.3,
+    width * 0.44,
+    height * 0.3 + Math.max(2, height * 0.007),
+    red,
+    0.9,
+  );
+  fillRectAlpha(
+    c,
+    width * 0.3,
+    height * 0.34,
+    width * 0.4,
+    height * 0.34 + Math.max(2, height * 0.007),
+    ink,
+    0.7,
+  );
+  fillRectAlpha(
+    c,
+    width * 0.07,
+    height * 0.06,
+    width * 0.07 + Math.max(2, width * 0.004),
+    height * 0.6,
+    red,
+    0.55,
+  );
+  // Light print wear on top of the inks.
+  for (let i = 0; i < 240; i += 1) {
+    const px = Math.floor(width * hash01(i * 2 + 4401));
+    const py = Math.floor(height * hash01(i * 2 + 4402));
+    c.blendPixel(px, py, paperTop, 0.35);
+  }
+  return c;
+}
+
+function paintArtDecoNoir(width, height) {
+  const c = new Canvas(width, height);
+  c.verticalGradient([
+    [0, hexToRgb("#0b0a08")],
+    [0.55, hexToRgb("#15120c")],
+    [1, hexToRgb("#0a0907")],
+  ]);
+  const gold = hexToRgb("#d9b25f");
+  const paleGold = hexToRgb("#f3dc9a");
+  const lacquer = hexToRgb("#17140e");
+  const cx = width * 0.6;
+  const cy = height * 1.02;
+  // Gilded sunburst rays.
+  const rays = 30;
+  const reach = Math.hypot(width, height) * 1.1;
+  for (let i = 0; i < rays; i += 1) {
+    const a0 = Math.PI + (i / rays) * Math.PI;
+    const a1 = a0 + (Math.PI / rays) * 0.5;
+    c.fillPolygon(
+      [
+        [cx, cy],
+        [cx + Math.cos(a0) * reach, cy + Math.sin(a0) * reach],
+        [cx + Math.cos(a1) * reach, cy + Math.sin(a1) * reach],
+      ],
+      gold,
+      i % 2 === 0 ? 0.075 : 0.045,
+    );
+  }
+  c.radialGlow(cx, height * 0.62, height * 0.62, gold, 0.2, 2);
+  // Stepped concentric arches.
+  for (const [k, r] of [0.34, 0.44, 0.56, 0.72, 0.9].entries()) {
+    c.strokeRing(cx, cy, height * r, k === 2 ? 3 : 2, gold, 0.38 - k * 0.04);
+  }
+  // Chrysler-style stepped tower silhouettes.
+  const tower = (tx, baseW, topY, alpha) => {
+    const w = width * baseW;
+    const steps = [
+      [w * 0.5, height * 0.62],
+      [w * 0.4, topY + height * 0.18],
+      [w * 0.3, topY + height * 0.1],
+      [w * 0.18, topY + height * 0.04],
+    ];
+    const pts = [[tx - w * 0.5, height]];
+    for (const [hw, y] of steps)
+      pts.push([tx - hw, y + height * 0.03], [tx - hw, y]);
+    pts.push([tx, topY - height * 0.08]);
+    for (const [hw, y] of [...steps].reverse())
+      pts.push([tx + hw, y], [tx + hw, y + height * 0.03]);
+    pts.push([tx + w * 0.5, height]);
+    c.fillPolygon(pts, lacquer, alpha);
+    strokePath(c, [...pts.slice(1, -1)], gold, 0.55, 1);
+    for (let i = -2; i <= 2; i += 1) {
+      const lx = tx + i * w * 0.08;
+      c.drawLine(lx, topY + height * 0.22, lx, height, gold, 0.16, 1);
+    }
+    // Sunburst crown windows.
+    for (let i = 0; i < 5; i += 1) {
+      const a = Math.PI + ((i + 0.5) / 5) * Math.PI;
+      c.drawLine(
+        tx,
+        topY + height * 0.16,
+        tx + Math.cos(a) * w * 0.26,
+        topY + height * 0.16 + Math.sin(a) * w * 0.26,
+        paleGold,
+        0.4,
+        1,
+      );
+    }
+  };
+  tower(width * 0.47, 0.07, height * 0.34, 0.92);
+  tower(width * 0.73, 0.07, height * 0.36, 0.92);
+  tower(cx, 0.1, height * 0.2, 0.95);
+  // Top chevron frieze.
+  const fTop = height * 0.055;
+  const fBottom = height * 0.115;
+  c.drawLine(0, fTop, width, fTop, gold, 0.55, 2);
+  c.drawLine(0, fBottom, width, fBottom, gold, 0.55, 2);
+  const pitch = Math.max(18, width / 32);
+  for (let x = 0; x < width + pitch; x += pitch) {
+    const mid = (fTop + fBottom) / 2;
+    strokePath(
+      c,
+      [
+        [x, fBottom - 3],
+        [x + pitch / 2, fTop + 3],
+        [x + pitch, fBottom - 3],
+      ],
+      gold,
+      0.4,
+      1,
+    );
+    c.fillPolygon(
+      [
+        [x + pitch / 2, mid - 3],
+        [x + pitch / 2 + 3, mid + 1],
+        [x + pitch / 2, mid + 5],
+        [x + pitch / 2 - 3, mid + 1],
+      ],
+      paleGold,
+      0.5,
+    );
+  }
+  // Corner fans.
+  for (const [fx, start, end] of [
+    [0, 0, Math.PI / 2],
+    [width, Math.PI / 2, Math.PI],
+  ]) {
+    for (const r of [0.14, 0.22, 0.3])
+      c.strokeRing(fx, fBottom, height * r, 1.5, gold, 0.4);
+    for (let i = 0; i <= 6; i += 1) {
+      const a = start + ((end - start) * i) / 6;
+      c.drawLine(
+        fx,
+        fBottom,
+        fx + Math.cos(a) * height * 0.3,
+        fBottom + Math.sin(a) * height * 0.3,
+        gold,
+        0.28,
+        1,
+      );
+    }
+  }
+  // Vertical pilaster rules.
+  for (const px of [width * 0.035, width * 0.045, width * 0.965]) {
+    c.drawLine(px, fBottom, px, height, gold, 0.18, 1);
+  }
+  // Floating gold dust.
+  for (let i = 0; i < 70; i += 1) {
+    const px = width * hash01(i * 3 + 5101);
+    const py = height * (0.12 + hash01(i * 3 + 5102) * 0.85);
+    const s = 0.6 + hash01(i * 3 + 5103) * 1.6;
+    c.softEllipse(px, py, s, s, 0, paleGold, 0.5);
+  }
+  for (let i = 0; i < 5; i += 1) {
+    drawSparkle(
+      c,
+      width * (0.2 + hash01(i + 5201) * 0.75),
+      height * (0.18 + hash01(i + 5202) * 0.4),
+      height * 0.018,
+      paleGold,
+      0.7,
+    );
+  }
+  return c;
+}
+
+function paintMemphisPop(width, height) {
+  const c = new Canvas(width, height);
+  const cream = hexToRgb("#fdf3e6");
+  const creamDeep = hexToRgb("#f9e9d8");
+  c.fill((_u, v) => mixRgb(cream, creamDeep, v * 0.6));
+  const ink = hexToRgb("#1b1530");
+  const pink = hexToRgb("#ff8fab");
+  const hot = hexToRgb("#e8418c");
+  const teal = hexToRgb("#2ec4b6");
+  const yellow = hexToRgb("#ffd23f");
+  const lilac = hexToRgb("#b8a1ff");
+  const s = height / 500;
+  // Flat candy shapes.
+  fillDisc(c, width * 0.82, height * 0.24, height * 0.17, pink, 0.9);
+  fillDisc(c, width * 0.05, height * 0.12, height * 0.12, yellow, 0.85);
+  fillDisc(
+    c,
+    width * 0.6,
+    height,
+    height * 0.2,
+    teal,
+    0.82,
+    Math.PI,
+    Math.PI * 2,
+  );
+  c.fillPolygon(
+    [
+      [width * 0.62, height * 0.12],
+      [width * 0.74, height * 0.08],
+      [width * 0.71, height * 0.32],
+      [width * 0.6, height * 0.34],
+    ],
+    lilac,
+    0.85,
+  );
+  c.fillPolygon(
+    [
+      [width * 0.9, height * 0.95],
+      [width * 0.97, height * 0.62],
+      [width * 1.04, height * 0.95],
+    ],
+    yellow,
+    0.9,
+  );
+  // Striped disc.
+  {
+    const dx = width * 0.36;
+    const dy = height * 0.3;
+    const r = height * 0.1;
+    c.strokeRing(dx, dy, r, 3 * s + 1, ink, 0.9);
+    for (let y = Math.floor(dy - r); y <= dy + r; y += 1) {
+      for (let x = Math.floor(dx - r); x <= dx + r; x += 1) {
+        if (
+          Math.hypot(x - dx, y - dy) < r &&
+          (x + y) % Math.max(6, Math.round(10 * s)) < 2
+        ) {
+          c.blendPixel(x, y, ink, 0.85);
+        }
+      }
+    }
+  }
+  // Dot grid patches.
+  const dotGap = Math.max(10, Math.round(14 * s));
+  for (let gy = height * 0.6; gy < height * 0.9; gy += dotGap) {
+    for (let gx = width * 0.1; gx < width * 0.28; gx += dotGap) {
+      fillDisc(c, gx, gy, 1.6 * s + 0.6, ink, 0.85);
+    }
+  }
+  for (let gy = height * 0.08; gy < height * 0.22; gy += dotGap) {
+    for (let gx = width * 0.86; gx < width * 0.98; gx += dotGap) {
+      fillDisc(c, gx, gy, 1.4 * s + 0.6, ink, 0.6);
+    }
+  }
+  // Black squiggles.
+  const squiggle = (x0, y0, len, amp, waves, angle, color, thick) => {
+    const pts = [];
+    for (let i = 0; i <= 80; i += 1) {
+      const t = i / 80;
+      const lx = t * len;
+      const ly = Math.sin(t * waves * Math.PI * 2) * amp;
+      pts.push([
+        x0 + lx * Math.cos(angle) - ly * Math.sin(angle),
+        y0 + lx * Math.sin(angle) + ly * Math.cos(angle),
+      ]);
+    }
+    strokePath(c, pts, color, 0.95, thick);
+  };
+  squiggle(
+    width * 0.42,
+    height * 0.52,
+    width * 0.18,
+    height * 0.03,
+    3,
+    -0.2,
+    ink,
+    Math.round(4 * s) + 1,
+  );
+  squiggle(
+    width * 0.72,
+    height * 0.48,
+    width * 0.14,
+    height * 0.025,
+    2.5,
+    0.5,
+    hot,
+    Math.round(4 * s) + 1,
+  );
+  squiggle(
+    width * 0.08,
+    height * 0.4,
+    width * 0.12,
+    height * 0.02,
+    2,
+    0.1,
+    teal,
+    Math.round(4 * s) + 1,
+  );
+  // Zig-zag bolt.
+  {
+    const pts = [];
+    for (let i = 0; i <= 8; i += 1) {
+      pts.push([
+        width * (0.44 + i * 0.022),
+        height * (0.8 + (i % 2 === 0 ? 0 : -0.05)),
+      ]);
+    }
+    strokePath(c, pts, ink, 0.92, Math.round(4 * s) + 1);
+  }
+  // Outlined triangle and plus signs.
+  strokePath(
+    c,
+    [
+      [width * 0.86, height * 0.42],
+      [width * 0.95, height * 0.58],
+      [width * 0.8, height * 0.6],
+      [width * 0.86, height * 0.42],
+    ],
+    ink,
+    0.9,
+    Math.round(3 * s) + 1,
+  );
+  for (const [px, py, col] of [
+    [0.3, 0.12, hot],
+    [0.55, 0.65, ink],
+    [0.94, 0.78, teal],
+    [0.2, 0.5, lilac],
+  ]) {
+    const L = height * 0.025;
+    c.drawLine(
+      width * px - L,
+      height * py,
+      width * px + L,
+      height * py,
+      col,
+      0.95,
+      Math.round(4 * s) + 1,
+    );
+    c.drawLine(
+      width * px,
+      height * py - L,
+      width * px,
+      height * py + L,
+      col,
+      0.95,
+      Math.round(4 * s) + 1,
+    );
+  }
+  // Confetti sticks.
+  const confetti = [ink, hot, teal, yellow, lilac];
+  for (let i = 0; i < 46; i += 1) {
+    const px = width * hash01(i * 4 + 6101);
+    const py = height * hash01(i * 4 + 6102);
+    const a = hash01(i * 4 + 6103) * Math.PI;
+    const L = height * (0.012 + hash01(i * 4 + 6104) * 0.014);
+    c.drawLine(
+      px - Math.cos(a) * L,
+      py - Math.sin(a) * L,
+      px + Math.cos(a) * L,
+      py + Math.sin(a) * L,
+      confetti[i % confetti.length],
+      0.9,
+      Math.round(3 * s) + 1,
+    );
+  }
+  return c;
+}
+
+function paintDunhuangMural(width, height) {
+  const c = new Canvas(width, height);
+  const ochreLight = hexToRgb("#c79a64");
+  const ochreDeep = hexToRgb("#8f5f35");
+  const plaster = hexToRgb("#e6d0a6");
+  c.fill((u, v) => {
+    const n = fbm2(u * 6, v * 4, 31);
+    const base = mixRgb(ochreLight, ochreDeep, v * 0.55 + (n - 0.5) * 0.7);
+    const flake = fbm2(u * 22, v * 14, 47);
+    return flake > 0.68 ? mixRgb(base, plaster, (flake - 0.68) * 1.8) : base;
+  });
+  const malachite = hexToRgb("#3f9a85");
+  const lapis = hexToRgb("#24548c");
+  const cinnabar = hexToRgb("#b0402c");
+  const cream = hexToRgb("#f3e3c2");
+  const gold = hexToRgb("#e2b65c");
+  const umber = hexToRgb("#4a2c18");
+  // Decorative top/bottom borders with lozenge (diamond) repeats.
+  const band = (y0, y1) => {
+    fillRectAlpha(c, 0, y0, width, y1, lapis, 0.55);
+    c.drawLine(0, y0, width, y0, cream, 0.6, 2);
+    c.drawLine(0, y1, width, y1, cream, 0.6, 2);
+    const mid = (y0 + y1) / 2;
+    const half = (y1 - y0) * 0.36;
+    for (let x = 0, i = 0; x < width + half * 2; x += half * 2.6, i += 1) {
+      c.fillPolygon(
+        [
+          [x, mid - half],
+          [x + half, mid],
+          [x, mid + half],
+          [x - half, mid],
+        ],
+        i % 2 ? malachite : cinnabar,
+        0.85,
+      );
+      fillDisc(c, x, mid, half * 0.28, cream, 0.9);
+    }
+  };
+  band(0, height * 0.06);
+  band(height * 0.94, height);
+  // Lotus caisson (zaojing) roundel.
+  const zx = width * 0.73;
+  const zy = height * 0.43;
+  const R = height * 0.3;
+  c.fillPolygon(
+    [
+      [zx - R, zy - R],
+      [zx + R, zy - R],
+      [zx + R, zy + R],
+      [zx - R, zy + R],
+    ],
+    lapis,
+    0.88,
+  );
+  c.fillPolygon(
+    [
+      [zx, zy - R],
+      [zx + R, zy],
+      [zx, zy + R],
+      [zx - R, zy],
+    ],
+    malachite,
+    0.9,
+  );
+  strokePath(
+    c,
+    [
+      [zx - R, zy - R],
+      [zx + R, zy - R],
+      [zx + R, zy + R],
+      [zx - R, zy + R],
+      [zx - R, zy - R],
+    ],
+    cream,
+    0.7,
+    2,
+  );
+  strokePath(
+    c,
+    [
+      [zx, zy - R],
+      [zx + R, zy],
+      [zx, zy + R],
+      [zx - R, zy],
+      [zx, zy - R],
+    ],
+    cream,
+    0.6,
+    2,
+  );
+  fillDisc(c, zx, zy, R * 0.66, umber, 0.55);
+  c.strokeRing(zx, zy, R * 0.66, 2, gold, 0.85);
+  // Pearl roundel string.
+  for (let i = 0; i < 28; i += 1) {
+    const a = (i / 28) * Math.PI * 2;
+    fillDisc(
+      c,
+      zx + Math.cos(a) * R * 0.6,
+      zy + Math.sin(a) * R * 0.6,
+      R * 0.03,
+      cream,
+      0.92,
+    );
+  }
+  // Two rings of lotus petals.
+  for (let i = 0; i < 12; i += 1) {
+    const a = (i / 12) * Math.PI * 2;
+    c.softEllipse(
+      zx + Math.cos(a) * R * 0.38,
+      zy + Math.sin(a) * R * 0.38,
+      R * 0.15,
+      R * 0.07,
+      a,
+      cream,
+      0.92,
+    );
+  }
+  for (let i = 0; i < 8; i += 1) {
+    const a = (i / 8) * Math.PI * 2 + Math.PI / 8;
+    c.softEllipse(
+      zx + Math.cos(a) * R * 0.22,
+      zy + Math.sin(a) * R * 0.22,
+      R * 0.11,
+      R * 0.055,
+      a,
+      cinnabar,
+      0.95,
+    );
+  }
+  fillDisc(c, zx, zy, R * 0.1, gold, 0.95);
+  fillDisc(c, zx, zy, R * 0.045, cinnabar, 0.95);
+  // Auspicious cloud clusters.
+  const cloud = (cx, cy, size, tint) => {
+    const puffs = [
+      [0, 0, 1],
+      [-1.1, 0.25, 0.7],
+      [1.05, 0.2, 0.75],
+      [0.3, -0.55, 0.6],
+    ];
+    for (const [ox, oy, k] of puffs)
+      fillDisc(c, cx + ox * size, cy + oy * size, size * k, tint, 0.75);
+    for (const [ox, oy, k] of puffs)
+      c.strokeRing(
+        cx + ox * size,
+        cy + oy * size,
+        size * k * 0.55,
+        1.5,
+        lapis,
+        0.65,
+      );
+    c.drawLine(
+      cx - size * 1.8,
+      cy + size * 0.85,
+      cx + size * 1.9,
+      cy + size * 0.85,
+      lapis,
+      0.5,
+      2,
+    );
+  };
+  cloud(width * 0.34, height * 0.19, height * 0.055, cream);
+  cloud(width * 0.13, height * 0.72, height * 0.05, malachite);
+  cloud(width * 0.48, height * 0.8, height * 0.042, cream);
+  cloud(width * 0.92, height * 0.86, height * 0.036, cream);
+  // Flowing apsara ribbons.
+  const ribbon = (y0, amp, phase, color, thick, x0, x1) => {
+    for (let k = 0; k < thick; k += 1) {
+      const pts = [];
+      for (let i = 0; i <= 120; i += 1) {
+        const t = i / 120;
+        const x = width * (x0 + (x1 - x0) * t);
+        const taper = Math.sin(Math.PI * t);
+        const y =
+          height * y0 +
+          Math.sin(t * Math.PI * 2.4 + phase) * height * amp +
+          (k - thick / 2) * taper * 0.9;
+        pts.push([x, y]);
+      }
+      strokePath(c, pts, color, 0.75, 1);
+    }
+  };
+  ribbon(
+    0.45,
+    0.07,
+    0.2,
+    cinnabar,
+    Math.max(4, Math.round(height / 60)),
+    0.0,
+    0.55,
+  );
+  ribbon(
+    0.52,
+    0.06,
+    1.4,
+    malachite,
+    Math.max(3, Math.round(height / 80)),
+    0.04,
+    0.5,
+  );
+  ribbon(
+    0.36,
+    0.05,
+    2.6,
+    cream,
+    Math.max(2, Math.round(height / 120)),
+    0.1,
+    0.48,
+  );
+  // Halo of a (suggested) flying apsara.
+  c.strokeRing(width * 0.27, height * 0.44, height * 0.055, 2, gold, 0.75);
+  fillDisc(c, width * 0.27, height * 0.44, height * 0.05, malachite, 0.35);
+  // Hairline cracks.
+  for (let k = 0; k < 7; k += 1) {
+    let x = width * hash01(k + 7101);
+    let y = height * hash01(k + 7102);
+    let a = hash01(k + 7103) * Math.PI * 2;
+    for (let i = 0; i < 60; i += 1) {
+      a += (hash01(k * 100 + i + 7200) - 0.5) * 0.9;
+      const nx = x + Math.cos(a) * 3;
+      const ny = y + Math.sin(a) * 3;
+      c.drawLine(x, y, nx, ny, umber, 0.28, 1);
+      x = nx;
+      y = ny;
+    }
+  }
+  return c;
+}
+
+function paintBlueprintDraft(width, height) {
+  const c = new Canvas(width, height);
+  const deep = hexToRgb("#0b2a52");
+  const bright = hexToRgb("#13457f");
+  c.fill((u, v) => {
+    const d = Math.hypot(u - 0.62, v - 0.45);
+    const base = mixRgb(bright, deep, Math.min(1, d * 1.3));
+    const mottle = (fbm2(u * 8, v * 5, 91) - 0.5) * 14;
+    return [base[0] + mottle * 0.4, base[1] + mottle * 0.6, base[2] + mottle];
+  });
+  const white = hexToRgb("#eef5ff");
+  const yellow = hexToRgb("#ffd25a");
+  const minor = Math.max(8, Math.round(height / 50));
+  for (let x = 0, i = 0; x < width; x += minor, i += 1) {
+    c.drawLine(x, 0, x, height, white, i % 5 === 0 ? 0.12 : 0.05, 1);
+  }
+  for (let y = 0, i = 0; y < height; y += minor, i += 1) {
+    c.drawLine(0, y, width, y, white, i % 5 === 0 ? 0.12 : 0.05, 1);
+  }
+  // Main gear schematic.
+  const gx = width * 0.64;
+  const gy = height * 0.46;
+  const R = height * 0.27;
+  const gear = gearPolygon(gx, gy, R, 18, R * 0.12, 0.08);
+  strokePath(c, [...gear, gear[0]], white, 0.85, 2);
+  c.strokeRing(gx, gy, R * 0.62, 2, white, 0.75);
+  c.strokeRing(gx, gy, R * 0.22, 2, white, 0.85);
+  dashedRing(c, gx, gy, R * 0.94, 36, white, 0.35, 1);
+  for (let i = 0; i < 6; i += 1) {
+    const a = (i / 6) * Math.PI * 2 + Math.PI / 6;
+    c.strokeRing(
+      gx + Math.cos(a) * R * 0.42,
+      gy + Math.sin(a) * R * 0.42,
+      R * 0.07,
+      1.5,
+      white,
+      0.75,
+    );
+  }
+  // Keyway.
+  strokePath(
+    c,
+    [
+      [gx - R * 0.05, gy - R * 0.22],
+      [gx - R * 0.05, gy - R * 0.3],
+      [gx + R * 0.05, gy - R * 0.3],
+      [gx + R * 0.05, gy - R * 0.22],
+    ],
+    white,
+    0.85,
+    2,
+  );
+  // Dash-dot centre lines.
+  const dashLine = (x0, y0, x1, y1, color, alpha) => {
+    const len = Math.hypot(x1 - x0, y1 - y0);
+    const segs = Math.floor(len / 10);
+    for (let i = 0; i < segs; i += 1) {
+      if (i % 3 === 2) continue;
+      const t0 = i / segs;
+      const t1 = (i + 0.75) / segs;
+      c.drawLine(
+        x0 + (x1 - x0) * t0,
+        y0 + (y1 - y0) * t0,
+        x0 + (x1 - x0) * t1,
+        y0 + (y1 - y0) * t1,
+        color,
+        alpha,
+        1,
+      );
+    }
+  };
+  dashLine(gx - R * 1.2, gy, gx + R * 1.2, gy, white, 0.5);
+  dashLine(gx, gy - R * 1.2, gx, gy + R * 1.2, white, 0.5);
+  // Meshing pinion.
+  const px = gx + R * 1.42;
+  const py = gy + R * 0.62;
+  const r2 = R * 0.52;
+  const pinion = gearPolygon(px, py, r2, 11, r2 * 0.2, 0.3);
+  strokePath(c, [...pinion, pinion[0]], white, 0.7, 2);
+  c.strokeRing(px, py, r2 * 0.3, 1.5, white, 0.7);
+  // Dimension lines with arrowheads.
+  const arrow = (x, y, dir) => {
+    const s = height * 0.018;
+    c.fillPolygon(
+      [
+        [x, y],
+        [x - dir * s, y - s * 0.4],
+        [x - dir * s, y + s * 0.4],
+      ],
+      white,
+      0.85,
+    );
+  };
+  const dimY = gy + R * 1.25;
+  c.drawLine(gx - R, gy + R * 0.2, gx - R, dimY + 6, white, 0.45, 1);
+  c.drawLine(gx + R, gy + R * 0.2, gx + R, dimY + 6, white, 0.45, 1);
+  c.drawLine(gx - R, dimY, gx + R, dimY, white, 0.75, 1);
+  arrow(gx - R, dimY, -1);
+  arrow(gx + R, dimY, 1);
+  fillRectAlpha(
+    c,
+    gx - R * 0.16,
+    dimY - height * 0.03,
+    gx + R * 0.16,
+    dimY - height * 0.012,
+    yellow,
+    0.75,
+  );
+  const dimX = gx - R * 1.3;
+  c.drawLine(dimX, gy - R, dimX, gy + R, white, 0.75, 1);
+  c.drawLine(dimX - 6, gy - R, gx - R * 0.2, gy - R, white, 0.35, 1);
+  c.drawLine(dimX - 6, gy + R, gx - R * 0.2, gy + R, white, 0.35, 1);
+  c.fillPolygon(
+    [
+      [dimX, gy - R],
+      [dimX - height * 0.007, gy - R + height * 0.018],
+      [dimX + height * 0.007, gy - R + height * 0.018],
+    ],
+    white,
+    0.85,
+  );
+  c.fillPolygon(
+    [
+      [dimX, gy + R],
+      [dimX - height * 0.007, gy + R - height * 0.018],
+      [dimX + height * 0.007, gy + R - height * 0.018],
+    ],
+    white,
+    0.85,
+  );
+  // Isometric cube sketch.
+  const ix = width * 0.3;
+  const iy = height * 0.26;
+  const e = height * 0.08;
+  const cos30 = Math.cos(Math.PI / 6);
+  const top = [
+    [ix, iy - e],
+    [ix + e * cos30, iy - e / 2],
+    [ix, iy],
+    [ix - e * cos30, iy - e / 2],
+  ];
+  strokePath(c, [...top, top[0]], white, 0.7, 1.5);
+  c.drawLine(
+    ix - e * cos30,
+    iy - e / 2,
+    ix - e * cos30,
+    iy + e / 2,
+    white,
+    0.7,
+    1.5,
+  );
+  c.drawLine(
+    ix + e * cos30,
+    iy - e / 2,
+    ix + e * cos30,
+    iy + e / 2,
+    white,
+    0.7,
+    1.5,
+  );
+  c.drawLine(ix, iy, ix, iy + e, white, 0.7, 1.5);
+  strokePath(
+    c,
+    [
+      [ix - e * cos30, iy + e / 2],
+      [ix, iy + e],
+      [ix + e * cos30, iy + e / 2],
+    ],
+    white,
+    0.7,
+    1.5,
+  );
+  dashedRing(c, ix, iy, e * 1.5, 18, white, 0.28, 1);
+  // Title block (bottom right) with faux lettering.
+  const tx0 = width * 0.72;
+  const ty0 = height * 0.83;
+  const tx1 = width * 0.97;
+  const ty1 = height * 0.96;
+  strokePath(
+    c,
+    [
+      [tx0, ty0],
+      [tx1, ty0],
+      [tx1, ty1],
+      [tx0, ty1],
+      [tx0, ty0],
+    ],
+    white,
+    0.8,
+    2,
+  );
+  c.drawLine(tx0, (ty0 + ty1) / 2, tx1, (ty0 + ty1) / 2, white, 0.55, 1);
+  c.drawLine(
+    tx0 + (tx1 - tx0) * 0.62,
+    ty0,
+    tx0 + (tx1 - tx0) * 0.62,
+    ty1,
+    white,
+    0.55,
+    1,
+  );
+  for (let row = 0; row < 2; row += 1) {
+    const ry = ty0 + (ty1 - ty0) * (0.25 + row * 0.5);
+    for (let i = 0; i < 9; i += 1) {
+      const lx = tx0 + 6 + i * ((tx1 - tx0) * 0.06);
+      if (hash01(row * 20 + i + 8101) < 0.2) continue;
+      c.drawLine(lx, ry, lx + (tx1 - tx0) * 0.04, ry, white, 0.6, 2);
+    }
+  }
+  fillRectAlpha(
+    c,
+    tx0 + (tx1 - tx0) * 0.68,
+    ty0 + 4,
+    tx1 - 6,
+    (ty0 + ty1) / 2 - 4,
+    yellow,
+    0.55,
+  );
+  // Registration crosses.
+  for (const [rx, ry] of [
+    [0.06, 0.08],
+    [0.94, 0.08],
+    [0.06, 0.92],
+  ]) {
+    const L = height * 0.025;
+    c.drawLine(
+      width * rx - L,
+      height * ry,
+      width * rx + L,
+      height * ry,
+      white,
+      0.6,
+      1,
+    );
+    c.drawLine(
+      width * rx,
+      height * ry - L,
+      width * rx,
+      height * ry + L,
+      white,
+      0.6,
+      1,
+    );
+    c.strokeRing(width * rx, height * ry, L * 0.55, 1, white, 0.6);
+  }
+  return c;
+}
+
+function paintAmberCrt(width, height) {
+  const c = new Canvas(width, height);
+  const core = hexToRgb("#2c1a04");
+  const edge = hexToRgb("#060300");
+  c.fill((u, v) => {
+    const d = Math.hypot((u - 0.5) * 1.15, v - 0.5);
+    return mixRgb(core, edge, smoothstep(0.15, 0.78, d));
+  });
+  const amber = hexToRgb("#ffb000");
+  const hot = hexToRgb("#ffd27a");
+  c.radialGlow(width * 0.55, height * 0.45, height * 0.75, amber, 0.1, 1.6);
+  // Faux terminal text: glyph cells per line, indented like code.
+  const lineH = Math.max(9, Math.round(height / 30));
+  const glyphW = Math.max(4, Math.round(lineH * 0.55));
+  let cursorAt = null;
+  for (let row = 0, y = height * 0.1; y < height * 0.88; row += 1, y += lineH) {
+    if (hash01(row + 9101) < 0.16) continue;
+    const indent = Math.floor(hash01(row + 9102) * 4) * 2;
+    const len = 8 + Math.floor(hash01(row + 9103) * 46);
+    const startX = width * 0.06 + indent * glyphW;
+    const bright = 0.18 + hash01(row + 9104) * 0.22;
+    for (let i = 0; i < len; i += 1) {
+      if (hash01(row * 97 + i + 9200) < 0.17) continue;
+      const gx = startX + i * glyphW * 1.15;
+      if (gx > width * 0.94) break;
+      const gh = lineH * (0.45 + hash01(row * 97 + i + 9300) * 0.25);
+      fillRectAlpha(
+        c,
+        gx,
+        y + lineH - gh - 2,
+        gx + glyphW,
+        y + lineH - 2,
+        amber,
+        bright,
+      );
+    }
+    if (y > height * 0.68 && !cursorAt) {
+      cursorAt = [
+        Math.min(startX + len * glyphW * 1.15 + glyphW, width * 0.5),
+        y,
+      ];
+    }
+  }
+  // TUI window frame on the right.
+  const fx0 = width * 0.56;
+  const fy0 = height * 0.16;
+  const fx1 = width * 0.93;
+  const fy1 = height * 0.62;
+  fillRectAlpha(c, fx0, fy0, fx1, fy1, edge, 0.82);
+  for (const inset of [0, 4]) {
+    strokePath(
+      c,
+      [
+        [fx0 + inset, fy0 + inset],
+        [fx1 - inset, fy0 + inset],
+        [fx1 - inset, fy1 - inset],
+        [fx0 + inset, fy1 - inset],
+        [fx0 + inset, fy0 + inset],
+      ],
+      amber,
+      0.55,
+      1,
+    );
+  }
+  fillRectAlpha(c, fx0 + 4, fy0 + 4, fx1 - 4, fy0 + lineH + 4, amber, 0.55);
+  // Bar chart inside the window.
+  for (let i = 0; i < 9; i += 1) {
+    const bh = (fy1 - fy0) * (0.15 + hash01(i + 9401) * 0.55);
+    const bx = fx0 + 14 + i * ((fx1 - fx0 - 28) / 9);
+    fillRectAlpha(
+      c,
+      bx,
+      fy1 - 10 - bh,
+      bx + (fx1 - fx0) * 0.06,
+      fy1 - 10,
+      amber,
+      0.4,
+    );
+  }
+  // Glowing block cursor.
+  const [cx, cy] = cursorAt ?? [width * 0.4, height * 0.66];
+  c.radialGlow(cx + glyphW, cy + lineH / 2, lineH * 4, hot, 0.4, 2);
+  fillRectAlpha(
+    c,
+    cx,
+    cy - lineH * 0.2,
+    cx + glyphW * 2,
+    cy + lineH,
+    hot,
+    0.95,
+  );
+  // Scanlines + phosphor dot triads.
+  for (let y = 0; y < height; y += 1) {
+    if (y % 3 === 2) {
+      for (let x = 0; x < width; x += 1) c.blendPixel(x, y, [0, 0, 0], 0.42);
+    }
+  }
+  // Curved CRT bezel with a soft rounded-rect mask.
+  const inset = Math.min(width, height) * 0.03;
+  const rr = Math.min(width, height) * 0.09;
+  const bezel = hexToRgb("#050302");
+  for (let y = 0; y < height; y += 1) {
+    for (let x = 0; x < width; x += 1) {
+      const qx = Math.max(
+        Math.abs(x - width / 2) - (width / 2 - inset - rr),
+        0,
+      );
+      const qy = Math.max(
+        Math.abs(y - height / 2) - (height / 2 - inset - rr),
+        0,
+      );
+      const outside = Math.hypot(qx, qy) - rr;
+      if (outside > -6)
+        c.blendPixel(x, y, bezel, Math.min(1, (outside + 6) / 8));
+    }
+  }
+  // Glass reflection.
+  c.softEllipse(
+    width * 0.26,
+    height * 0.2,
+    width * 0.22,
+    height * 0.08,
+    -0.25,
+    [255, 240, 210],
+    0.05,
+  );
+  return c;
+}
+
+function paintSteampunkBrass(width, height) {
+  const c = new Canvas(width, height);
+  const walnut = hexToRgb("#24170d");
+  const dark = hexToRgb("#0e0905");
+  c.fill((u, v, x, y) => {
+    const grain = Math.sin(
+      x * 0.035 + Math.sin(y * 0.021) * 3.2 + fbm2(u * 3, v * 6, 13) * 6,
+    );
+    const base = mixRgb(walnut, dark, v * 0.5 + Math.abs(u - 0.6) * 0.5);
+    const k = grain * 5;
+    return [base[0] + k, base[1] + k * 0.7, base[2] + k * 0.4];
+  });
+  const brass = hexToRgb("#c98b3a");
+  const brassLight = hexToRgb("#f0c27a");
+  const brassDark = hexToRgb("#7a5124");
+  const copper = hexToRgb("#b8693a");
+  const verdigris = hexToRgb("#6fc3b2");
+  const shadow = hexToRgb("#0a0603");
+  const drawGear = (cx, cy, r, teeth, rot, tint) => {
+    c.fillPolygon(
+      gearPolygon(cx + r * 0.05, cy + r * 0.07, r, teeth, r * 0.13, rot),
+      shadow,
+      0.55,
+    );
+    c.fillPolygon(gearPolygon(cx, cy, r, teeth, r * 0.13, rot), tint, 0.95);
+    c.radialGlow(cx - r * 0.35, cy - r * 0.35, r * 1.1, brassLight, 0.32, 2);
+    fillDisc(c, cx, cy, r * 0.7, brassDark, 0.55);
+    fillDisc(c, cx, cy, r * 0.62, shadow, 0.82);
+    for (let i = 0; i < 6; i += 1) {
+      const a = rot + (i / 6) * Math.PI * 2;
+      c.drawLine(
+        cx,
+        cy,
+        cx + Math.cos(a) * r * 0.64,
+        cy + Math.sin(a) * r * 0.64,
+        tint,
+        0.95,
+        Math.max(3, r * 0.1),
+      );
+    }
+    c.strokeRing(cx, cy, r * 0.66, Math.max(2, r * 0.06), tint, 0.95);
+    fillDisc(c, cx, cy, r * 0.2, tint, 0.98);
+    c.strokeRing(cx, cy, r * 0.2, 1.5, brassDark, 0.9);
+    fillDisc(c, cx, cy, r * 0.07, shadow, 0.9);
+  };
+  drawGear(width * 0.77, height * 0.4, height * 0.29, 22, 0.05, brass);
+  drawGear(width * 0.53, height * 0.68, height * 0.16, 13, 0.2, copper);
+  drawGear(width * 0.95, height * 0.84, height * 0.13, 11, 0.1, brass);
+  drawGear(width * 0.58, height * 0.2, height * 0.08, 9, 0.3, brassDark);
+  // Copper pipes with flanges and rivets.
+  const pipeH = (y, x0, x1, t) => {
+    for (let yy = Math.floor(y - t / 2); yy <= y + t / 2; yy += 1) {
+      const k = 1 - Math.abs(yy - y) / (t / 2);
+      const col = mixRgb(brassDark, brassLight, k * k);
+      for (let x = Math.max(0, Math.floor(x0)); x < Math.min(width, x1); x += 1)
+        c.blendPixel(x, yy, mixRgb(col, copper, 0.45), 0.95);
+    }
+  };
+  const pipeV = (x, y0, y1, t) => {
+    for (let xx = Math.floor(x - t / 2); xx <= x + t / 2; xx += 1) {
+      const k = 1 - Math.abs(xx - x) / (t / 2);
+      const col = mixRgb(brassDark, brassLight, k * k);
+      for (
+        let y = Math.max(0, Math.floor(y0));
+        y < Math.min(height, y1);
+        y += 1
+      )
+        c.blendPixel(xx, y, mixRgb(col, copper, 0.45), 0.95);
+    }
+  };
+  const pt = height * 0.04;
+  pipeH(height * 0.9, 0, width, pt);
+  pipeV(width * 0.32, 0, height * 0.9, pt);
+  pipeH(height * 0.12, width * 0.32, width * 0.5, pt * 0.7);
+  for (const [fx, fy, vertical] of [
+    [0.32, 0.9, false],
+    [0.15, 0.9, false],
+    [0.32, 0.5, true],
+    [0.45, 0.12, false],
+    [0.7, 0.9, false],
+  ]) {
+    const x = width * fx;
+    const y = height * fy;
+    const w = vertical ? pt * 1.5 : pt * 0.5;
+    const h = vertical ? pt * 0.5 : pt * 1.5;
+    fillRectAlpha(c, x - w / 2, y - h / 2, x + w / 2, y + h / 2, brass, 0.95);
+    for (const s of [-1, 1]) {
+      fillDisc(
+        c,
+        vertical ? x + s * w * 0.35 : x,
+        vertical ? y : y + s * h * 0.35,
+        1.6,
+        brassLight,
+        0.95,
+      );
+    }
+  }
+  // Pressure gauge.
+  const gx = width * 0.17;
+  const gy = height * 0.32;
+  const gr = height * 0.11;
+  fillDisc(c, gx + 3, gy + 4, gr, shadow, 0.6);
+  fillDisc(c, gx, gy, gr, brass, 0.95);
+  c.radialGlow(gx - gr * 0.4, gy - gr * 0.4, gr, brassLight, 0.4, 2);
+  fillDisc(c, gx, gy, gr * 0.8, hexToRgb("#e9dcc0"), 0.95);
+  for (let i = 0; i <= 10; i += 1) {
+    const a = Math.PI * 0.75 + (i / 10) * Math.PI * 1.5;
+    const r0 = gr * (i % 5 === 0 ? 0.55 : 0.64);
+    c.drawLine(
+      gx + Math.cos(a) * r0,
+      gy + Math.sin(a) * r0,
+      gx + Math.cos(a) * gr * 0.74,
+      gy + Math.sin(a) * gr * 0.74,
+      shadow,
+      0.85,
+      1,
+    );
+  }
+  fillDisc(
+    c,
+    gx,
+    gy,
+    gr * 0.8,
+    hexToRgb("#b0402c"),
+    0.25,
+    Math.PI * 1.95,
+    Math.PI * 2.25,
+  );
+  const na = Math.PI * 1.85;
+  c.drawLine(
+    gx,
+    gy,
+    gx + Math.cos(na) * gr * 0.66,
+    gy + Math.sin(na) * gr * 0.66,
+    hexToRgb("#b0402c"),
+    0.95,
+    2,
+  );
+  fillDisc(c, gx, gy, gr * 0.08, shadow, 0.95);
+  // Verdigris patina accents and riveted plate.
+  for (let i = 0; i < 14; i += 1) {
+    const x = width * (0.04 + i * 0.02);
+    fillDisc(c, x, height * 0.56, 2, brassLight, 0.6);
+  }
+  c.drawLine(
+    width * 0.03,
+    height * 0.54,
+    width * 0.3,
+    height * 0.54,
+    brassDark,
+    0.8,
+    2,
+  );
+  c.drawLine(
+    width * 0.03,
+    height * 0.58,
+    width * 0.3,
+    height * 0.58,
+    brassDark,
+    0.8,
+    2,
+  );
+  c.radialGlow(width * 0.53, height * 0.68, height * 0.1, verdigris, 0.12, 2);
+  // Rising steam puffs.
+  for (let i = 0; i < 26; i += 1) {
+    const sx = width * (0.15 + (i % 4) * 0.19 + hash01(i + 9601) * 0.05);
+    const sy = height * (0.86 - hash01(i + 9602) * 0.5);
+    const sr = height * (0.03 + hash01(i + 9603) * 0.05);
+    c.softEllipse(
+      sx,
+      sy,
+      sr * 1.4,
+      sr,
+      hash01(i + 9604),
+      [230, 222, 210],
+      0.07 + hash01(i + 9605) * 0.07,
+    );
+  }
+  // Warm lamp glow and vignette.
+  c.radialGlow(
+    width * 0.62,
+    height * 0.3,
+    height * 0.7,
+    hexToRgb("#ffb35c"),
+    0.1,
+    2,
+  );
+  for (let y = 0; y < height; y += 1) {
+    for (let x = 0; x < width; x += 1) {
+      const d = Math.hypot(x / width - 0.55, y / height - 0.5);
+      if (d > 0.45) c.blendPixel(x, y, shadow, Math.min(0.6, (d - 0.45) * 1.6));
+    }
+  }
+  return c;
+}
+
+function paintCosmicNebula(width, height) {
+  const c = new Canvas(width, height);
+  const top = hexToRgb("#05050f");
+  const mid = hexToRgb("#0c0a24");
+  const magenta = hexToRgb("#c2449e");
+  const teal = hexToRgb("#2fb3c8");
+  const violet = hexToRgb("#6f4fd8");
+  c.fill((u, v) => {
+    const base = mixRgb(top, mid, smoothstep(0, 1, v * 0.8 + u * 0.2));
+    const band = Math.exp(-(((v - 0.25 - u * 0.45) / 0.28) ** 2));
+    const n = fbm2(u * 3.2, v * 2.2, 211, 5);
+    const n2 = fbm2(u * 5 + 3, v * 4 + 1, 307, 4);
+    const density = Math.max(0, (n - 0.38) * 2.1) * band;
+    const hue = mixRgb(
+      mixRgb(violet, magenta, smoothstep(0.35, 0.7, n2)),
+      teal,
+      smoothstep(0.55, 0.85, u + n2 * 0.4 - 0.3),
+    );
+    const dust = smoothstep(0.62, 0.8, fbm2(u * 9, v * 6, 401)) * band * 0.5;
+    const lit = mixRgb(base, hue, Math.min(0.85, density * 1.1));
+    return mixRgb(lit, [2, 2, 8], dust);
+  });
+  // Starfield.
+  const starCount = Math.round((width * height) / 520);
+  for (let i = 0; i < starCount; i += 1) {
+    const x = Math.floor(width * hash01(i * 3 + 9801));
+    const y = Math.floor(height * hash01(i * 3 + 9802));
+    const b = hash01(i * 3 + 9803);
+    const tint =
+      b > 0.92 ? [255, 214, 170] : b > 0.8 ? [180, 210, 255] : [235, 235, 255];
+    c.blendPixel(x, y, tint, 0.25 + b * 0.7);
+  }
+  for (let i = 0; i < 40; i += 1) {
+    const x = width * hash01(i * 3 + 9901);
+    const y = height * hash01(i * 3 + 9902);
+    const r = 1 + hash01(i * 3 + 9903) * 2.2;
+    c.radialGlow(x, y, r * 4, [210, 220, 255], 0.35, 2);
+    c.softEllipse(x, y, r * 0.6, r * 0.6, 0, [255, 255, 255], 0.9);
+  }
+  for (let i = 0; i < 7; i += 1) {
+    drawSparkle(
+      c,
+      width * (0.08 + hash01(i + 9951) * 0.6),
+      height * (0.06 + hash01(i + 9952) * 0.7),
+      height * (0.012 + hash01(i + 9953) * 0.012),
+      [240, 236, 255],
+      0.85,
+    );
+  }
+  // Comet.
+  const hx = width * 0.36;
+  const hy = height * 0.2;
+  for (let i = 0; i < 40; i += 1) {
+    const t = i / 40;
+    c.softEllipse(
+      hx - t * width * 0.22,
+      hy - t * height * 0.12,
+      height * (0.012 - t * 0.008) + 1,
+      height * (0.006 - t * 0.004) + 0.8,
+      0.5,
+      [190, 240, 255],
+      0.35 * (1 - t),
+    );
+  }
+  c.radialGlow(hx, hy, height * 0.04, [200, 245, 255], 0.6, 2);
+  // Ringed gas giant.
+  const px = width * 0.8;
+  const py = height * 0.7;
+  const pr = height * 0.16;
+  const tilt = -0.32;
+  const ringPass = (front) => {
+    const cos = Math.cos(tilt);
+    const sin = Math.sin(tilt);
+    const outer = pr * 2.2;
+    for (
+      let y = Math.max(0, Math.floor(py - outer));
+      y < Math.min(height, py + outer);
+      y += 1
+    ) {
+      for (
+        let x = Math.max(0, Math.floor(px - outer));
+        x < Math.min(width, px + outer);
+        x += 1
+      ) {
+        const dx = x - px;
+        const dy = y - py;
+        const rx = dx * cos + dy * sin;
+        const ry = (-dx * sin + dy * cos) / 0.26;
+        const d = Math.hypot(rx, ry) / pr;
+        if (d < 1.35 || d > 2.15) continue;
+        if (front !== ry > 0) continue;
+        if (!front && Math.hypot(dx, dy) < pr) continue;
+        const stripe = 0.55 + 0.45 * Math.sin(d * 38);
+        const gap = d > 1.72 && d < 1.78 ? 0.15 : 1;
+        c.blendPixel(
+          x,
+          y,
+          mixRgb([226, 196, 160], [160, 140, 210], (d - 1.35) / 0.8),
+          0.6 * stripe * gap,
+        );
+      }
+    }
+  };
+  ringPass(false);
+  for (
+    let y = Math.max(0, Math.floor(py - pr));
+    y < Math.min(height, py + pr);
+    y += 1
+  ) {
+    for (
+      let x = Math.max(0, Math.floor(px - pr));
+      x < Math.min(width, px + pr);
+      x += 1
+    ) {
+      const dx = (x - px) / pr;
+      const dy = (y - py) / pr;
+      const rr = dx * dx + dy * dy;
+      if (rr > 1) continue;
+      const lat = dy * Math.cos(tilt) - dx * Math.sin(tilt);
+      const bands =
+        0.5 + 0.5 * Math.sin(lat * 14 + fbm2(dx * 3, dy * 3, 503) * 3);
+      const body = mixRgb([214, 150, 120], [120, 84, 170], bands);
+      const nz = Math.sqrt(1 - rr);
+      const light = Math.max(0, -dx * 0.55 - dy * 0.45 + nz * 0.7);
+      const shaded = mixRgb([6, 4, 14], body, Math.min(1, 0.15 + light * 1.05));
+      c.blendPixel(x, y, shaded, Math.min(1, (1 - rr) * 40));
+    }
+  }
+  ringPass(true);
+  c.radialGlow(px, py, pr * 1.35, [190, 150, 255], 0.12, 1.5);
+  // Small moon.
+  const mx = width * 0.6;
+  const my = height * 0.34;
+  const mr = height * 0.032;
+  for (let y = Math.floor(my - mr); y <= my + mr; y += 1) {
+    for (let x = Math.floor(mx - mr); x <= mx + mr; x += 1) {
+      const dx = (x - mx) / mr;
+      const dy = (y - my) / mr;
+      const rr = dx * dx + dy * dy;
+      if (rr > 1) continue;
+      const light = Math.max(0, -dx * 0.6 - dy * 0.4 + Math.sqrt(1 - rr) * 0.6);
+      c.blendPixel(x, y, mixRgb([10, 10, 20], [210, 205, 225], light), 0.95);
+    }
+  }
+  return c;
+}
+
 function paintGenericPreview(width, height, swatches) {
   const c = new Canvas(width, height);
   const [bg, panel, text, accent, status] = swatches.map(hexToRgb);
@@ -3480,6 +5044,14 @@ const PAINTERS = {
   "old-town-water": paintOldTownWater,
   "parisian-morning": paintParisianMorning,
   "harbor-dusk": paintHarborDusk,
+  "bauhaus-grid": paintBauhausGrid,
+  "art-deco-noir": paintArtDecoNoir,
+  "memphis-pop": paintMemphisPop,
+  "dunhuang-mural": paintDunhuangMural,
+  "blueprint-draft": paintBlueprintDraft,
+  "amber-crt": paintAmberCrt,
+  "steampunk-brass": paintSteampunkBrass,
+  "cosmic-nebula": paintCosmicNebula,
 };
 
 // ---------------------------------------------------------------------------

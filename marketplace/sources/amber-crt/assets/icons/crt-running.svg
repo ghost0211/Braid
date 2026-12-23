@@ -1,0 +1,5 @@
+<svg viewBox="0 0 24 24" fill="none">
+  <rect x="3" y="9" width="4" height="6" fill="currentColor"/>
+  <rect x="10" y="9" width="4" height="6" fill="#ffb000" fill-opacity="0.7"/>
+  <rect x="17" y="9" width="4" height="6" fill="#ffb000" fill-opacity="0.35"/>
+</svg>

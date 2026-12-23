@@ -37,6 +37,14 @@ Official static catalog consumed by Braid's online community skin store
 | `old-town-water` | Canal old town with stone bridge | Dark + Light | Whitewashed houses, arched bridge, willows and lantern reflections, folder eave slots |
 | `parisian-morning` | Cream-stone boulevard at morning | Dark + Light | Haussmann facades, café awning, plane trees and streetlamp, one-light/dark syntax |
 | `harbor-dusk` | Pastel hillside harbor at sunset | Dark + Light | Sunset sea shimmer, pastel houses, striped lighthouse and sailboats, `ripples` motion |
+| `bauhaus-grid` | Bauhaus primary-color poster on a modular grid | Dark + Light | Red/yellow/blue circle-square-triangle composition, square-cornered UI, geometric folder slots, `grid` motion |
+| `art-deco-noir` | 1920s black lacquer and gold | Dark | Gilded sunburst, stepped skyscraper silhouettes, chevron frieze and corner fans, `particles` gold dust |
+| `memphis-pop` | 80s Memphis design pop | Light | Candy pastel shapes, squiggles, zig-zags, dot grids and confetti, bubbly radii, `sparkle` running effect |
+| `dunhuang-mural` | Mogao cave fresco in mineral pigments | Dark + Light | Lotus caisson roundel, apsara ribbons, auspicious clouds and lozenge borders, `petals` motion |
+| `blueprint-draft` | Engineering cyanotype drawing | Dark + Light | Drafting grid, gear schematic with dimension lines, isometric sketch and title block, `grid` motion |
+| `amber-crt` | Vintage amber-phosphor terminal | Dark | Scanlines, curved bezel, faux TUI window and glowing cursor, monospace UI, custom `statusRunning` icon |
+| `steampunk-brass` | Victorian brass engine room | Dark | Interlocking gears, riveted copper pipes, pressure gauge and steam, serif typography |
+| `cosmic-nebula` | Deep-space nebula observatory | Dark | fBm nebula clouds, starfield, comet and ringed gas giant, violet glass panels |
 
 ## Layout
 

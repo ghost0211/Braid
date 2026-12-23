@@ -1,0 +1,107 @@
+{
+  "schemaVersion": 1,
+  "id": "cosmic-nebula",
+  "name": "Cosmic Nebula",
+  "author": "Orbit Atelier",
+  "version": "1.0.0",
+  "description": "Deep-space observatory view: magenta and teal nebula clouds, a dense twinkling starfield, a ringed gas giant and a passing comet, with violet glass panels.",
+  "tags": [
+    "dark",
+    "background",
+    "glass",
+    "icons",
+    "fonts",
+    "animated",
+    "space"
+  ],
+  "previewSwatches": [
+    "#080817",
+    "#101026",
+    "#eeeaff",
+    "#a78bfa",
+    "#67e8f9"
+  ],
+  "variants": {
+    "dark": {
+      "--bg-app": "#080817",
+      "--bg-rail": "#080817",
+      "--bg-sidebar": "#0b0b1d",
+      "--bg-panel": "#101026",
+      "--bg-elevated": "#161631",
+      "--bg-subtle": "#1a1a38",
+      "--bg-hover": "#222246",
+      "--bg-selected": "#2b2b56",
+      "--border": "#26264d",
+      "--border-subtle": "rgba(199, 193, 234, 0.08)",
+      "--border-strong": "#45458a",
+      "--text-primary": "#eeeaff",
+      "--text-secondary": "#c7c1ea",
+      "--text-tertiary": "#a59fd0",
+      "--accent": "#a78bfa",
+      "--text-on-accent": "#12082e",
+      "--bg-send": "#eeeaff",
+      "--text-on-send": "#080817",
+      "--status-running": "#67e8f9",
+      "--status-approval": "#fcd34d",
+      "--status-approval-text": "#fcd34d",
+      "--status-approval-bg": "rgba(252, 211, 77, 0.14)",
+      "--status-approval-bg-hover": "rgba(252, 211, 77, 0.22)",
+      "--status-done": "#6ee7b7",
+      "--status-error": "#fb7185",
+      "--diff-add-bg": "rgba(110, 231, 183, 0.16)",
+      "--diff-del-bg": "rgba(251, 113, 133, 0.18)",
+      "--bg-code": "#05050f",
+      "--text-code": "#e4e0fb",
+      "--p-agy": "#8fa8ff",
+      "--p-codex": "#66e0c2",
+      "--p-claude": "#ff9e87",
+      "--p-opencode": "#6fdcf2",
+      "--p-pi": "#e7c06d",
+      "--p-kimi": "#a8a4ff",
+      "--p-minimax": "#fb7a90",
+      "--p-acp": "#c9a6f5",
+      "--font-sans": "\"Space Grotesk\", \"Avenir Next\", \"Segoe UI Variable Display\", \"PingFang SC\", sans-serif",
+      "--font-mono": "\"Space Mono\", \"JetBrains Mono\", Consolas, monospace",
+      "--radius-chip": "8px",
+      "--radius-control": "10px",
+      "--radius-panel": "14px",
+      "--radius-frame": "16px",
+      "--radius-composer": "20px",
+      "--radius-pill": "999px"
+    }
+  },
+  "codeTheme": {
+    "dark": "tokyo-night"
+  },
+  "background": {
+    "app": {
+      "asset": "assets/backgrounds/cosmic-nebula.png",
+      "fit": "cover",
+      "position": "center",
+      "opacity": 0.94,
+      "blurPx": 0,
+      "scrimOpacity": 0.12
+    },
+    "panelOpacity": 0.66,
+    "panelBlurPx": 12,
+    "motion": {
+      "kind": "particles",
+      "intensity": 0.5,
+      "speed": 0.4
+    }
+  },
+  "fonts": [],
+  "icons": {
+    "appLogo": "assets/icons/ringed-planet.svg",
+    "navNewChat": "assets/icons/comet.svg",
+    "composerSend": "assets/icons/rocket-send.svg",
+    "emptyStateEmblem": "assets/icons/constellation.svg"
+  },
+  "iconStrokeWidth": 1.7,
+  "customCssPath": null,
+  "effects": {
+    "runningEffect": "orbit",
+    "dockStyle": "glow",
+    "folderStyle": "tinted"
+  }
+}

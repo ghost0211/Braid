@@ -1,0 +1,108 @@
+{
+  "schemaVersion": 1,
+  "id": "amber-crt",
+  "name": "Amber CRT",
+  "author": "Phosphor Labs",
+  "version": "1.0.0",
+  "description": "Vintage amber-phosphor terminal: scanlines, curved-glass vignette, glowing block cursor and monospace everything, for a 1980s mainframe session feel.",
+  "tags": [
+    "dark",
+    "background",
+    "glass",
+    "icons",
+    "fonts",
+    "animated",
+    "retro"
+  ],
+  "previewSwatches": [
+    "#120b02",
+    "#1b1105",
+    "#ffcc66",
+    "#ffb000",
+    "#b8e05a"
+  ],
+  "variants": {
+    "dark": {
+      "--bg-app": "#120b02",
+      "--bg-rail": "#120b02",
+      "--bg-sidebar": "#160d03",
+      "--bg-panel": "#1b1105",
+      "--bg-elevated": "#221607",
+      "--bg-subtle": "#271a09",
+      "--bg-hover": "#31210c",
+      "--bg-selected": "#3d2a10",
+      "--border": "#3a2810",
+      "--border-subtle": "rgba(255, 176, 0, 0.1)",
+      "--border-strong": "#7a5520",
+      "--text-primary": "#ffcc66",
+      "--text-secondary": "#e6ad4a",
+      "--text-tertiary": "#c99340",
+      "--accent": "#ffb000",
+      "--text-on-accent": "#1a0f00",
+      "--bg-send": "#ffcc66",
+      "--text-on-send": "#120b02",
+      "--status-running": "#ffe08a",
+      "--status-approval": "#ffb000",
+      "--status-approval-text": "#ffb000",
+      "--status-approval-bg": "rgba(255, 176, 0, 0.14)",
+      "--status-approval-bg-hover": "rgba(255, 176, 0, 0.22)",
+      "--status-done": "#b8e05a",
+      "--status-error": "#ff6a4d",
+      "--diff-add-bg": "rgba(184, 224, 90, 0.16)",
+      "--diff-del-bg": "rgba(255, 106, 77, 0.18)",
+      "--bg-code": "#0c0701",
+      "--text-code": "#ffc85a",
+      "--p-agy": "#ffd27a",
+      "--p-codex": "#c8e070",
+      "--p-claude": "#ff9a5c",
+      "--p-opencode": "#f5c542",
+      "--p-pi": "#ffb000",
+      "--p-kimi": "#e8c07a",
+      "--p-minimax": "#ff7f50",
+      "--p-acp": "#f0d090",
+      "--font-sans": "\"IBM Plex Mono\", \"JetBrains Mono\", \"Sarasa Mono SC\", Consolas, monospace",
+      "--font-mono": "\"IBM Plex Mono\", \"JetBrains Mono\", \"Sarasa Mono SC\", Consolas, monospace",
+      "--radius-chip": "0px",
+      "--radius-control": "2px",
+      "--radius-panel": "2px",
+      "--radius-frame": "4px",
+      "--radius-composer": "4px",
+      "--radius-pill": "2px"
+    }
+  },
+  "codeTheme": {
+    "dark": "gruvbox-dark-medium"
+  },
+  "background": {
+    "app": {
+      "asset": "assets/backgrounds/amber-crt.png",
+      "fit": "cover",
+      "position": "center",
+      "opacity": 0.9,
+      "blurPx": 0,
+      "scrimOpacity": 0.12
+    },
+    "panelOpacity": 0.72,
+    "panelBlurPx": 4,
+    "motion": {
+      "kind": "grid",
+      "intensity": 0.2,
+      "speed": 0.3
+    }
+  },
+  "fonts": [],
+  "icons": {
+    "appLogo": "assets/icons/crt-monitor.svg",
+    "navNewChat": "assets/icons/crt-prompt.svg",
+    "composerSend": "assets/icons/crt-send.svg",
+    "emptyStateEmblem": "assets/icons/crt-cursor.svg",
+    "statusRunning": "assets/icons/crt-running.svg"
+  },
+  "iconStrokeWidth": 2,
+  "customCssPath": null,
+  "effects": {
+    "runningEffect": "pulse",
+    "dockStyle": "indicator",
+    "folderStyle": "minimal"
+  }
+}

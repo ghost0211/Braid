@@ -1,0 +1,5 @@
+<svg viewBox="0 0 24 24" fill="none">
+  <circle cx="12" cy="12" r="5.5" stroke="currentColor" stroke-width="1.7"/>
+  <ellipse cx="12" cy="12" rx="10" ry="3.4" transform="rotate(-20 12 12)" stroke="#a78bfa" stroke-width="1.5"/>
+  <circle cx="19.5" cy="4.5" r="1" fill="#67e8f9"/>
+</svg>
