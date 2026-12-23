@@ -488,6 +488,22 @@ pub enum WorkspaceOpenTarget {
     Terminal,
 }
 
+/// Trust scope under which a file was resolved for read-only preview.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub enum FileReadScope {
+    /// File inside the current task's working directory.
+    Workspace,
+    /// Approved agent artifact or uploaded attachment directory.
+    Artifact,
+    /// File inside another registered Braid workspace (same host for SSH).
+    OtherWorkspace,
+    /// Out-of-workspace non-sensitive file explicitly referenced in the task transcript.
+    TranscriptExternal,
+    /// Out-of-workspace non-sensitive file explicitly authorized by desktop user click.
+    ExplicitExternal,
+}
+
 /// Read-only preview of a task file.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
@@ -503,6 +519,12 @@ pub struct FileReadResult {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional = nullable)]
     pub mime_type: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
+    pub scope: Option<FileReadScope>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
+    pub workspace_name: Option<String>,
 }
 
 /// Strategy for merging a task worktree.

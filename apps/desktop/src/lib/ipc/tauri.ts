@@ -125,8 +125,13 @@ export const tauriApi: BraidApi = {
   taskImportExternalSession: (input) =>
     invoke("task_import_external_session", { input }),
   taskSyncExternal: (taskId) => invoke("task_sync_external", { taskId }),
-  taskOpenFile: (taskId, path, target) =>
-    invoke("task_open_file", { taskId, path, target }),
+  taskOpenFile: (taskId, path, target, allowExternal) =>
+    invoke("task_open_file", {
+      taskId,
+      path,
+      target,
+      allowExternal: allowExternal ?? false,
+    }),
   attachmentReadImage: (path) => invoke("attachment_read_image", { path }),
   taskFork: (taskId, upToSeq) => invoke("task_fork", { taskId, upToSeq }),
   taskSideQuestion: (taskId, question) =>
@@ -171,6 +176,8 @@ export const tauriApi: BraidApi = {
     invoke("diff_file", { taskId, path, scope }),
 
   fileRead: (taskId, path) => invoke("file_read", { taskId, path }),
+  fileReadExternal: (taskId, path) =>
+    invoke("file_read_external", { taskId, path }),
   fileRevert: (taskId, path) => invoke("file_revert", { taskId, path }),
 
   worktreeMerge: (taskId, strategy) =>

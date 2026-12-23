@@ -1041,8 +1041,22 @@ impl BraidCore {
         path: Option<&str>,
         target: FileOpenTarget,
     ) -> Result<Option<PathBuf>> {
+        self.task_open_file_with_external(task_id, path, target, false)
+            .await
+    }
+
+    /// Opens or reveals a local file, optionally allowing desktop-explicit non-sensitive external files.
+    pub async fn task_open_file_with_external(
+        &self,
+        task_id: &str,
+        path: Option<&str>,
+        target: FileOpenTarget,
+        allow_explicit_external: bool,
+    ) -> Result<Option<PathBuf>> {
         let task = self.sessions.get_task(task_id).await?;
-        self.workspaces.open_task_file(&task, path, target).await
+        self.workspaces
+            .open_task_file(&task, path, target, allow_explicit_external)
+            .await
     }
 
     /// Reads an explicitly selected local image into a prompt attachment.
@@ -1596,9 +1610,15 @@ impl BraidCore {
         self.diffs.diff_file(task_id, path, scope).await
     }
 
-    /// Reads a workspace file or an approved local agent artifact for preview.
+    /// Reads a workspace file, controlled artifact/attachment, another registered workspace file,
+    /// or transcript-referenced non-sensitive external file for read-only preview.
     pub async fn file_read(&self, task_id: &str, path: &str) -> Result<FileReadResult> {
         self.diffs.file_read(task_id, path).await
+    }
+
+    /// Desktop-only explicit one-time read-only preview for non-sensitive external files.
+    pub async fn file_read_external(&self, task_id: &str, path: &str) -> Result<FileReadResult> {
+        self.diffs.file_read_external(task_id, path).await
     }
 
     /// Reverts a single file back to the task's first baseline snapshot.

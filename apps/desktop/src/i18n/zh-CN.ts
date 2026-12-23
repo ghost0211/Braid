@@ -214,8 +214,10 @@ export const zhCN = {
   "titlebar.approval.pillAria": "{count} 条待审批或问卷，点击打开审批收件箱",
 
   // Actions
-  "actions.promptWorkspacePath": "输入工作区文件夹路径",
-  "actions.addWorkspaceTitle": "添加工作区文件夹",
+  "actions.promptWorkspacePath":
+    "输入工作区文件夹路径（可用逗号或换行分隔多个）",
+  "actions.addWorkspaceTitle": "添加工作区文件夹（可多选）",
+  "actions.addedMultipleWorkspaces": "已添加 {count} 个项目",
 
   // Commands (palette & shortcuts)
   "command.palette": "打开命令面板",
@@ -1063,7 +1065,8 @@ export const zhCN = {
   "sidebar.workspace.removeActiveWarn":
     "当前有 {count} 个运行中任务，继续移除将终止并清理这些任务记录。",
   "sidebar.remote.title": "添加 SSH 远程项目",
-  "sidebar.remote.desc": "选择主机，再输入或浏览远端项目的绝对路径。",
+  "sidebar.remote.desc":
+    "选择主机，再输入或浏览远端项目的绝对路径（可多选批量添加）。",
   "sidebar.remote.noHosts": "请先在设置 → Providers 添加并启用 SSH 主机。",
   "sidebar.remote.dir": "远端目录",
   "sidebar.remote.browsing": "正在读取…",
@@ -1089,6 +1092,12 @@ export const zhCN = {
   "sidebar.remote.namePlaceholder": "使用目录名称",
   "sidebar.remote.adding": "正在添加…",
   "sidebar.remote.addProject": "添加项目",
+  "sidebar.remote.addProjects": "添加 {count} 个项目",
+  "sidebar.remote.queueCurrent": "加入待选",
+  "sidebar.remote.selectDirAria": "勾选目录 {name}",
+  "sidebar.remote.selectedDirsLabel": "已选 {count} 个目录",
+  "sidebar.remote.removeSelectedAria": "移除已选目录 {path}",
+  "sidebar.remote.clearSelected": "清空",
 
   // Command palette
   "palette.title": "命令面板",
@@ -2074,7 +2083,13 @@ export const zhCN = {
   "files.emptyTitle": "从会话中点击文件路径即可在此预览",
   "files.loading": "读取文件",
   "files.outsideWorkspace":
-    "无法读取文件。仅支持预览工作区内的文件和允许的 Agent 产物。",
+    "默认仅支持预览工作区内、其他已注册项目、本会话引用文件及允许的 Agent 产物。",
+  "files.sensitiveBlocked":
+    "出于安全限制，系统禁止预览敏感目录或凭据文件（如 .ssh、.env、密钥与认证文件）。",
+  "files.previewOnce": "仅本次只读预览",
+  "files.previewingOnce": "正在读取…",
+  "files.scopeOtherWorkspace": "跨项目只读预览 · {name}",
+  "files.scopeExternal": "工作区外只读预览 · 仅限查看，不影响当前仓库",
   "files.readError": "无法读取文件：{error}",
   "files.matchingCandidates": "在工作区子目录中找到同名文件，点击打开：",
   "files.matchingCandidatesAria": "同名候选文件列表",

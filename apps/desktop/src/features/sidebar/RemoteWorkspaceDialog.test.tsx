@@ -280,4 +280,63 @@ describe("RemoteWorkspaceDialog remote directory creation (WP-81 Part B)", () =>
     const ws = await mockApi.workspaceAddRemote(hostAlpha.id, created);
     expect(ws.path).toBe(created);
   });
+
+  test("supports multi-selecting multiple remote project directories in one batch", async () => {
+    vi.spyOn(api, "sshListDir").mockResolvedValue([
+      {
+        name: "repo-alpha",
+        path: "/home/dev/projects/repo-alpha",
+        isDir: true,
+      },
+      { name: "repo-beta", path: "/home/dev/projects/repo-beta", isDir: true },
+    ]);
+    const addRemoteSpy = vi
+      .spyOn(api, "workspaceAddRemote")
+      .mockImplementation(async (hostId, path, name) => ({
+        id: `ws-${path.split("/").pop()}`,
+        name: name ?? path.split("/").pop() ?? path,
+        path,
+        sshHostId: hostId,
+        isGit: true,
+        defaultProvider: null,
+        pinned: false,
+        archived: false,
+        createdAt: 1000,
+      }));
+    const setOpen = vi.fn();
+
+    render(<RemoteWorkspaceDialog open setOpen={setOpen} />);
+
+    fireEvent.click(screen.getByRole("button", { name: "浏览目录" }));
+    const alphaBox = await screen.findByRole("checkbox", {
+      name: "勾选目录 repo-alpha",
+    });
+    const betaBox = screen.getByRole("checkbox", {
+      name: "勾选目录 repo-beta",
+    });
+    fireEvent.click(alphaBox);
+    fireEvent.click(betaBox);
+
+    expect(screen.getByTestId("ssh-selected-paths").textContent).toContain(
+      "已选 2 个目录",
+    );
+    fireEvent.click(screen.getByRole("button", { name: "添加 2 个项目" }));
+
+    await waitFor(() => {
+      expect(addRemoteSpy).toHaveBeenCalledTimes(2);
+      expect(setOpen).toHaveBeenCalledWith(false);
+    });
+    expect(addRemoteSpy).toHaveBeenNthCalledWith(
+      1,
+      hostAlpha.id,
+      "/home/dev/projects/repo-alpha",
+      undefined,
+    );
+    expect(addRemoteSpy).toHaveBeenNthCalledWith(
+      2,
+      hostAlpha.id,
+      "/home/dev/projects/repo-beta",
+      undefined,
+    );
+  });
 });

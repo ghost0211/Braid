@@ -56,6 +56,8 @@ fn file_read_omits_text_for_binary_previews() {
         size: 42,
         data_base64: None,
         mime_type: None,
+        scope: None,
+        workspace_name: None,
     };
     assert_eq!(
         serde_json::to_value(preview).unwrap(),
@@ -72,6 +74,8 @@ fn file_read_image_preview_fields_round_trip() {
     .unwrap();
     assert_eq!(legacy.data_base64, None);
     assert_eq!(legacy.mime_type, None);
+    assert_eq!(legacy.scope, None);
+    assert_eq!(legacy.workspace_name, None);
 
     let image = FileReadResult {
         text: None,
@@ -79,6 +83,8 @@ fn file_read_image_preview_fields_round_trip() {
         size: 4,
         data_base64: Some("iVBORw==".into()),
         mime_type: Some("image/png".into()),
+        scope: Some(braid_protocol::FileReadScope::OtherWorkspace),
+        workspace_name: Some("Erow-ADT".into()),
     };
     let wire = serde_json::to_value(&image).unwrap();
     assert_eq!(
@@ -87,7 +93,9 @@ fn file_read_image_preview_fields_round_trip() {
             "binary": true,
             "size": 4,
             "dataBase64": "iVBORw==",
-            "mimeType": "image/png"
+            "mimeType": "image/png",
+            "scope": "otherWorkspace",
+            "workspaceName": "Erow-ADT"
         })
     );
     assert_eq!(

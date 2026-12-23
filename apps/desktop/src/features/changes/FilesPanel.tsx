@@ -7,11 +7,13 @@ import type {
 import {
   ArrowUp,
   ArrowUpRight,
+  Eye,
   FileCode2,
   FileWarning,
   FolderOpen,
   FolderSearch,
   MessageSquare,
+  ShieldAlert,
 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { CodeViewer } from "../../components/code";
@@ -268,8 +270,10 @@ function TaskFilesPanel({ task }: { task: Task }) {
   const [error, setError] = useState<{
     message: string;
     denied: boolean;
+    sensitiveBlocked?: boolean;
     candidates?: string[];
   } | null>(null);
+  const [explicitLoading, setExplicitLoading] = useState(false);
   const [forceLarge, setForceLarge] = useState(false);
   const [mdMode, setMdMode] = useState<"rendered" | "source">("rendered");
   const inlineComments = useInlineComments(task.id, activePath);
@@ -344,7 +348,9 @@ function TaskFilesPanel({ task }: { task: Task }) {
         if (cancelled) return;
         setResult(null);
         const message = errorMessage(err);
+        const sensitiveBlocked = /sensitive_path/i.test(message);
         const denied =
+          sensitiveBlocked ||
           err?.code === "invalid_path" ||
           /path escapes workspace|invalid_path/i.test(message);
         const notFound =
@@ -403,7 +409,7 @@ function TaskFilesPanel({ task }: { task: Task }) {
         }
 
         if (cancelled) return;
-        setError({ message, denied });
+        setError({ message, denied, sensitiveBlocked });
         setLoading(false);
       });
 
@@ -425,10 +431,34 @@ function TaskFilesPanel({ task }: { task: Task }) {
       : segments;
   }, [activePath, sshHostId]);
 
-  const openFile = (target: FileOpenTarget) => {
-    void api
-      .taskOpenFile(task.id, activePath, target)
-      .catch((err) => toast(errorMessage(err), "error"));
+  const openFile = (target: FileOpenTarget, allowExternal?: boolean) => {
+    const explicit = allowExternal ?? result?.scope === "explicitExternal";
+    const request = explicit
+      ? api.taskOpenFile(task.id, activePath, target, true)
+      : api.taskOpenFile(task.id, activePath, target);
+    void request.catch((err) => toast(errorMessage(err), "error"));
+  };
+
+  const handlePreviewExternalOnce = async () => {
+    if (!activePath || explicitLoading) return;
+    setExplicitLoading(true);
+    try {
+      const res = await api.fileReadExternal(task.id, activePath);
+      setResult(res);
+      setError(null);
+    } catch (err) {
+      const message = errorMessage(err);
+      const sensitiveBlocked = /sensitive_path/i.test(message);
+      const errCode =
+        err && typeof err === "object" && "code" in err ? String(err.code) : "";
+      setError({
+        message,
+        denied: sensitiveBlocked || errCode === "invalid_path",
+        sensitiveBlocked,
+      });
+    } finally {
+      setExplicitLoading(false);
+    }
   };
 
   const resolveMarkdownPath = useCallback(
@@ -677,22 +707,52 @@ function TaskFilesPanel({ task }: { task: Task }) {
             </div>
           ) : error ? (
             <div className="changes-degraded">
-              <FileWarning size={20} aria-hidden="true" />
-              {error.denied ? (
+              {error.sensitiveBlocked ? (
+                <ShieldAlert size={20} aria-hidden="true" />
+              ) : (
+                <FileWarning size={20} aria-hidden="true" />
+              )}
+              {error.sensitiveBlocked ? (
+                <span>{t("files.sensitiveBlocked")}</span>
+              ) : error.denied ? (
                 <>
                   <span>{t("files.outsideWorkspace")}</span>
-                  <Button
-                    onClick={async () => {
-                      try {
-                        await navigator.clipboard.writeText(activePath);
-                        toast(t("artifacts.copiedPath"));
-                      } catch {
-                        toast(t("common.copyFailed"), "error");
-                      }
-                    }}
-                  >
-                    {t("common.copyPath")}
-                  </Button>
+                  <div className="files-denied-actions">
+                    <Button
+                      variant="primary"
+                      disabled={explicitLoading}
+                      onClick={() => void handlePreviewExternalOnce()}
+                    >
+                      <Eye size={13} aria-hidden="true" />
+                      {explicitLoading
+                        ? t("files.previewingOnce")
+                        : t("files.previewOnce")}
+                    </Button>
+                    {!sshHostId && (
+                      <>
+                        <Button onClick={() => openFile("editor", true)}>
+                          <ArrowUpRight size={13} aria-hidden="true" />
+                          {t("common.openInEditor")}
+                        </Button>
+                        <Button onClick={() => openFile("explorer", true)}>
+                          <FolderSearch size={13} aria-hidden="true" />
+                          {t("common.openInExplorer")}
+                        </Button>
+                      </>
+                    )}
+                    <Button
+                      onClick={async () => {
+                        try {
+                          await navigator.clipboard.writeText(activePath);
+                          toast(t("artifacts.copiedPath"));
+                        } catch {
+                          toast(t("common.copyFailed"), "error");
+                        }
+                      }}
+                    >
+                      {t("common.copyPath")}
+                    </Button>
+                  </div>
                 </>
               ) : (
                 <span>{t("files.readError", { error: error.message })}</span>
@@ -728,6 +788,32 @@ function TaskFilesPanel({ task }: { task: Task }) {
                 </div>
               )}
             </div>
+          ) : result?.mimeType?.startsWith("image/") && result.dataBase64 ? (
+            <>
+              {(result.scope === "otherWorkspace" ||
+                result.scope === "transcriptExternal" ||
+                result.scope === "explicitExternal") && (
+                <div
+                  className="files-scope-banner"
+                  data-testid="files-scope-banner"
+                  data-scope={result.scope}
+                >
+                  {result.scope === "otherWorkspace"
+                    ? t("files.scopeOtherWorkspace", {
+                        name: result.workspaceName ?? "",
+                      })
+                    : t("files.scopeExternal")}
+                </div>
+              )}
+              <ScrollArea className="files-md-scroll">
+                <div className="files-image-preview">
+                  <img
+                    src={`data:${result.mimeType};base64,${result.dataBase64}`}
+                    alt={pathLeaf(activePath)}
+                  />
+                </div>
+              </ScrollArea>
+            </>
           ) : result?.binary ? (
             <div className="changes-degraded">
               <FileWarning size={20} aria-hidden="true" />
@@ -755,6 +841,21 @@ function TaskFilesPanel({ task }: { task: Task }) {
             </div>
           ) : result ? (
             <>
+              {(result.scope === "otherWorkspace" ||
+                result.scope === "transcriptExternal" ||
+                result.scope === "explicitExternal") && (
+                <div
+                  className="files-scope-banner"
+                  data-testid="files-scope-banner"
+                  data-scope={result.scope}
+                >
+                  {result.scope === "otherWorkspace"
+                    ? t("files.scopeOtherWorkspace", {
+                        name: result.workspaceName ?? "",
+                      })
+                    : t("files.scopeExternal")}
+                </div>
+              )}
               <FileCommentsList
                 comments={fileComments}
                 editingId={inlineComments.editingComment?.id}

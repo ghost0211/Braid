@@ -219,8 +219,10 @@ export const en: Record<MessageKey, string> = {
     "{count} pending approvals or questionnaires, click to open inbox",
 
   // Actions
-  "actions.promptWorkspacePath": "Enter workspace folder path",
-  "actions.addWorkspaceTitle": "Add Workspace Folder",
+  "actions.promptWorkspacePath":
+    "Enter workspace folder path(s) (comma or newline separated)",
+  "actions.addWorkspaceTitle": "Add Workspace Folders",
+  "actions.addedMultipleWorkspaces": "Added {count} projects",
 
   // Commands (palette & shortcuts)
   "command.palette": "Open Command Palette",
@@ -1119,7 +1121,7 @@ export const en: Record<MessageKey, string> = {
     "{count} active tasks are running. Continuing will terminate and delete them.",
   "sidebar.remote.title": "Add SSH Remote Project",
   "sidebar.remote.desc":
-    "Choose a host, then enter or browse the remote project's absolute path.",
+    "Choose a host, then enter or browse remote absolute directories (multi-select supported).",
   "sidebar.remote.noHosts":
     "Add and enable an SSH host in Settings → Providers first.",
   "sidebar.remote.dir": "Remote Directory",
@@ -1151,6 +1153,12 @@ export const en: Record<MessageKey, string> = {
   "sidebar.remote.namePlaceholder": "Defaults to folder name",
   "sidebar.remote.adding": "Adding…",
   "sidebar.remote.addProject": "Add Project",
+  "sidebar.remote.addProjects": "Add {count} Projects",
+  "sidebar.remote.queueCurrent": "Add to Selection",
+  "sidebar.remote.selectDirAria": "Select folder {name}",
+  "sidebar.remote.selectedDirsLabel": "{count} directories selected",
+  "sidebar.remote.removeSelectedAria": "Remove selected directory {path}",
+  "sidebar.remote.clearSelected": "Clear",
 
   // Command palette
   "palette.title": "Command Palette",
@@ -2184,7 +2192,13 @@ export const en: Record<MessageKey, string> = {
   "files.emptyTitle": "Click any file path in chat to preview it here",
   "files.loading": "Reading file",
   "files.outsideWorkspace":
-    "Preview is limited to workspace files and approved agent artifacts.",
+    "This file is outside the current workspace, other registered projects, and this session's history, so automatic preview is blocked.",
+  "files.sensitiveBlocked":
+    "Preview blocked for security: sensitive directories and credential files (such as .ssh, .env, keys, and auth files) cannot be read.",
+  "files.previewOnce": "Read-Only Preview Once",
+  "files.previewingOnce": "Reading…",
+  "files.scopeOtherWorkspace": "Cross-project read-only · {name}",
+  "files.scopeExternal": "Outside workspace · Read-only preview",
   "files.readError": "Could not read file: {error}",
   "files.matchingCandidates":
     "Found matching files in workspace subdirectories:",

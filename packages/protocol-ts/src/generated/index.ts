@@ -51,6 +51,7 @@ export type { FileDiffSummary } from "./FileDiffSummary.js";
 export type { FileLocation } from "./FileLocation.js";
 export type { FileOpenTarget } from "./FileOpenTarget.js";
 export type { FileReadResult } from "./FileReadResult.js";
+export type { FileReadScope } from "./FileReadScope.js";
 export type { GatewayBindMode } from "./GatewayBindMode.js";
 export type { GatewayDevicePlatform } from "./GatewayDevicePlatform.js";
 export type { GitBranchList } from "./GitBranchList.js";

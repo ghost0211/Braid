@@ -5122,9 +5122,56 @@ export function createMockApi(options?: MockApiOptions): BraidApi {
         throw makeError("not_found", `File '${path}' not found`);
       }
       if (entry.binary) {
-        return { binary: true, size: entry.size };
+        return { binary: true, size: entry.size, scope: "workspace" };
       }
-      return { text: entry.text ?? "", binary: false, size: entry.size };
+      return {
+        text: entry.text ?? "",
+        binary: false,
+        size: entry.size,
+        scope: "workspace",
+      };
+    },
+
+    fileReadExternal: async (taskId, path): Promise<FileReadResult> => {
+      requireTask(taskId);
+      const normalized = path.replace(/\\/g, "/").trim();
+      const lower = normalized.toLowerCase();
+      if (
+        !normalized ||
+        normalized.split("/").includes("..") ||
+        /(^|\/)(\.ssh|\.aws|\.gnupg|\.kube|\.codex|\.git)(\/|$)|(^|\/)(\.env($|\.(?!example$|sample$|template$))|auth\.json$|oauth_creds\.json$|\.credentials\.json$|id_rsa|id_ed25519|.*\.(pem|key|p12|pfx)$)/.test(
+          lower,
+        )
+      ) {
+        throw makeError(
+          "invalid_path",
+          "出于安全限制，不允许预览敏感目录或凭据文件（sensitive_path）。",
+        );
+      }
+      const entry =
+        fileContents.get(normalizePath(path)) ?? fileContents.get(path);
+      if (entry) {
+        if (entry.binary) {
+          return {
+            binary: true,
+            size: entry.size,
+            scope: "explicitExternal",
+          };
+        }
+        return {
+          text: entry.text ?? "",
+          binary: false,
+          size: entry.size,
+          scope: "explicitExternal",
+        };
+      }
+      const text = `-- External read-only preview (${path})\n`;
+      return {
+        text,
+        binary: false,
+        size: text.length,
+        scope: "explicitExternal",
+      };
     },
 
     fileRevert: async (taskId, path) => {

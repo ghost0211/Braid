@@ -194,6 +194,7 @@ export interface BraidApi {
     taskId: TaskId,
     path: string | null | undefined,
     target: FileOpenTarget,
+    allowExternal?: boolean,
   ): Promise<void>;
   attachmentReadImage(path: string): Promise<AttachmentImageData>;
   /** Forks persisted history through an optional inclusive sequence. */
@@ -245,6 +246,8 @@ export interface BraidApi {
   diffFile(taskId: TaskId, path: string, scope: string): Promise<FileDiff>;
 
   fileRead(taskId: TaskId, path: string): Promise<FileReadResult>;
+  /** Desktop-only explicit one-time read-only preview for non-sensitive external files. */
+  fileReadExternal(taskId: TaskId, path: string): Promise<FileReadResult>;
   fileRevert(taskId: TaskId, path: string): Promise<void>;
 
   worktreeMerge(taskId: TaskId, strategy?: MergeStrategy): Promise<void>;

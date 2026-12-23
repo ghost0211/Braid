@@ -16,6 +16,15 @@ pub(super) async fn file_read(
 }
 
 #[tauri::command]
+pub(super) async fn file_read_external(
+    state: State<'_, Arc<AppState>>,
+    task_id: TaskId,
+    path: String,
+) -> Result<FileReadResult> {
+    state.core().file_read_external(&task_id, &path).await
+}
+
+#[tauri::command]
 pub(super) async fn file_revert(
     state: State<'_, Arc<AppState>>,
     task_id: TaskId,

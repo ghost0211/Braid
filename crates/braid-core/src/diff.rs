@@ -7,8 +7,8 @@ use std::sync::Arc;
 use base64::Engine as _;
 use braid_git::{DiffTarget, Git};
 use braid_protocol::{
-    DiffStats, FileChangeKind, FileDiff, FileDiffSummary, FileReadResult, GitStatus, NoticeLevel,
-    Task, TaskEvent, TaskStatus,
+    DiffStats, FileChangeKind, FileDiff, FileDiffSummary, FileReadResult, FileReadScope, GitStatus,
+    NoticeLevel, Task, TaskEvent, TaskStatus,
 };
 use braid_store::{Store, TaskRuntimePatch, Turn};
 use tokio::io::AsyncReadExt;
@@ -20,8 +20,9 @@ use crate::office_preview::{
     DOCX_PREVIEW_MIME, XLSX_PREVIEW_MIME, extract_docx_preview_markdown, extract_xlsx_preview_json,
 };
 use crate::support::{
-    map_git_error, map_store_error, repo_relative_path, resolve_readonly_task_or_artifact_path,
-    resolve_task_path,
+    SENSITIVE_PATH_ERROR_MSG, map_git_error, map_store_error, normalize_candidate_path_text,
+    repo_relative_path, resolve_readonly_local_path_layered, resolve_task_path,
+    task_transcript_mentions_path,
 };
 use crate::workspace_backend::{WorkspaceBackend, remote_file_relative, remote_repo_relative};
 
@@ -229,6 +230,8 @@ fn build_document_preview_result(mime_type: &str, bytes: &[u8], size: u64) -> Fi
             size,
             data_base64: Some(encode_base64(bytes)),
             mime_type: Some(MIME_PDF.to_owned()),
+            scope: None,
+            workspace_name: None,
         },
         MIME_XLSX => match extract_xlsx_preview_json(bytes) {
             Ok(json) => FileReadResult {
@@ -237,6 +240,8 @@ fn build_document_preview_result(mime_type: &str, bytes: &[u8], size: u64) -> Fi
                 size,
                 data_base64: None,
                 mime_type: Some(XLSX_PREVIEW_MIME.to_owned()),
+                scope: None,
+                workspace_name: None,
             },
             Err(_) => FileReadResult {
                 text: None,
@@ -244,6 +249,8 @@ fn build_document_preview_result(mime_type: &str, bytes: &[u8], size: u64) -> Fi
                 size,
                 data_base64: None,
                 mime_type: Some(MIME_XLSX.to_owned()),
+                scope: None,
+                workspace_name: None,
             },
         },
         MIME_DOCX => match extract_docx_preview_markdown(bytes) {
@@ -253,6 +260,8 @@ fn build_document_preview_result(mime_type: &str, bytes: &[u8], size: u64) -> Fi
                 size,
                 data_base64: None,
                 mime_type: Some(DOCX_PREVIEW_MIME.to_owned()),
+                scope: None,
+                workspace_name: None,
             },
             Err(_) => FileReadResult {
                 text: None,
@@ -260,6 +269,8 @@ fn build_document_preview_result(mime_type: &str, bytes: &[u8], size: u64) -> Fi
                 size,
                 data_base64: None,
                 mime_type: Some(MIME_DOCX.to_owned()),
+                scope: None,
+                workspace_name: None,
             },
         },
         _ => FileReadResult {
@@ -268,6 +279,8 @@ fn build_document_preview_result(mime_type: &str, bytes: &[u8], size: u64) -> Fi
             size,
             data_base64: None,
             mime_type: None,
+            scope: None,
+            workspace_name: None,
         },
     }
 }
@@ -288,6 +301,16 @@ fn enrich_remote_office_preview(mut res: FileReadResult) -> FileReadResult {
     build_document_preview_result(mime, &bytes, res.size)
 }
 
+fn attach_scope(
+    mut res: FileReadResult,
+    scope: FileReadScope,
+    workspace_name: Option<String>,
+) -> FileReadResult {
+    res.scope = Some(scope);
+    res.workspace_name = workspace_name;
+    res
+}
+
 async fn read_remote_file(
     ssh: &braid_git::ssh::Ssh,
     cwd: &str,
@@ -301,7 +324,11 @@ async fn read_remote_file(
             .ok_or_else(|| {
                 BraidError::new(BraidError::NOT_FOUND, format!("远端文件不存在：{path}"))
             })?;
-        return Ok(enrich_remote_office_preview(res));
+        return Ok(attach_scope(
+            enrich_remote_office_preview(res),
+            FileReadScope::Workspace,
+            None,
+        ));
     }
     if braid_git::ssh::is_remote_attachment_path(path) {
         let res = ssh
@@ -311,8 +338,105 @@ async fn read_remote_file(
             .ok_or_else(|| {
                 BraidError::new(BraidError::NOT_FOUND, format!("远端附件不存在：{path}"))
             })?;
-        return Ok(enrich_remote_office_preview(res));
+        return Ok(attach_scope(
+            enrich_remote_office_preview(res),
+            FileReadScope::Artifact,
+            None,
+        ));
     }
+    Err(BraidError::new(
+        BraidError::INVALID_PATH,
+        "文件路径必须位于远端工作区内。",
+    ))
+}
+
+async fn read_remote_file_layered(
+    store: &Store,
+    ssh: &braid_git::ssh::Ssh,
+    task: &Task,
+    path: &str,
+    allow_explicit_external: bool,
+) -> Result<FileReadResult> {
+    // Layer 0: current remote workspace or uploaded remote attachment.
+    match read_remote_file(ssh, &task.cwd, path).await {
+        Ok(res) => return Ok(res),
+        Err(err) if err.code != BraidError::INVALID_PATH => return Err(err),
+        Err(_) => {}
+    }
+
+    let cleaned = normalize_candidate_path_text(path);
+    if !braid_git::ssh::valid_absolute_path(&cleaned) || cleaned.ends_with('/') {
+        return Err(BraidError::new(
+            BraidError::INVALID_PATH,
+            "文件路径必须位于远端工作区内。",
+        ));
+    }
+    if braid_git::ssh::is_forbidden_remote_path(&cleaned) {
+        return Err(BraidError::new(
+            BraidError::INVALID_PATH,
+            SENSITIVE_PATH_ERROR_MSG,
+        ));
+    }
+
+    // Layer 1: other registered remote workspaces on the SAME SSH host.
+    let host_id = ssh.host().id.as_str();
+    if let Ok(workspaces) = store.workspaces().list().await {
+        for ws in workspaces {
+            if ws.ssh_host_id.as_deref() != Some(host_id)
+                || crate::workspace::is_scratch_workspace_id(&ws.id)
+                || ws.id == task.workspace_id
+            {
+                continue;
+            }
+            if let Ok(relative) = remote_file_relative(&ws.path, &cleaned) {
+                let res = ssh
+                    .read_file(&ws.path, &relative)
+                    .await
+                    .map_err(crate::ssh::map_ssh_error)?
+                    .ok_or_else(|| {
+                        BraidError::new(BraidError::NOT_FOUND, format!("远端文件不存在：{cleaned}"))
+                    })?;
+                return Ok(attach_scope(
+                    enrich_remote_office_preview(res),
+                    FileReadScope::OtherWorkspace,
+                    Some(ws.name),
+                ));
+            }
+        }
+    }
+
+    // Layer 2: non-sensitive remote file explicitly referenced in the task's persisted transcript.
+    if task_transcript_mentions_path(store, &task.id, &cleaned, None, true).await? {
+        let res = ssh
+            .read_external_file(&cleaned)
+            .await
+            .map_err(crate::ssh::map_ssh_error)?
+            .ok_or_else(|| {
+                BraidError::new(BraidError::NOT_FOUND, format!("远端文件不存在：{cleaned}"))
+            })?;
+        return Ok(attach_scope(
+            enrich_remote_office_preview(res),
+            FileReadScope::TranscriptExternal,
+            None,
+        ));
+    }
+
+    // Layer 3: desktop-only explicit one-time read-only preview.
+    if allow_explicit_external {
+        let res = ssh
+            .read_external_file(&cleaned)
+            .await
+            .map_err(crate::ssh::map_ssh_error)?
+            .ok_or_else(|| {
+                BraidError::new(BraidError::NOT_FOUND, format!("远端文件不存在：{cleaned}"))
+            })?;
+        return Ok(attach_scope(
+            enrich_remote_office_preview(res),
+            FileReadScope::ExplicitExternal,
+            None,
+        ));
+    }
+
     Err(BraidError::new(
         BraidError::INVALID_PATH,
         "文件路径必须位于远端工作区内。",
@@ -633,16 +757,44 @@ impl DiffService {
         })
     }
 
-    /// Reads a file in the task workspace, controlled local artifact directory,
-    /// or controlled remote SSH attachment directory for preview.
+    /// Reads a file in the task workspace, controlled artifact/attachment directory,
+    /// another registered workspace on the same host, or a non-sensitive file explicitly
+    /// referenced in the task transcript.
     pub async fn file_read(&self, task_id: &str, path: &str) -> Result<FileReadResult> {
+        self.file_read_with_policy(task_id, path, false).await
+    }
+
+    /// Desktop-only explicit one-time read-only preview for non-sensitive external files
+    /// outside registered workspaces and the current task transcript.
+    pub async fn file_read_external(&self, task_id: &str, path: &str) -> Result<FileReadResult> {
+        self.file_read_with_policy(task_id, path, true).await
+    }
+
+    async fn file_read_with_policy(
+        &self,
+        task_id: &str,
+        path: &str,
+        allow_explicit_external: bool,
+    ) -> Result<FileReadResult> {
         let task = self.get_task(task_id).await?;
         if let WorkspaceBackend::Remote(ssh) =
             WorkspaceBackend::for_task(&self.store, &task).await?
         {
-            return read_remote_file(&ssh, &task.cwd, path).await;
+            return read_remote_file_layered(
+                &self.store,
+                &ssh,
+                &task,
+                path,
+                allow_explicit_external,
+            )
+            .await;
         }
-        let resolved = resolve_readonly_task_or_artifact_path(Path::new(&task.cwd), path).await?;
+        let resolved_info =
+            resolve_readonly_local_path_layered(&self.store, &task, path, allow_explicit_external)
+                .await?;
+        let resolved = resolved_info.path;
+        let scope = resolved_info.scope;
+        let workspace_name = resolved_info.workspace_name;
 
         let metadata = tokio::fs::metadata(&resolved).await.map_err(|err| {
             if err.kind() == std::io::ErrorKind::NotFound {
@@ -665,13 +817,19 @@ impl DiffService {
         let size = metadata.len();
         if let Some(mime_type) = image_mime_type(&resolved) {
             if size > MAX_IMAGE_PREVIEW_BYTES {
-                return Ok(FileReadResult {
-                    text: None,
-                    binary: true,
-                    size,
-                    data_base64: None,
-                    mime_type: None,
-                });
+                return Ok(attach_scope(
+                    FileReadResult {
+                        text: None,
+                        binary: true,
+                        size,
+                        data_base64: None,
+                        mime_type: None,
+                        scope: None,
+                        workspace_name: None,
+                    },
+                    scope,
+                    workspace_name,
+                ));
             }
 
             let bytes = tokio::fs::read(&resolved).await.map_err(|err| {
@@ -682,13 +840,19 @@ impl DiffService {
             })?;
             let actual_size = bytes.len() as u64;
             if actual_size > MAX_IMAGE_PREVIEW_BYTES {
-                return Ok(FileReadResult {
-                    text: None,
-                    binary: true,
-                    size: actual_size,
-                    data_base64: None,
-                    mime_type: None,
-                });
+                return Ok(attach_scope(
+                    FileReadResult {
+                        text: None,
+                        binary: true,
+                        size: actual_size,
+                        data_base64: None,
+                        mime_type: None,
+                        scope: None,
+                        workspace_name: None,
+                    },
+                    scope,
+                    workspace_name,
+                ));
             }
 
             let encoded = encode_base64(&bytes);
@@ -701,33 +865,51 @@ impl DiffService {
                 };
                 let binary = utf8_text.is_none();
                 let text = utf8_text.filter(|_| actual_size <= MAX_PREVIEW_BYTES);
-                return Ok(FileReadResult {
-                    text,
-                    binary,
+                return Ok(attach_scope(
+                    FileReadResult {
+                        text,
+                        binary,
+                        size: actual_size,
+                        data_base64: Some(encoded),
+                        mime_type: Some(mime_type.to_owned()),
+                        scope: None,
+                        workspace_name: None,
+                    },
+                    scope,
+                    workspace_name,
+                ));
+            }
+
+            return Ok(attach_scope(
+                FileReadResult {
+                    text: None,
+                    binary: true,
                     size: actual_size,
                     data_base64: Some(encoded),
                     mime_type: Some(mime_type.to_owned()),
-                });
-            }
-
-            return Ok(FileReadResult {
-                text: None,
-                binary: true,
-                size: actual_size,
-                data_base64: Some(encoded),
-                mime_type: Some(mime_type.to_owned()),
-            });
+                    scope: None,
+                    workspace_name: None,
+                },
+                scope,
+                workspace_name,
+            ));
         }
 
         if let Some(mime_type) = document_mime_type(&resolved) {
             if size > MAX_DOCUMENT_PREVIEW_BYTES {
-                return Ok(FileReadResult {
-                    text: None,
-                    binary: true,
-                    size,
-                    data_base64: None,
-                    mime_type: Some(mime_type.to_owned()),
-                });
+                return Ok(attach_scope(
+                    FileReadResult {
+                        text: None,
+                        binary: true,
+                        size,
+                        data_base64: None,
+                        mime_type: Some(mime_type.to_owned()),
+                        scope: None,
+                        workspace_name: None,
+                    },
+                    scope,
+                    workspace_name,
+                ));
             }
             let bytes = tokio::fs::read(&resolved).await.map_err(|err| {
                 BraidError::new(
@@ -737,18 +919,24 @@ impl DiffService {
             })?;
             let actual_size = bytes.len() as u64;
             if actual_size > MAX_DOCUMENT_PREVIEW_BYTES {
-                return Ok(FileReadResult {
-                    text: None,
-                    binary: true,
-                    size: actual_size,
-                    data_base64: None,
-                    mime_type: Some(mime_type.to_owned()),
-                });
+                return Ok(attach_scope(
+                    FileReadResult {
+                        text: None,
+                        binary: true,
+                        size: actual_size,
+                        data_base64: None,
+                        mime_type: Some(mime_type.to_owned()),
+                        scope: None,
+                        workspace_name: None,
+                    },
+                    scope,
+                    workspace_name,
+                ));
             }
-            return Ok(build_document_preview_result(
-                mime_type,
-                &bytes,
-                actual_size,
+            return Ok(attach_scope(
+                build_document_preview_result(mime_type, &bytes, actual_size),
+                scope,
+                workspace_name,
             ));
         }
 
@@ -767,13 +955,19 @@ impl DiffService {
                 )
             })?;
             let binary = probe[..read_len].contains(&0);
-            return Ok(FileReadResult {
-                text: None,
-                binary,
-                size,
-                data_base64: None,
-                mime_type: None,
-            });
+            return Ok(attach_scope(
+                FileReadResult {
+                    text: None,
+                    binary,
+                    size,
+                    data_base64: None,
+                    mime_type: None,
+                    scope: None,
+                    workspace_name: None,
+                },
+                scope,
+                workspace_name,
+            ));
         }
 
         let bytes = tokio::fs::read(&resolved).await.map_err(|err| {
@@ -784,30 +978,48 @@ impl DiffService {
         })?;
 
         if bytes.contains(&0) {
-            return Ok(FileReadResult {
-                text: None,
-                binary: true,
-                size,
-                data_base64: None,
-                mime_type: None,
-            });
+            return Ok(attach_scope(
+                FileReadResult {
+                    text: None,
+                    binary: true,
+                    size,
+                    data_base64: None,
+                    mime_type: None,
+                    scope: None,
+                    workspace_name: None,
+                },
+                scope,
+                workspace_name,
+            ));
         }
 
         match String::from_utf8(bytes) {
-            Ok(text) => Ok(FileReadResult {
-                text: Some(text),
-                binary: false,
-                size,
-                data_base64: None,
-                mime_type: None,
-            }),
-            Err(_) => Ok(FileReadResult {
-                text: None,
-                binary: true,
-                size,
-                data_base64: None,
-                mime_type: None,
-            }),
+            Ok(text) => Ok(attach_scope(
+                FileReadResult {
+                    text: Some(text),
+                    binary: false,
+                    size,
+                    data_base64: None,
+                    mime_type: None,
+                    scope: None,
+                    workspace_name: None,
+                },
+                scope,
+                workspace_name,
+            )),
+            Err(_) => Ok(attach_scope(
+                FileReadResult {
+                    text: None,
+                    binary: true,
+                    size,
+                    data_base64: None,
+                    mime_type: None,
+                    scope: None,
+                    workspace_name: None,
+                },
+                scope,
+                workspace_name,
+            )),
         }
     }
 
@@ -952,6 +1164,7 @@ mod tests {
 
     use super::*;
     use crate::BraidCore;
+    use crate::support::resolve_readonly_task_or_artifact_path;
 
     async fn setup_task_workspace() -> (tempfile::TempDir, PathBuf, BraidCore, String) {
         let dir = tempfile::tempdir().expect("tempdir");
@@ -1680,5 +1893,376 @@ exec /bin/sh -c "$remote_cmd"
                 .unwrap()
                 .contains("# Audit Summary")
         );
+    }
+
+    #[tokio::test]
+    async fn file_read_layered_supports_other_workspace_transcript_explicit_and_blocks_sensitive() {
+        let (dir, _ws, core, task_id) = setup_task_workspace().await;
+        let home = dir.path().join("home-user");
+        let ssh_dir = home.join(".ssh");
+        std::fs::create_dir_all(&ssh_dir).unwrap();
+        let ssh_key = ssh_dir.join("id_rsa");
+        std::fs::write(&ssh_key, "PRIVATE-KEY-NEVER-READ").unwrap();
+
+        // Layer 1: another registered local workspace (`Erow-ADT`)
+        let other_ws_dir = dir.path().join("Erow-ADT");
+        let sql_dir = other_ws_dir.join("db");
+        std::fs::create_dir_all(&sql_dir).unwrap();
+        let other_sql = sql_dir.join("V1.0.0__UniversalMultiStrategyEngine.sql");
+        std::fs::write(&other_sql, "SELECT 1 AS strategy_ok;\n").unwrap();
+        let other_env = other_ws_dir.join(".env");
+        std::fs::write(&other_env, "DB_PASS=secret\n").unwrap();
+
+        core.workspace_add(other_ws_dir.to_str().unwrap())
+            .await
+            .expect("register second local workspace");
+
+        // Layer 2: unregistered directory whose file is referenced across streamed MessageDelta chunks
+        let extra_dir = dir.path().join("unregistered-repo");
+        std::fs::create_dir_all(&extra_dir).unwrap();
+        let mentioned_file = extra_dir.join("init_daily_audit_strategy.sql");
+        std::fs::write(&mentioned_file, "REPLACE INTO t VALUES (1);\n").unwrap();
+        let unmentioned_file = extra_dir.join("standalone_notes.md");
+        std::fs::write(&unmentioned_file, "# Standalone\n").unwrap();
+        let mentioned_secret = extra_dir.join("auth.json");
+        std::fs::write(&mentioned_secret, "{\"token\":\"nope\"}").unwrap();
+
+        let mentioned_str = mentioned_file.to_str().unwrap().replace('\\', "/");
+        let split_at = mentioned_str.len() / 2;
+        core.store()
+            .events()
+            .append(
+                &task_id,
+                vec![
+                    (
+                        None,
+                        TaskEvent::MessageDelta {
+                            item_id: "msg-1".into(),
+                            text: format!(
+                                "请查看 [迁移脚本](file:///{}",
+                                &mentioned_str[..split_at]
+                            ),
+                        },
+                        100,
+                    ),
+                    (
+                        None,
+                        TaskEvent::MessageDelta {
+                            item_id: "msg-1".into(),
+                            text: format!(
+                                "{}) 以及 `{}`",
+                                &mentioned_str[split_at..],
+                                mentioned_secret.to_str().unwrap()
+                            ),
+                        },
+                        101,
+                    ),
+                ],
+            )
+            .await
+            .unwrap();
+
+        crate::support::ARTIFACT_TEST_HOME
+            .scope(home.clone(), async {
+                // Layer 1: cross-workspace read-only preview succeeds automatically.
+                let other_res = core
+                    .file_read(&task_id, other_sql.to_str().unwrap())
+                    .await
+                    .expect("read file from another registered workspace");
+                assert_eq!(
+                    other_res.text.as_deref(),
+                    Some("SELECT 1 AS strategy_ok;\n")
+                );
+                assert_eq!(other_res.scope, Some(FileReadScope::OtherWorkspace));
+                assert_eq!(other_res.workspace_name.as_deref(), Some("Erow-ADT"));
+
+                // Layer 1 still blocks sensitive `.env` in another registered workspace.
+                let env_err = core
+                    .file_read(&task_id, other_env.to_str().unwrap())
+                    .await
+                    .unwrap_err();
+                assert_eq!(env_err.code, BraidError::INVALID_PATH);
+                assert!(env_err.message.contains("sensitive_path"));
+
+                // Layer 2: transcript-mentioned unregistered file succeeds automatically (even split across deltas).
+                let mentioned_res = core
+                    .file_read(&task_id, mentioned_file.to_str().unwrap())
+                    .await
+                    .expect("read transcript-referenced external file");
+                assert_eq!(
+                    mentioned_res.text.as_deref(),
+                    Some("REPLACE INTO t VALUES (1);\n")
+                );
+                assert_eq!(mentioned_res.scope, Some(FileReadScope::TranscriptExternal));
+
+                // Layer 2 still blocks sensitive files even when mentioned in transcript!
+                let secret_err = core
+                    .file_read(&task_id, mentioned_secret.to_str().unwrap())
+                    .await
+                    .unwrap_err();
+                assert_eq!(secret_err.code, BraidError::INVALID_PATH);
+                assert!(secret_err.message.contains("sensitive_path"));
+
+                // Layer 3: unmentioned external file is rejected by `file_read`, allowed by desktop `file_read_external`.
+                let denied_err = core
+                    .file_read(&task_id, unmentioned_file.to_str().unwrap())
+                    .await
+                    .unwrap_err();
+                assert_eq!(denied_err.code, BraidError::INVALID_PATH);
+                assert!(!denied_err.message.contains("sensitive_path"));
+
+                let explicit_res = core
+                    .file_read_external(&task_id, unmentioned_file.to_str().unwrap())
+                    .await
+                    .expect("explicit desktop external preview");
+                assert_eq!(explicit_res.text.as_deref(), Some("# Standalone\n"));
+                assert_eq!(explicit_res.scope, Some(FileReadScope::ExplicitExternal));
+
+                // Hard blacklist rejects sensitive files even on `file_read_external`!
+                for blocked in [&ssh_key, &other_env, &mentioned_secret] {
+                    let err = core
+                        .file_read_external(&task_id, blocked.to_str().unwrap())
+                        .await
+                        .unwrap_err();
+                    assert_eq!(err.code, BraidError::INVALID_PATH);
+                    assert!(err.message.contains("sensitive_path"));
+                }
+
+                // Symlink pointing to ~/.ssh/id_rsa is also rejected even under Layer 3.
+                #[cfg(unix)]
+                {
+                    let trick_link = extra_dir.join("innocent.sql");
+                    std::os::unix::fs::symlink(&ssh_key, &trick_link).unwrap();
+                    let err = core
+                        .file_read_external(&task_id, trick_link.to_str().unwrap())
+                        .await
+                        .unwrap_err();
+                    assert_eq!(err.code, BraidError::INVALID_PATH);
+                    assert!(err.message.contains("sensitive_path"));
+                }
+            })
+            .await;
+
+        core.shutdown().await;
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn remote_file_read_layered_supports_same_host_workspace_transcript_explicit_and_blocks_sensitive()
+     {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let remote_home = dir.path().join("remote-home");
+        let ws_a = remote_home.join("repo-a");
+        let ws_b = remote_home.join("repo-b");
+        let ws_other_host = remote_home.join("repo-host2");
+        let external_dir = remote_home.join("shared-sql");
+        let ssh_dir = remote_home.join(".ssh");
+        for p in [&ws_a, &ws_b, &ws_other_host, &external_dir, &ssh_dir] {
+            std::fs::create_dir_all(p).unwrap();
+        }
+        std::fs::write(ws_b.join("schema.sql"), "CREATE TABLE b (id INT);\n").unwrap();
+        std::fs::write(ws_other_host.join("other.sql"), "SELECT 2;\n").unwrap();
+        let remote_mentioned = external_dir.join("deploy.sql");
+        std::fs::write(&remote_mentioned, "SELECT 42;\n").unwrap();
+        let remote_unmentioned = external_dir.join("notes.md");
+        std::fs::write(&remote_unmentioned, "# Remote Notes\n").unwrap();
+        let remote_ssh_key = ssh_dir.join("id_rsa");
+        std::fs::write(&remote_ssh_key, "SSH-SECRET").unwrap();
+
+        let shim = dir.path().join("fake-ssh-layered.sh");
+        let quoted_home = braid_git::ssh::posix_quote(remote_home.to_str().unwrap());
+        let script = format!(
+            "#!/bin/sh\nexport HOME={quoted_home}\nfor arg in \"$@\"; do cmd=\"$arg\"; done\nexec /bin/sh -c \"$cmd\"\n"
+        );
+        std::fs::write(&shim, script).unwrap();
+        std::fs::set_permissions(&shim, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        let store = Store::open_in(dir.path().join("data")).await.unwrap();
+        let host1 = sample_ssh_host_config();
+        let mut host2 = sample_ssh_host_config();
+        host2.id = "ssh-host-2".into();
+        store.ssh_hosts().save(&host1).await.unwrap();
+        store.ssh_hosts().save(&host2).await.unwrap();
+
+        let ws_a_canon = std::fs::canonicalize(&ws_a)
+            .unwrap()
+            .to_string_lossy()
+            .to_string();
+        let ws_b_canon = std::fs::canonicalize(&ws_b)
+            .unwrap()
+            .to_string_lossy()
+            .to_string();
+        let ws_h2_canon = std::fs::canonicalize(&ws_other_host)
+            .unwrap()
+            .to_string_lossy()
+            .to_string();
+        let mentioned_canon = std::fs::canonicalize(&remote_mentioned)
+            .unwrap()
+            .to_string_lossy()
+            .to_string();
+        let unmentioned_canon = std::fs::canonicalize(&remote_unmentioned)
+            .unwrap()
+            .to_string_lossy()
+            .to_string();
+        let ssh_key_canon = std::fs::canonicalize(&remote_ssh_key)
+            .unwrap()
+            .to_string_lossy()
+            .to_string();
+
+        store
+            .workspaces()
+            .insert(&Workspace {
+                id: "ws-remote-a".into(),
+                name: "Remote A".into(),
+                path: ws_a_canon.clone(),
+                ssh_host_id: Some(host1.id.clone()),
+                is_git: false,
+                default_provider: None,
+                pinned: false,
+                archived: false,
+                created_at: 1,
+                default_model: None,
+                default_effort: None,
+                default_approval_policy: None,
+                default_use_worktree: None,
+            })
+            .await
+            .unwrap();
+        store
+            .workspaces()
+            .insert(&Workspace {
+                id: "ws-remote-b".into(),
+                name: "Remote B".into(),
+                path: ws_b_canon.clone(),
+                ssh_host_id: Some(host1.id.clone()),
+                is_git: false,
+                default_provider: None,
+                pinned: false,
+                archived: false,
+                created_at: 2,
+                default_model: None,
+                default_effort: None,
+                default_approval_policy: None,
+                default_use_worktree: None,
+            })
+            .await
+            .unwrap();
+        store
+            .workspaces()
+            .insert(&Workspace {
+                id: "ws-remote-h2".into(),
+                name: "Other Host Repo".into(),
+                path: ws_h2_canon.clone(),
+                ssh_host_id: Some(host2.id.clone()),
+                is_git: false,
+                default_provider: None,
+                pinned: false,
+                archived: false,
+                created_at: 3,
+                default_model: None,
+                default_effort: None,
+                default_approval_policy: None,
+                default_use_worktree: None,
+            })
+            .await
+            .unwrap();
+
+        let task = Task {
+            id: "task-remote-1".into(),
+            workspace_id: "ws-remote-a".into(),
+            title: "Remote Layered".into(),
+            provider: format!("ssh:{}:codex", host1.id),
+            provider_session_id: None,
+            model: None,
+            mode: None,
+            effort: None,
+            approval_policy: ApprovalPolicy::Ask,
+            status: TaskStatus::Idle,
+            worktree: None,
+            cwd: ws_a_canon.clone(),
+            unread: false,
+            pinned: false,
+            archived: false,
+            diff_stats: DiffStats {
+                files: 0,
+                additions: 0,
+                deletions: 0,
+            },
+            last_event_seq: 0,
+            created_at: 10,
+            updated_at: 10,
+            parent: None,
+        };
+        store.tasks().insert(&task).await.unwrap();
+        store
+            .events()
+            .append(
+                &task.id,
+                vec![(
+                    None,
+                    TaskEvent::FileChanged {
+                        item_id: "fc-1".into(),
+                        path: mentioned_canon.clone(),
+                        change: FileChangeKind::Modified,
+                        unified_diff: None,
+                    },
+                    200,
+                )],
+            )
+            .await
+            .unwrap();
+
+        let ssh = braid_git::ssh::Ssh::with_executable(host1, shim).unwrap();
+
+        // Layer 1: same-host registered remote workspace succeeds automatically.
+        let b_file = format!("{ws_b_canon}/schema.sql");
+        let b_res = read_remote_file_layered(&store, &ssh, &task, &b_file, false)
+            .await
+            .expect("same-host cross-workspace remote read");
+        assert_eq!(b_res.text.as_deref(), Some("CREATE TABLE b (id INT);\n"));
+        assert_eq!(b_res.scope, Some(FileReadScope::OtherWorkspace));
+        assert_eq!(b_res.workspace_name.as_deref(), Some("Remote B"));
+
+        // Different SSH host's workspace is NOT automatically authorized by Layer 1!
+        let h2_file = format!("{ws_h2_canon}/other.sql");
+        assert_eq!(
+            read_remote_file_layered(&store, &ssh, &task, &h2_file, false)
+                .await
+                .unwrap_err()
+                .code,
+            BraidError::INVALID_PATH
+        );
+
+        // Layer 2: remote file recorded in transcript succeeds automatically.
+        let m_res = read_remote_file_layered(&store, &ssh, &task, &mentioned_canon, false)
+            .await
+            .expect("transcript-referenced remote external read");
+        assert_eq!(m_res.text.as_deref(), Some("SELECT 42;\n"));
+        assert_eq!(m_res.scope, Some(FileReadScope::TranscriptExternal));
+
+        // Layer 3: unmentioned remote file denied automatically, allowed on explicit preview.
+        assert_eq!(
+            read_remote_file_layered(&store, &ssh, &task, &unmentioned_canon, false)
+                .await
+                .unwrap_err()
+                .code,
+            BraidError::INVALID_PATH
+        );
+        let e_res = read_remote_file_layered(&store, &ssh, &task, &unmentioned_canon, true)
+            .await
+            .expect("explicit remote external read");
+        assert_eq!(e_res.text.as_deref(), Some("# Remote Notes\n"));
+        assert_eq!(e_res.scope, Some(FileReadScope::ExplicitExternal));
+
+        // Hard blacklist rejects remote sensitive files even on Layer 3!
+        for blocked in [ssh_key_canon.as_str(), "/etc/passwd"] {
+            let err = read_remote_file_layered(&store, &ssh, &task, blocked, true)
+                .await
+                .unwrap_err();
+            assert_eq!(err.code, BraidError::INVALID_PATH);
+            assert!(err.message.contains("sensitive_path"));
+        }
     }
 }

@@ -21,7 +21,7 @@ use ulid::Ulid;
 use crate::error::{BraidError, Result};
 use crate::session::SessionManager;
 use crate::support::{
-    map_store_error, now_ms, paths_equal, resolve_readonly_task_or_artifact_path,
+    map_store_error, now_ms, paths_equal, resolve_readonly_local_path_layered,
     strip_windows_verbatim,
 };
 
@@ -552,12 +552,15 @@ impl WorkspaceService {
             })?
     }
 
-    /// Opens or reveals a validated workspace target or approved local agent artifact.
+    /// Opens or reveals a validated workspace target, approved local agent artifact,
+    /// other registered local workspace file, transcript-referenced external file, or
+    /// (when `allow_explicit_external` is true) an explicitly authorized non-sensitive local file.
     pub(crate) async fn open_task_file(
         &self,
         task: &Task,
         path: Option<&str>,
         target: FileOpenTarget,
+        allow_explicit_external: bool,
     ) -> Result<Option<PathBuf>> {
         if self.get(&task.workspace_id).await?.ssh_host_id.is_some()
             || crate::ssh::provider_host(&task.provider).is_some()
@@ -569,7 +572,16 @@ impl WorkspaceService {
         }
         let cwd = Path::new(&task.cwd);
         let path = match path {
-            Some(path) => resolve_readonly_task_or_artifact_path(cwd, path).await?,
+            Some(path) => {
+                resolve_readonly_local_path_layered(
+                    &self.store,
+                    task,
+                    path,
+                    allow_explicit_external,
+                )
+                .await?
+                .path
+            }
             None => cwd.to_owned(),
         };
         let metadata = tokio::fs::metadata(&path).await.map_err(|err| {

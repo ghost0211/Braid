@@ -1,5 +1,5 @@
 import type { RemoteDirEntry, SshHostConfig } from "@braid/protocol-ts";
-import { ArrowUp, Folder, FolderPlus } from "lucide-react";
+import { ArrowUp, Folder, FolderPlus, Plus, X } from "lucide-react";
 import {
   type FormEvent,
   type KeyboardEvent,
@@ -10,7 +10,7 @@ import {
   useState,
 } from "react";
 import { reportError, selectWorkspace } from "../../app/actions";
-import { Button, Dialog, Input } from "../../components/ui";
+import { Button, Dialog, Input, toast } from "../../components/ui";
 import { type MessageKey, useT } from "../../i18n";
 import { api } from "../../lib/ipc";
 import { useSshHostsStore } from "../../stores/ssh-hosts";
@@ -80,6 +80,7 @@ function RemoteWorkspaceForm({
   const t = useT();
   const [hostId, setHost] = useState(hosts[0]?.id ?? "");
   const [path, setPath] = useState(hosts[0]?.defaultRemoteRoot ?? "");
+  const [selectedPaths, setSelectedPaths] = useState<string[]>([]);
   const [name, setName] = useState("");
   const [listing, setListing] = useState<RemoteDirEntry[]>();
   const [pending, setPending] = useState<"browse" | "create" | "add">();
@@ -182,11 +183,52 @@ function RemoteWorkspaceForm({
     }
   };
 
+  const toggleSelectedPath = useCallback((rawPath: string) => {
+    const normalized = normalizeDisplayParent(rawPath);
+    if (!isValidParentPath(normalized)) return;
+    setSelectedPaths((prev) =>
+      prev.includes(normalized)
+        ? prev.filter((item) => item !== normalized)
+        : [...prev, normalized],
+    );
+  }, []);
+
+  const queueCurrentPath = useCallback(() => {
+    if (!validParent) return;
+    const normalized = normalizeDisplayParent(path);
+    setSelectedPaths((prev) =>
+      prev.includes(normalized) ? prev : [...prev, normalized],
+    );
+  }, [path, validParent]);
+
   const submit = async (event: FormEvent) => {
     event.preventDefault();
     if (!host) return;
     setPending("add");
     try {
+      if (selectedPaths.length > 0) {
+        const addedIds: string[] = [];
+        for (const dirPath of selectedPaths) {
+          try {
+            const workspace = await useWorkspacesStore
+              .getState()
+              .addRemote(host.id, dirPath);
+            addedIds.push(workspace.id);
+          } catch (err) {
+            reportError(err);
+          }
+        }
+        if (addedIds.length > 0) {
+          selectWorkspace(addedIds[0]);
+          if (addedIds.length > 1) {
+            toast(
+              t("actions.addedMultipleWorkspaces", { count: addedIds.length }),
+            );
+          }
+          close();
+        }
+        return;
+      }
       const workspace = await useWorkspacesStore
         .getState()
         .addRemote(host.id, path, name.trim() || undefined);
@@ -225,6 +267,7 @@ function RemoteWorkspaceForm({
             const next = hosts.find(({ id }) => id === event.target.value);
             setHost(event.target.value);
             setPath(next?.defaultRemoteRoot ?? "");
+            setSelectedPaths([]);
             setListing(undefined);
             setError("");
             closeNewDir();
@@ -268,6 +311,14 @@ function RemoteWorkspaceForm({
             {pending === "browse"
               ? t("sidebar.remote.browsing")
               : t("sidebar.remote.browse")}
+          </Button>
+          <Button
+            type="button"
+            disabled={!host || Boolean(pending) || !validParent}
+            onClick={queueCurrentPath}
+          >
+            <Plus size={14} aria-hidden="true" />
+            {t("sidebar.remote.queueCurrent")}
           </Button>
           <Button
             type="button"
@@ -361,32 +412,92 @@ function RemoteWorkspaceForm({
               {t("sidebar.remote.parentDir")}
             </Button>
           )}
-          {listing.map(({ name, path }) => (
-            <Button
-              key={path}
-              type="button"
-              variant="ghost"
-              disabled={Boolean(pending)}
-              onClick={() => void browse(path)}
-            >
-              <Folder size={14} aria-hidden="true" /> {name}
-            </Button>
-          ))}
+          {listing.map(({ name: entryName, path: entryPath }) => {
+            const normalizedEntry = normalizeDisplayParent(entryPath);
+            const checked = selectedPaths.includes(normalizedEntry);
+            return (
+              <div key={entryPath} className="ssh-directory-row">
+                <input
+                  type="checkbox"
+                  className="ssh-directory-check"
+                  checked={checked}
+                  disabled={Boolean(pending)}
+                  aria-label={t("sidebar.remote.selectDirAria", {
+                    name: entryName,
+                  })}
+                  onChange={() => toggleSelectedPath(normalizedEntry)}
+                />
+                <Button
+                  type="button"
+                  variant="ghost"
+                  disabled={Boolean(pending)}
+                  onClick={() => void browse(entryPath)}
+                >
+                  <Folder size={14} aria-hidden="true" /> {entryName}
+                </Button>
+              </div>
+            );
+          })}
           {listing.length === 0 && (
             <p className="settings-row-desc">{t("sidebar.remote.noSubdirs")}</p>
           )}
         </section>
       )}
-      <label className="ssh-field ssh-wide" htmlFor="remote-workspace-name">
-        {t("sidebar.remote.nameOptional")}
-        <Input
-          id="remote-workspace-name"
-          value={name}
-          placeholder={t("sidebar.remote.namePlaceholder")}
-          disabled={Boolean(pending)}
-          onChange={(event) => setName(event.target.value)}
-        />
-      </label>
+      {selectedPaths.length > 0 && (
+        <section
+          className="ssh-selected-paths ssh-wide"
+          data-testid="ssh-selected-paths"
+          aria-label={t("sidebar.remote.selectedDirsLabel", {
+            count: selectedPaths.length,
+          })}
+        >
+          <div className="ssh-selected-paths-head">
+            <span>
+              {t("sidebar.remote.selectedDirsLabel", {
+                count: selectedPaths.length,
+              })}
+            </span>
+            <button
+              type="button"
+              className="ssh-selected-clear"
+              disabled={Boolean(pending)}
+              onClick={() => setSelectedPaths([])}
+            >
+              {t("sidebar.remote.clearSelected")}
+            </button>
+          </div>
+          <div className="ssh-selected-chips">
+            {selectedPaths.map((dirPath) => (
+              <span key={dirPath} className="ssh-selected-chip" title={dirPath}>
+                <span>{dirPath}</span>
+                <button
+                  type="button"
+                  className="ssh-selected-chip-remove"
+                  disabled={Boolean(pending)}
+                  aria-label={t("sidebar.remote.removeSelectedAria", {
+                    path: dirPath,
+                  })}
+                  onClick={() => toggleSelectedPath(dirPath)}
+                >
+                  <X size={11} aria-hidden="true" />
+                </button>
+              </span>
+            ))}
+          </div>
+        </section>
+      )}
+      {selectedPaths.length === 0 && (
+        <label className="ssh-field ssh-wide" htmlFor="remote-workspace-name">
+          {t("sidebar.remote.nameOptional")}
+          <Input
+            id="remote-workspace-name"
+            value={name}
+            placeholder={t("sidebar.remote.namePlaceholder")}
+            disabled={Boolean(pending)}
+            onChange={(event) => setName(event.target.value)}
+          />
+        </label>
+      )}
       <div className="ssh-dialog-actions ssh-wide">
         <div />
         <div>
@@ -398,11 +509,18 @@ function RemoteWorkspaceForm({
           <Button
             type="submit"
             variant="primary"
-            disabled={!path.startsWith("/") || Boolean(pending)}
+            disabled={
+              (selectedPaths.length === 0 && !path.startsWith("/")) ||
+              Boolean(pending)
+            }
           >
             {pending === "add"
               ? t("sidebar.remote.adding")
-              : t("sidebar.remote.addProject")}
+              : selectedPaths.length > 0
+                ? t("sidebar.remote.addProjects", {
+                    count: selectedPaths.length,
+                  })
+                : t("sidebar.remote.addProject")}
           </Button>
         </div>
       </div>

@@ -37,20 +37,51 @@ export function selectWorkspace(id: string) {
   else newTask(id);
 }
 
-/** Prompts for a folder using the current host's native picker or web prompt. */
+/** Prompts for one or more folders using the host's native picker or web prompt. */
 export async function addWorkspace() {
-  const path = isMockApi
+  const picked = isMockApi
     ? window.prompt(t("actions.promptWorkspacePath"))
-    : await invoke<string | null>("plugin:dialog|open", {
+    : await invoke<string | string[] | null>("plugin:dialog|open", {
         options: {
           directory: true,
-          multiple: false,
+          multiple: true,
           title: t("actions.addWorkspaceTitle"),
         },
       });
-  if (!path?.trim()) return;
-  const workspace = await useWorkspacesStore.getState().add(path.trim());
-  selectWorkspace(workspace.id);
+  const rawPaths = Array.isArray(picked)
+    ? picked
+    : typeof picked === "string"
+      ? isMockApi
+        ? picked.split(/[\r\n,，]+/)
+        : [picked]
+      : [];
+  const uniquePaths: string[] = [];
+  const seen = new Set<string>();
+  for (const item of rawPaths) {
+    const trimmed = item.trim();
+    if (!trimmed) continue;
+    const key = trimmed.replace(/\\/g, "/").toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    uniquePaths.push(trimmed);
+  }
+  if (uniquePaths.length === 0) return;
+
+  const addedIds: string[] = [];
+  for (const dirPath of uniquePaths) {
+    try {
+      const workspace = await useWorkspacesStore.getState().add(dirPath);
+      addedIds.push(workspace.id);
+    } catch (err) {
+      reportError(err);
+    }
+  }
+  if (addedIds.length > 0) {
+    selectWorkspace(addedIds[0]);
+    if (addedIds.length > 1) {
+      toast(t("actions.addedMultipleWorkspaces", { count: addedIds.length }));
+    }
+  }
 }
 
 /** Opens the task's workspace through the frozen IPC command. */

@@ -452,6 +452,12 @@ exec find . \( -name .git -o -name .ssh -o -name node_modules -o -name target \)
         if !valid_absolute_path(dir) || !valid_relative_path(relative) {
             return Err(SshError::Invalid("文件路径必须位于远端工作区内。"));
         }
+        let joined = format!("{}/{}", dir.trim_end_matches('/'), relative);
+        if is_forbidden_remote_path(&joined) {
+            return Err(SshError::Invalid(
+                "出于安全限制，不允许预览敏感目录或凭据文件。",
+            ));
+        }
         let limit = remote_preview_byte_limit(relative).to_string();
         let output = self
             .output(
@@ -462,8 +468,19 @@ case "$2" in
     */*) cd -P "./${2%/*}" || exit 44 ;;
 esac
 case "$PWD/" in "${root%/}/"*) ;; *) exit 45;; esac
-file=./${2##*/}
-case "$PWD/${2##*/}" in */.[sS][sS][hH]/*|*/.[cC][oO][dD][eE][xX]/[aA][uU][tT][hH].[jJ][sS][oO][nN]|*/.[gG][eE][mM][iI][nN][iI]/[oO][aA][uU][tT][hH]_[cC][rR][eE][dD][sS].[jJ][sS][oO][nN]) exit 45;; esac
+base=${2##*/}
+file=./$base
+lower=$(printf '%s' "$PWD/$base" | tr '[:upper:]' '[:lower:]')
+case "$lower" in
+    */.ssh/*|*/.aws/*|*/.gnupg/*|*/.kube/*|*/.docker/*|*/.git/*|*/.codex/*|*/.opencode/*|*/.config/gh/*|*/.config/gcloud/*|/etc/passwd|/etc/shadow|/etc/gshadow|/etc/sudoers|/etc/sudoers.d/*|/proc/*|/sys/*) exit 45;;
+    */.gemini/antigravity-cli/brain/*|*/.claude/plans/*) ;;
+    */.gemini/*|*/.claude/*) exit 45;;
+esac
+lower_base=$(printf '%s' "$base" | tr '[:upper:]' '[:lower:]')
+case "$lower_base" in
+    .env.example|.env.sample|.env.template) ;;
+    .env|.env.*|*.pem|*.key|*.p12|*.pfx|*.jks|*.keystore|*.kdbx|*.ppk|id_rsa|id_rsa.*|id_ed25519|id_ed25519.*|id_ecdsa|id_ecdsa.*|id_dsa|id_dsa.*|authorized_keys|known_hosts|auth.json|oauth_creds.json|.credentials.json|credentials.json|credentials|.netrc|.npmrc|.pypirc|.git-credentials|secrets.json|secrets.yaml|secrets.yml|secrets.toml|master.key|cookies.sqlite) exit 45;;
+esac
 [ ! -L "$file" ] || exit 45
 [ -e "$file" ] || exit 44
 [ -f "$file" ] || exit 45
@@ -487,6 +504,70 @@ exec head -c "$limit" "$file"
             _ => return Err(SshError::Failed(failure_message(&output))),
         }
         parse_file_read_output_for_path(relative, &output.stdout).map(Some)
+    }
+
+    /// Reads an authorized non-workspace regular file on the remote SSH host for
+    /// read-only preview, enforcing canonical path checks, symlink rejection, and the
+    /// sensitive directory / credential file blocklist both locally and remotely.
+    pub async fn read_external_file(
+        &self,
+        abs_path: &str,
+    ) -> Result<Option<FileReadResult>, SshError> {
+        if !valid_absolute_path(abs_path) || abs_path.ends_with('/') {
+            return Err(SshError::Invalid(
+                "远端文件路径必须为合法的 POSIX 绝对文件路径。",
+            ));
+        }
+        if is_forbidden_remote_path(abs_path) {
+            return Err(SshError::Invalid(
+                "出于安全限制，不允许预览敏感目录或凭据文件。",
+            ));
+        }
+        let limit = remote_preview_byte_limit(abs_path).to_string();
+        let output = self
+            .output(
+                r#"
+target=$1
+base=${target##*/}
+[ -n "$base" ] && [ "$base" != "." ] && [ "$base" != ".." ] || exit 45
+dir=${target%/*}
+[ -n "$dir" ] || dir=/
+cd -P "$dir" || exit 44
+file=./$base
+lower=$(printf '%s' "$PWD/$base" | tr '[:upper:]' '[:lower:]')
+case "$lower" in
+    */.ssh/*|*/.aws/*|*/.gnupg/*|*/.kube/*|*/.docker/*|*/.git/*|*/.codex/*|*/.opencode/*|*/.config/gh/*|*/.config/gcloud/*|/etc/passwd|/etc/shadow|/etc/gshadow|/etc/sudoers|/etc/sudoers.d/*|/proc/*|/sys/*) exit 45;;
+    */.gemini/antigravity-cli/brain/*|*/.claude/plans/*) ;;
+    */.gemini/*|*/.claude/*) exit 45;;
+esac
+lower_base=$(printf '%s' "$base" | tr '[:upper:]' '[:lower:]')
+case "$lower_base" in
+    .env.example|.env.sample|.env.template) ;;
+    .env|.env.*|*.pem|*.key|*.p12|*.pfx|*.jks|*.keystore|*.kdbx|*.ppk|id_rsa|id_rsa.*|id_ed25519|id_ed25519.*|id_ecdsa|id_ecdsa.*|id_dsa|id_dsa.*|authorized_keys|known_hosts|auth.json|oauth_creds.json|.credentials.json|credentials.json|credentials|.netrc|.npmrc|.pypirc|.git-credentials|secrets.json|secrets.yaml|secrets.yml|secrets.toml|master.key|cookies.sqlite) exit 45;;
+esac
+[ ! -L "$file" ] || exit 45
+[ -e "$file" ] || exit 44
+[ -f "$file" ] || exit 45
+size=$(stat -c %s "$file" 2>/dev/null || stat -f %z "$file") || exit 46
+printf '%s\n' "$size"
+limit=${2:-2097152}
+[ "$size" -le "$limit" ] || limit=8192
+exec head -c "$limit" "$file"
+"#,
+                &[abs_path, &limit],
+            )
+            .await?;
+        match output.status.code() {
+            Some(44) => return Ok(None),
+            Some(45) => {
+                return Err(SshError::Invalid(
+                    "出于安全限制，不允许预览敏感目录、凭据文件或符号链接目标。",
+                ));
+            }
+            Some(0) => {}
+            _ => return Err(SshError::Failed(failure_message(&output))),
+        }
+        parse_file_read_output_for_path(abs_path, &output.stdout).map(Some)
     }
 
     /// Streams a validated local regular file over SSH `stdin` into the remote user's
@@ -983,6 +1064,123 @@ pub fn path_text(path: &Path) -> Result<&str, SshError> {
         .ok_or(SshError::Invalid("远端路径须为 POSIX 绝对路径。"))
 }
 
+/// Checks whether a remote POSIX path targets a protected credential/system directory or
+/// sensitive secret filename that must never be previewed.
+pub fn is_forbidden_remote_path(path: &str) -> bool {
+    let lower = path.trim().to_ascii_lowercase();
+    if lower.is_empty() || lower.contains('\0') {
+        return true;
+    }
+    let normalized = if lower.starts_with('/') {
+        lower
+    } else {
+        format!("/{lower}")
+    };
+
+    if normalized.starts_with("/etc/passwd")
+        || normalized.starts_with("/etc/shadow")
+        || normalized.starts_with("/etc/gshadow")
+        || normalized.starts_with("/etc/sudoers")
+        || normalized.starts_with("/proc/")
+        || normalized == "/proc"
+        || normalized.starts_with("/sys/")
+        || normalized == "/sys"
+    {
+        return true;
+    }
+
+    let segments: Vec<&str> = normalized
+        .split('/')
+        .filter(|seg| !seg.is_empty())
+        .collect();
+    let Some(&leaf) = segments.last() else {
+        return true;
+    };
+
+    let in_approved_agent_artifact = normalized.contains("/.gemini/antigravity-cli/brain/")
+        || normalized.contains("/.claude/plans/");
+
+    for (idx, &seg) in segments.iter().enumerate() {
+        if matches!(
+            seg,
+            ".ssh" | ".aws" | ".gnupg" | ".kube" | ".docker" | ".git" | ".codex" | ".opencode"
+        ) {
+            return true;
+        }
+        if seg == ".config"
+            && segments
+                .get(idx + 1)
+                .is_some_and(|next| matches!(*next, "gh" | "gcloud" | "opencode"))
+        {
+            return true;
+        }
+        if !in_approved_agent_artifact && matches!(seg, ".gemini" | ".claude") {
+            return true;
+        }
+    }
+
+    if is_sensitive_filename_lower(leaf) {
+        return true;
+    }
+    if in_approved_agent_artifact
+        && [
+            "auth", "token", "cred", "secret", "key", "password", "passwd", "cookie",
+        ]
+        .iter()
+        .any(|pattern| leaf.contains(pattern))
+    {
+        return true;
+    }
+    false
+}
+
+fn is_sensitive_filename_lower(leaf: &str) -> bool {
+    if matches!(leaf, ".env.example" | ".env.sample" | ".env.template") {
+        return false;
+    }
+    if leaf == ".env" || leaf.starts_with(".env.") {
+        return true;
+    }
+    if matches!(
+        leaf,
+        "id_rsa"
+            | "id_ed25519"
+            | "id_ecdsa"
+            | "id_dsa"
+            | "authorized_keys"
+            | "known_hosts"
+            | "auth.json"
+            | "oauth_creds.json"
+            | ".credentials.json"
+            | "credentials.json"
+            | "credentials"
+            | ".netrc"
+            | ".npmrc"
+            | ".pypirc"
+            | ".git-credentials"
+            | "secrets.json"
+            | "secrets.yaml"
+            | "secrets.yml"
+            | "secrets.toml"
+            | "master.key"
+            | "cookies.sqlite"
+            | "login data"
+    ) {
+        return true;
+    }
+    if leaf.starts_with("id_rsa.")
+        || leaf.starts_with("id_ed25519.")
+        || leaf.starts_with("id_ecdsa.")
+        || leaf.starts_with("id_dsa.")
+    {
+        return true;
+    }
+    matches!(
+        Path::new(leaf).extension().and_then(|ext| ext.to_str()),
+        Some("pem" | "key" | "p12" | "pfx" | "jks" | "keystore" | "kdbx" | "ppk" | "ovpn")
+    )
+}
+
 /// Validates a repo/workspace relative POSIX file path without native path parsing.
 pub fn valid_relative_path(path: &str) -> bool {
     !path.contains('\0')
@@ -1107,6 +1305,8 @@ fn parse_file_read_output_for_path(path: &str, stdout: &[u8]) -> Result<FileRead
                 size,
                 data_base64: None,
                 mime_type: Some(mime_type.to_owned()),
+                scope: None,
+                workspace_name: None,
             });
         }
         let encoded = encode_base64_ssh(bytes);
@@ -1122,6 +1322,8 @@ fn parse_file_read_output_for_path(path: &str, stdout: &[u8]) -> Result<FileRead
                 size,
                 data_base64: Some(encoded),
                 mime_type: Some(mime_type.to_owned()),
+                scope: None,
+                workspace_name: None,
             });
         }
         return Ok(FileReadResult {
@@ -1130,6 +1332,8 @@ fn parse_file_read_output_for_path(path: &str, stdout: &[u8]) -> Result<FileRead
             size,
             data_base64: Some(encoded),
             mime_type: Some(mime_type.to_owned()),
+            scope: None,
+            workspace_name: None,
         });
     }
 
@@ -1145,6 +1349,8 @@ fn parse_file_read_output_for_path(path: &str, stdout: &[u8]) -> Result<FileRead
         size,
         data_base64: None,
         mime_type: None,
+        scope: None,
+        workspace_name: None,
     })
 }
 

@@ -75,10 +75,16 @@ pub(super) async fn task_open_file<R: Runtime>(
     task_id: TaskId,
     path: Option<String>,
     target: FileOpenTarget,
+    allow_external: Option<bool>,
 ) -> Result<()> {
     if let Some(path) = state
         .core()
-        .task_open_file(&task_id, path.as_deref(), target)
+        .task_open_file_with_external(
+            &task_id,
+            path.as_deref(),
+            target,
+            allow_external.unwrap_or(false),
+        )
         .await?
     {
         app.opener()

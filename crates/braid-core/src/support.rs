@@ -4,8 +4,8 @@ use std::path::{Component, Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use braid_git::GitError;
-use braid_protocol::ContentBlock;
-use braid_store::StoreError;
+use braid_protocol::{ContentBlock, FileReadScope, Task, TaskEvent, ToolOutput};
+use braid_store::{Store, StoreError};
 
 use crate::error::{BraidError, Result};
 
@@ -263,7 +263,742 @@ tokio::task_local! {
     pub(crate) static ARTIFACT_TEST_HOME: PathBuf;
 }
 
+/// A validated read-only local preview path together with its authorization scope.
+#[derive(Debug, Clone)]
+pub(crate) struct ResolvedReadonlyPath {
+    pub path: PathBuf,
+    pub scope: FileReadScope,
+    pub workspace_name: Option<String>,
+}
+
+/// Marker embedded in errors rejected by the hard sensitive/credential path blocklist.
+pub(crate) const SENSITIVE_PATH_ERROR_MSG: &str =
+    "出于安全限制，不允许预览敏感目录或凭据文件（sensitive_path）。";
+
+fn resolve_home_pair_sync_fallback() -> Option<PathBuf> {
+    #[cfg(test)]
+    {
+        ARTIFACT_TEST_HOME
+            .try_with(Clone::clone)
+            .ok()
+            .or_else(std::env::home_dir)
+    }
+    #[cfg(not(test))]
+    {
+        std::env::home_dir()
+    }
+}
+
+/// Checks whether a local path hits a protected OS/credential directory or sensitive secret
+/// filename. Always checked on both the logical path and the canonicalized real path.
+pub(crate) fn is_forbidden_local_sensitive_path(
+    path: &Path,
+    home: Option<&Path>,
+    canonical_home: Option<&Path>,
+) -> bool {
+    let cleaned = strip_windows_verbatim(path.to_path_buf());
+    let posix = cleaned.to_string_lossy().replace('\\', "/");
+    let lower = posix.to_ascii_lowercase();
+    if lower.is_empty() || lower.contains('\0') {
+        return true;
+    }
+
+    // Block POSIX and Windows OS system/credential roots.
+    if lower.starts_with("/etc/passwd")
+        || lower.starts_with("/etc/shadow")
+        || lower.starts_with("/etc/gshadow")
+        || lower.starts_with("/etc/sudoers")
+        || lower.starts_with("/proc/")
+        || lower == "/proc"
+        || lower.starts_with("/sys/")
+        || lower == "/sys"
+        || lower.contains("/windows/system32/")
+        || lower.contains("/windows/syswow64/")
+        || lower.ends_with("/windows/win.ini")
+        || lower.ends_with("/windows/system.ini")
+        || lower.contains("/google/chrome/user data/")
+        || lower.contains("/microsoft/edge/user data/")
+        || lower.contains("/mozilla/firefox/profiles/")
+    {
+        return true;
+    }
+
+    let in_home_private = [home, canonical_home].into_iter().flatten().any(|base| {
+        [
+            ".ssh",
+            ".aws",
+            ".gnupg",
+            ".kube",
+            ".docker",
+            ".codex",
+            ".opencode",
+            ".config/gh",
+            ".config/gcloud",
+            ".config/opencode",
+        ]
+        .iter()
+        .any(|dir| path_starts_with(&cleaned, &base.join(dir)))
+    });
+    if in_home_private {
+        return true;
+    }
+
+    let in_approved_artifact = [home, canonical_home].into_iter().flatten().any(|base| {
+        [".gemini/antigravity-cli/brain", ".claude/plans"]
+            .iter()
+            .any(|dir| path_starts_with(&cleaned, &base.join(dir)))
+    });
+
+    let segments: Vec<String> = lower
+        .split('/')
+        .filter(|seg| !seg.is_empty())
+        .map(str::to_owned)
+        .collect();
+    let Some(leaf) = segments.last() else {
+        return true;
+    };
+
+    for (idx, seg) in segments.iter().enumerate() {
+        if matches!(
+            seg.as_str(),
+            ".ssh" | ".aws" | ".gnupg" | ".kube" | ".docker" | ".git" | ".codex" | ".opencode"
+        ) {
+            return true;
+        }
+        if seg == ".config"
+            && segments
+                .get(idx + 1)
+                .is_some_and(|next| matches!(next.as_str(), "gh" | "gcloud" | "opencode"))
+        {
+            return true;
+        }
+        if !in_approved_artifact && matches!(seg.as_str(), ".gemini" | ".claude") {
+            return true;
+        }
+    }
+
+    is_sensitive_local_filename(leaf)
+}
+
+fn is_sensitive_local_filename(leaf: &str) -> bool {
+    if matches!(leaf, ".env.example" | ".env.sample" | ".env.template") {
+        return false;
+    }
+    if leaf == ".env" || leaf.starts_with(".env.") {
+        return true;
+    }
+    if matches!(
+        leaf,
+        "id_rsa"
+            | "id_ed25519"
+            | "id_ecdsa"
+            | "id_dsa"
+            | "authorized_keys"
+            | "known_hosts"
+            | "auth.json"
+            | "oauth_creds.json"
+            | ".credentials.json"
+            | "credentials.json"
+            | "credentials"
+            | ".netrc"
+            | ".npmrc"
+            | ".pypirc"
+            | ".git-credentials"
+            | "secrets.json"
+            | "secrets.yaml"
+            | "secrets.yml"
+            | "secrets.toml"
+            | "master.key"
+            | "cookies.sqlite"
+            | "login data"
+            | "win.ini"
+            | "system.ini"
+    ) {
+        return true;
+    }
+    if leaf.starts_with("id_rsa.")
+        || leaf.starts_with("id_ed25519.")
+        || leaf.starts_with("id_ecdsa.")
+        || leaf.starts_with("id_dsa.")
+    {
+        return true;
+    }
+    matches!(
+        Path::new(leaf).extension().and_then(|ext| ext.to_str()),
+        Some("pem" | "key" | "p12" | "pfx" | "jks" | "keystore" | "kdbx" | "ppk" | "ovpn")
+    )
+}
+
+fn decode_percent_utf8(raw: &str) -> String {
+    let bytes = raw.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%'
+            && i + 2 < bytes.len()
+            && let (Some(hi), Some(lo)) = (hex_nibble(bytes[i + 1]), hex_nibble(bytes[i + 2]))
+        {
+            out.push((hi << 4) | lo);
+            i += 3;
+            continue;
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    String::from_utf8(out).unwrap_or_else(|_| raw.to_owned())
+}
+
+fn hex_nibble(b: u8) -> Option<u8> {
+    match b {
+        b'0'..=b'9' => Some(b - b'0'),
+        b'a'..=b'f' => Some(b - b'a' + 10),
+        b'A'..=b'F' => Some(b - b'A' + 10),
+        _ => None,
+    }
+}
+
+/// Normalizes a raw local/remote path or `file://` URI (stripping `#L..` fragments & percent escapes).
+pub(crate) fn normalize_candidate_path_text(raw: &str) -> String {
+    let mut s = raw.trim();
+    if let Some(stripped) = s.strip_prefix('<').and_then(|v| v.strip_suffix('>')) {
+        s = stripped.trim();
+    }
+    if let Some(rest) = s
+        .strip_prefix("file:///")
+        .or_else(|| s.strip_prefix("FILE:///"))
+    {
+        let decoded = decode_percent_utf8(rest);
+        let bytes = decoded.as_bytes();
+        // `file:///D:/foo` -> `D:/foo`; `file:///home/foo` -> `/home/foo`.
+        let body = if bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' {
+            decoded
+        } else {
+            format!("/{decoded}")
+        };
+        return strip_line_fragment(&body).to_owned();
+    }
+    let decoded = if s.contains('%') {
+        decode_percent_utf8(s)
+    } else {
+        s.to_owned()
+    };
+    strip_line_fragment(&decoded).to_owned()
+}
+
+fn strip_line_fragment(path: &str) -> &str {
+    let without_hash = path.split('#').next().unwrap_or(path);
+    let without_query = without_hash.split('?').next().unwrap_or(without_hash);
+    // Strip trailing `:line` or `:line:col` while preserving Windows drive letter `C:`.
+    let bytes = without_query.as_bytes();
+    let min_colon = if bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' {
+        2
+    } else {
+        0
+    };
+    if let Some(last_colon) = without_query.rfind(':')
+        && last_colon > min_colon
+    {
+        let tail = &without_query[last_colon + 1..];
+        if !tail.is_empty() && tail.bytes().all(|b| b.is_ascii_digit()) {
+            let prefix = &without_query[..last_colon];
+            if let Some(prev_colon) = prefix.rfind(':')
+                && prev_colon > min_colon
+            {
+                let mid = &prefix[prev_colon + 1..];
+                if !mid.is_empty() && mid.bytes().all(|b| b.is_ascii_digit()) {
+                    return &prefix[..prev_colon];
+                }
+            }
+            return prefix;
+        }
+    }
+    without_query
+}
+
+fn canonical_path_compare_key(raw: &str, is_remote: bool) -> String {
+    let normalized = normalize_candidate_path_text(raw);
+    let mut slashes = normalized.replace('\\', "/");
+    slashes = strip_windows_verbatim_text(&slashes).to_owned();
+    while slashes.len() > 1 && slashes.ends_with('/') {
+        slashes.pop();
+    }
+    if is_remote {
+        slashes
+    } else if cfg!(windows) {
+        slashes.to_ascii_lowercase()
+    } else {
+        // Normalize Windows-style drive letters case-insensitively on all hosts for unit tests.
+        let bytes = slashes.as_bytes();
+        if bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' {
+            slashes.to_ascii_lowercase()
+        } else {
+            slashes
+        }
+    }
+}
+
+fn strip_windows_verbatim_text(input: &str) -> &str {
+    input
+        .strip_prefix("//?/")
+        .or_else(|| input.strip_prefix("//./"))
+        .unwrap_or(input)
+}
+
+fn path_leaf_name(raw: &str) -> Option<String> {
+    let normalized = normalize_candidate_path_text(raw).replace('\\', "/");
+    let trimmed = normalized.trim_end_matches('/');
+    let leaf = trimmed.rsplit('/').next()?.trim();
+    if leaf.is_empty() || leaf == "." || leaf == ".." {
+        None
+    } else {
+        Some(leaf.to_owned())
+    }
+}
+
+fn extract_paths_from_markdown_text(text: &str, out: &mut Vec<String>) {
+    // 1. Markdown links/images: `[label](target)`
+    let bytes = text.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b']' && i + 1 < bytes.len() && bytes[i + 1] == b'(' {
+            let start = i + 2;
+            let mut depth = 1usize;
+            let mut j = start;
+            while j < bytes.len() && depth > 0 {
+                match bytes[j] {
+                    b'(' => depth += 1,
+                    b')' => depth -= 1,
+                    b'\r' | b'\n' => break,
+                    _ => {}
+                }
+                if depth > 0 {
+                    j += 1;
+                }
+            }
+            if depth == 0 && j > start {
+                let raw_target = text[start..j].trim();
+                let target = raw_target
+                    .split_once(" \"")
+                    .map(|(head, _)| head)
+                    .unwrap_or(raw_target)
+                    .trim();
+                if looks_like_file_path_token(target) {
+                    out.push(target.to_owned());
+                }
+            }
+            i = j + 1;
+            continue;
+        }
+        i += 1;
+    }
+
+    // 2. Inline code spans containing path separators: `` `D:/proj/foo.sql` ``
+    let mut in_tick = false;
+    let mut tick_start = 0usize;
+    for (idx, ch) in text.char_indices() {
+        if ch == '`' {
+            if in_tick {
+                let snippet = text[tick_start..idx].trim();
+                if !snippet.contains('\n') && looks_like_file_path_token(snippet) {
+                    out.push(snippet.to_owned());
+                }
+                in_tick = false;
+            } else {
+                in_tick = true;
+                tick_start = idx + 1;
+            }
+        }
+    }
+}
+
+fn looks_like_file_path_token(raw: &str) -> bool {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed.len() > 2048 {
+        return false;
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    if lower.starts_with("http://")
+        || lower.starts_with("https://")
+        || lower.starts_with("mailto:")
+        || lower.starts_with("data:")
+    {
+        return false;
+    }
+    if lower.starts_with("file:///") {
+        return true;
+    }
+    let normalized = normalize_candidate_path_text(trimmed);
+    looks_absolute(&normalized) && (normalized.contains('/') || normalized.contains('\\'))
+}
+
+fn collect_json_path_strings(value: &serde_json::Value, depth: u8, out: &mut Vec<String>) {
+    if depth > 4 {
+        return;
+    }
+    match value {
+        serde_json::Value::String(s) => {
+            if looks_like_file_path_token(s) {
+                out.push(s.clone());
+            }
+        }
+        serde_json::Value::Array(items) => {
+            for item in items.iter().take(64) {
+                collect_json_path_strings(item, depth + 1, out);
+            }
+        }
+        serde_json::Value::Object(map) => {
+            for (key, val) in map {
+                let is_path_key = matches!(
+                    key.as_str(),
+                    "path"
+                        | "Path"
+                        | "filePath"
+                        | "file_path"
+                        | "targetFile"
+                        | "TargetFile"
+                        | "absolutePath"
+                        | "AbsolutePath"
+                        | "file"
+                        | "filename"
+                        | "TargetFilepath"
+                        | "paths"
+                        | "files"
+                );
+                if is_path_key
+                    || matches!(
+                        val,
+                        serde_json::Value::Object(_) | serde_json::Value::Array(_)
+                    )
+                {
+                    collect_json_path_strings(val, depth + 1, out);
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
+fn extract_paths_from_event(event: &TaskEvent, out: &mut Vec<String>) {
+    match event {
+        TaskEvent::FileChanged { path, .. } => out.push(path.clone()),
+        TaskEvent::ToolCallStarted {
+            title,
+            input,
+            locations,
+            ..
+        } => {
+            for loc in locations {
+                out.push(loc.path.clone());
+            }
+            if let Some(val) = input {
+                collect_json_path_strings(val, 0, out);
+            }
+            extract_paths_from_markdown_text(title, out);
+        }
+        TaskEvent::ToolCallUpdated {
+            title,
+            output,
+            locations,
+            ..
+        } => {
+            if let Some(locs) = locations {
+                for loc in locs {
+                    out.push(loc.path.clone());
+                }
+            }
+            if let Some(t) = title {
+                extract_paths_from_markdown_text(t, out);
+            }
+            if let Some(ToolOutput::Text { text }) = output {
+                extract_paths_from_markdown_text(text, out);
+            }
+        }
+        TaskEvent::TurnStarted { content, .. } => {
+            for block in content {
+                match block {
+                    ContentBlock::FileRef { path, .. } => out.push(path.clone()),
+                    ContentBlock::Text { text } => extract_paths_from_markdown_text(text, out),
+                    ContentBlock::Image { .. } => {}
+                }
+            }
+        }
+        TaskEvent::TurnSteered { text } => extract_paths_from_markdown_text(text, out),
+        _ => {}
+    }
+}
+
+/// Checks whether the persisted transcript of `task_id` explicitly references `target_path`
+/// via `FileChanged`, `ToolCallStarted`/`ToolCallUpdated`, `TurnStarted`, `TurnSteered`, or
+/// reconstructed `MessageDelta` agent replies.
+pub(crate) async fn task_transcript_mentions_path(
+    store: &Store,
+    task_id: &str,
+    target_path: &str,
+    canonical_local: Option<&Path>,
+    is_remote: bool,
+) -> Result<bool> {
+    let Some(leaf) = path_leaf_name(target_path) else {
+        return Ok(false);
+    };
+    let (structured, messages) = store
+        .events()
+        .matching_path_reference_events(task_id, &leaf, 64)
+        .await
+        .map_err(map_store_error)?;
+    if structured.is_empty() && messages.is_empty() {
+        return Ok(false);
+    }
+
+    let target_key = canonical_path_compare_key(target_path, is_remote);
+    let canonical_key = canonical_local.map(|p| {
+        canonical_path_compare_key(
+            &strip_windows_verbatim(p.to_path_buf()).to_string_lossy(),
+            false,
+        )
+    });
+
+    let mut candidates = Vec::new();
+    for env in &structured {
+        extract_paths_from_event(&env.event, &mut candidates);
+    }
+    for msg in &messages {
+        extract_paths_from_markdown_text(msg, &mut candidates);
+    }
+
+    for candidate in candidates {
+        let cand_key = canonical_path_compare_key(&candidate, is_remote);
+        if cand_key == target_key {
+            return Ok(true);
+        }
+        if let Some(ref canon_key) = canonical_key
+            && cand_key == *canon_key
+        {
+            return Ok(true);
+        }
+        if !is_remote && let Some(canon_target) = canonical_local {
+            let norm = normalize_candidate_path_text(&candidate);
+            if looks_absolute(&norm)
+                && let Ok(cand_real) = tokio::fs::canonicalize(Path::new(&norm)).await
+                && paths_equal(
+                    &strip_windows_verbatim(cand_real),
+                    &strip_windows_verbatim(canon_target.to_path_buf()),
+                )
+            {
+                return Ok(true);
+            }
+        }
+    }
+
+    Ok(false)
+}
+
+/// 3-layer controlled local read-only path resolver shared by `file_read`, `file_read_external`,
+/// and `open_task_file`:
+///
+/// 0. Current `task.cwd` (`Workspace`) or approved agent artifacts (`Artifact`).
+/// 1. Any other registered local Braid workspace (`OtherWorkspace`).
+/// 2. Non-sensitive external path explicitly referenced in the task's persisted transcript (`TranscriptExternal`).
+/// 3. Desktop-only explicit user authorization (`ExplicitExternal`) when `allow_explicit_external` is true.
+///
+/// Always enforces canonical path resolution, symlink safety, and the hard sensitive/credential
+/// directory & filename blocklist across layers 1–3.
+pub(crate) async fn resolve_readonly_local_path_layered(
+    store: &Store,
+    task: &Task,
+    raw: &str,
+    allow_explicit_external: bool,
+) -> Result<ResolvedReadonlyPath> {
+    let cwd = Path::new(&task.cwd);
+    let home = resolve_home_pair_sync_fallback();
+    let canonical_home = match &home {
+        Some(h) => Some(strip_windows_verbatim(
+            tokio::fs::canonicalize(h)
+                .await
+                .unwrap_or_else(|_| h.clone()),
+        )),
+        None => None,
+    };
+
+    // Layer 0a & 0b: Current task workspace & approved agent artifacts.
+    let workspace_res = resolve_task_path(cwd, raw).await;
+    let is_agent_private = |p: &Path| {
+        [home.as_deref(), canonical_home.as_deref()]
+            .into_iter()
+            .flatten()
+            .any(|base| {
+                [".gemini", ".claude"]
+                    .iter()
+                    .any(|dir| path_starts_with(p, &base.join(dir)))
+            })
+    };
+
+    if let Ok(ws_path) = &workspace_res {
+        let real = tokio::fs::canonicalize(&ws_path.absolute)
+            .await
+            .unwrap_or_else(|_| ws_path.absolute.clone());
+        let candidate_abs = if Path::new(raw).is_absolute() {
+            PathBuf::from(raw)
+        } else {
+            ws_path.absolute.clone()
+        };
+        if !is_agent_private(&candidate_abs) && !is_agent_private(&real) {
+            return Ok(ResolvedReadonlyPath {
+                path: ws_path.absolute.clone(),
+                scope: FileReadScope::Workspace,
+                workspace_name: None,
+            });
+        }
+        // Inside `.gemini` or `.claude`: strictly allow ONLY approved artifacts.
+        if let (Some(h), Some(ch)) = (home.as_deref(), canonical_home.as_deref())
+            && !raw.contains('\0')
+            && !raw.split(['/', '\\']).any(|s| s == ".." || s == ".")
+            && let Some(artifact) = checked_artifact(h, ch, &candidate_abs).await
+        {
+            return Ok(ResolvedReadonlyPath {
+                path: artifact,
+                scope: FileReadScope::Artifact,
+                workspace_name: None,
+            });
+        }
+        return Err(BraidError::new(
+            BraidError::INVALID_PATH,
+            SENSITIVE_PATH_ERROR_MSG,
+        ));
+    }
+
+    // Basic hygiene before examining any path outside current `task.cwd`.
+    let cleaned_raw = normalize_candidate_path_text(raw);
+    if cleaned_raw.trim().is_empty()
+        || raw.contains('\0')
+        || cleaned_raw.split(['/', '\\']).any(|s| s == "..")
+        || !looks_absolute(&cleaned_raw)
+    {
+        return Err(workspace_res.unwrap_err());
+    }
+
+    let candidate = PathBuf::from(&cleaned_raw);
+    if candidate
+        .components()
+        .any(|comp| matches!(comp, Component::ParentDir))
+    {
+        return Err(BraidError::new(
+            BraidError::INVALID_PATH,
+            format!("Path traversal is not allowed: '{raw}'"),
+        ));
+    }
+
+    // Approved agent artifacts outside cwd (`.gemini/antigravity-cli/brain`, `.claude/plans`).
+    if is_agent_private(&candidate) {
+        if let (Some(h), Some(ch)) = (home.as_deref(), canonical_home.as_deref())
+            && !cleaned_raw
+                .split(['/', '\\'])
+                .any(|s| s == ".." || s == ".")
+            && let Some(artifact) = checked_artifact(h, ch, &candidate).await
+        {
+            return Ok(ResolvedReadonlyPath {
+                path: artifact,
+                scope: FileReadScope::Artifact,
+                workspace_name: None,
+            });
+        }
+        return Err(BraidError::new(
+            BraidError::INVALID_PATH,
+            SENSITIVE_PATH_ERROR_MSG,
+        ));
+    }
+
+    // Hard sensitive / credential blocklist on logical path before touching filesystem.
+    if is_forbidden_local_sensitive_path(&candidate, home.as_deref(), canonical_home.as_deref()) {
+        return Err(BraidError::new(
+            BraidError::INVALID_PATH,
+            SENSITIVE_PATH_ERROR_MSG,
+        ));
+    }
+
+    // Resolve real path if it exists and re-verify hard blocklist (prevents symlink escapes!).
+    let canonical_opt = tokio::fs::canonicalize(&candidate)
+        .await
+        .ok()
+        .map(strip_windows_verbatim);
+    if let Some(ref real) = canonical_opt
+        && (is_agent_private(real)
+            || is_forbidden_local_sensitive_path(real, home.as_deref(), canonical_home.as_deref()))
+    {
+        return Err(BraidError::new(
+            BraidError::INVALID_PATH,
+            SENSITIVE_PATH_ERROR_MSG,
+        ));
+    }
+
+    // Layer 1: Any other registered local Braid workspace.
+    if let Ok(workspaces) = store.workspaces().list().await {
+        for ws in workspaces {
+            if ws.ssh_host_id.is_some()
+                || crate::workspace::is_scratch_workspace_id(&ws.id)
+                || ws.id == task.workspace_id
+            {
+                continue;
+            }
+            if let Ok(resolved_ws) = resolve_task_path(Path::new(&ws.path), &cleaned_raw).await {
+                let real = tokio::fs::canonicalize(&resolved_ws.absolute)
+                    .await
+                    .map(strip_windows_verbatim)
+                    .unwrap_or_else(|_| resolved_ws.absolute.clone());
+                if is_agent_private(&real)
+                    || is_forbidden_local_sensitive_path(
+                        &real,
+                        home.as_deref(),
+                        canonical_home.as_deref(),
+                    )
+                {
+                    return Err(BraidError::new(
+                        BraidError::INVALID_PATH,
+                        SENSITIVE_PATH_ERROR_MSG,
+                    ));
+                }
+                return Ok(ResolvedReadonlyPath {
+                    path: resolved_ws.absolute,
+                    scope: FileReadScope::OtherWorkspace,
+                    workspace_name: Some(ws.name),
+                });
+            }
+        }
+    }
+
+    // Layer 2: Non-sensitive external path explicitly referenced in this task's persisted transcript.
+    if task_transcript_mentions_path(
+        store,
+        &task.id,
+        &cleaned_raw,
+        canonical_opt.as_deref(),
+        false,
+    )
+    .await?
+    {
+        return Ok(ResolvedReadonlyPath {
+            path: canonical_opt.unwrap_or(candidate),
+            scope: FileReadScope::TranscriptExternal,
+            workspace_name: None,
+        });
+    }
+
+    // Layer 3: Desktop-only explicit one-time user authorization.
+    if allow_explicit_external {
+        return Ok(ResolvedReadonlyPath {
+            path: canonical_opt.unwrap_or(candidate),
+            scope: FileReadScope::ExplicitExternal,
+            workspace_name: None,
+        });
+    }
+
+    Err(BraidError::new(
+        BraidError::INVALID_PATH,
+        format!("Path escapes workspace: '{raw}'"),
+    ))
+}
+
 /// Local preview/open only. Mutations and diffs must always use resolve_task_path.
+#[cfg(test)]
 pub(crate) async fn resolve_readonly_task_or_artifact_path(
     cwd: &Path,
     raw: &str,

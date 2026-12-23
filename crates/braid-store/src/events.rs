@@ -519,6 +519,74 @@ impl Events<'_> {
             .await
     }
 
+    /// Returns persisted structured path-bearing events and reconstructed streamed agent messages
+    /// for `task_id` whose content contains `needle` (case-insensitive substring match, typically
+    /// the target file's basename).
+    ///
+    /// Filtering inside SQLite avoids loading or deserializing unrelated large events (such as
+    /// inline screenshots) on long conversations, while grouping `messageDelta` chunks by `itemId`
+    /// ensures file paths split across streaming deltas are still matched accurately.
+    pub async fn matching_path_reference_events(
+        &self,
+        task_id: &str,
+        needle: &str,
+        limit: u32,
+    ) -> Result<(Vec<TaskEventEnvelope>, Vec<String>)> {
+        let needle = needle.trim();
+        if limit == 0 || needle.is_empty() {
+            return Ok((Vec::new(), Vec::new()));
+        }
+        let task_id = task_id.to_owned();
+        let needle = needle.to_owned();
+        self.0
+            .run(move |db| {
+                let mut structured_stmt = db.prepare_cached(
+                    "SELECT task_id, seq, ts, turn_id, payload FROM events
+                     WHERE task_id = ?1
+                       AND type IN ('fileChanged', 'toolCallStarted', 'toolCallUpdated', 'turnStarted', 'turnSteered')
+                       AND instr(lower(payload), lower(?2)) > 0
+                     ORDER BY seq DESC
+                     LIMIT ?3",
+                )?;
+                let structured = structured_stmt
+                    .query_map(params![&task_id, &needle, limit], |row| {
+                        Ok(TaskEventEnvelope {
+                            task_id: row.get("task_id")?,
+                            seq: row.get("seq")?,
+                            ts: row.get("ts")?,
+                            turn_id: row.get("turn_id")?,
+                            event: json_column(row, "payload")?,
+                        })
+                    })?
+                    .collect::<rusqlite::Result<Vec<_>>>()?;
+
+                let mut message_stmt = db.prepare_cached(
+                    "SELECT full_text FROM (
+                         SELECT item_id, group_concat(chunk, '') AS full_text, max(seq) AS last_seq
+                         FROM (
+                             SELECT seq,
+                                    json_extract(payload, '$.itemId') AS item_id,
+                                    json_extract(payload, '$.text') AS chunk
+                             FROM events
+                             WHERE task_id = ?1 AND type = 'messageDelta'
+                             ORDER BY seq ASC
+                         )
+                         WHERE item_id IS NOT NULL AND chunk IS NOT NULL
+                         GROUP BY item_id
+                     )
+                     WHERE instr(lower(full_text), lower(?2)) > 0
+                     ORDER BY last_seq DESC
+                     LIMIT ?3",
+                )?;
+                let messages = message_stmt
+                    .query_map(params![&task_id, &needle, limit], |row| row.get::<_, String>(0))?
+                    .collect::<rusqlite::Result<Vec<_>>>()?;
+
+                Ok((structured, messages))
+            })
+            .await
+    }
+
     /// Lists persisted `usageUpdated` events within `[from_ms, to_ms]` joined with their task provider.
     pub async fn list_usage_updated_in_range(
         &self,

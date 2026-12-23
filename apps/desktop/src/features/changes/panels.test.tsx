@@ -1536,4 +1536,106 @@ describe("WP-20 Right Panel", () => {
       /\.terminal-xterm \.xterm-viewport::-webkit-scrollbar-thumb\s*\{[^}]*background:\s*transparent;/,
     );
   });
+
+  test("FilesPanel displays cross-workspace / external scope banners, offers explicit one-time preview & external open on denied paths, and hard-blocks sensitive files", async () => {
+    const otherWorkspaceFile = "D:/proj/Erow-ADT/db/V1.0.0__Strategy.sql";
+    const externalFile = "D:/temp/notes.sql";
+    const sensitiveFile = "C:/Users/alice/.ssh/id_rsa";
+
+    const readSpy = vi
+      .spyOn(api, "fileRead")
+      .mockImplementation(async (_taskId, path) => {
+        if (path === otherWorkspaceFile) {
+          return {
+            text: "SELECT 1 AS from_other_ws;",
+            binary: false,
+            size: 26,
+            scope: "otherWorkspace",
+            workspaceName: "Erow-ADT",
+          };
+        }
+        if (path === sensitiveFile) {
+          throw {
+            code: "invalid_path",
+            message:
+              "出于安全限制，不允许预览敏感目录或凭据文件（sensitive_path）。",
+          };
+        }
+        throw {
+          code: "invalid_path",
+          message: `Path escapes workspace: '${path}'`,
+        };
+      });
+    const externalReadSpy = vi
+      .spyOn(api, "fileReadExternal")
+      .mockResolvedValue({
+        text: "SELECT 2 AS from_explicit_external;",
+        binary: false,
+        size: 35,
+        scope: "explicitExternal",
+      });
+    const openSpy = vi.spyOn(api, "taskOpenFile").mockResolvedValue();
+
+    // 1. Cross-workspace file renders immediately with cross-project scope banner.
+    act(() => {
+      useUiStore.getState().selectTask("task-idle-unread");
+      useUiStore
+        .getState()
+        .openRightPanel("files", { path: otherWorkspaceFile });
+    });
+    const { rerender } = renderWithUi(<FilesPanel />);
+    expect(
+      (await screen.findByTestId("files-scope-banner")).textContent,
+    ).toContain("跨项目只读预览 · Erow-ADT");
+    expect(readSpy).toHaveBeenCalledWith(
+      "task-idle-unread",
+      otherWorkspaceFile,
+    );
+
+    // 2. Unregistered, unmentioned file shows Layer 3 explicit preview & external open actions.
+    act(() => {
+      useUiStore.getState().openRightPanel("files", { path: externalFile });
+    });
+    rerender(
+      <TooltipProvider>
+        <FilesPanel />
+      </TooltipProvider>,
+    );
+    const previewOnceBtn = await screen.findByRole("button", {
+      name: "仅本次只读预览",
+    });
+    const openEditorBtn = screen.getAllByRole("button", {
+      name: "在编辑器打开",
+    })[1];
+    fireEvent.click(openEditorBtn);
+    expect(openSpy).toHaveBeenCalledWith(
+      "task-idle-unread",
+      externalFile,
+      "editor",
+      true,
+    );
+
+    fireEvent.click(previewOnceBtn);
+    expect(
+      (await screen.findByTestId("files-scope-banner")).textContent,
+    ).toContain("工作区外只读预览");
+    expect(externalReadSpy).toHaveBeenCalledWith(
+      "task-idle-unread",
+      externalFile,
+    );
+
+    // 3. Sensitive credential file shows hard security block WITHOUT "仅本次只读预览".
+    act(() => {
+      useUiStore.getState().openRightPanel("files", { path: sensitiveFile });
+    });
+    rerender(
+      <TooltipProvider>
+        <FilesPanel />
+      </TooltipProvider>,
+    );
+    expect(
+      await screen.findByText(/系统禁止预览敏感目录或凭据文件/),
+    ).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "仅本次只读预览" })).toBeNull();
+  });
 });

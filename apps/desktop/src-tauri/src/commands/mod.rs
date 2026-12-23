@@ -108,6 +108,7 @@ pub(crate) fn register<R: Runtime>(builder: Builder<R>) -> Builder<R> {
         diff::diff_turn,
         diff::diff_file,
         file::file_read,
+        file::file_read_external,
         file::file_revert,
         worktree::worktree_merge,
         worktree::worktree_discard,
