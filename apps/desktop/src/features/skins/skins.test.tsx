@@ -769,6 +769,67 @@ describe("WP-121 Skin engine runtime, icons, security, and Appearance UI", () =>
     expect(screen.queryByTestId("skin-dynamic-backdrop")).toBeNull();
   });
 
+  test("snow motion renders deterministic three-depth parallax snowfall whose density and brightness scale with intensity", async () => {
+    vi.spyOn(document, "hasFocus").mockReturnValue(true);
+    act(() => {
+      useSkinsStore.setState({
+        backgroundMotion: { kind: "snow", intensity: 1, speed: 0.8 },
+      });
+    });
+    const { unmount } = render(<SkinDynamicBackdrop />);
+    const backdrop = screen.getByTestId("skin-dynamic-backdrop");
+    expect(backdrop.dataset.skinMotion).toBe("snow");
+    expect(backdrop.style.getPropertyValue("--skin-motion-medium")).toBe(
+      "17500ms",
+    );
+    const flakes = backdrop.querySelectorAll<HTMLElement>(
+      ".skin-motion-snowflake",
+    );
+    // Full intensity shows every flake across far / mid / near depth layers.
+    expect(flakes.length).toBe(59);
+    expect(
+      backdrop.querySelectorAll(".skin-motion-snowflake--far").length,
+    ).toBe(30);
+    expect(
+      backdrop.querySelectorAll(".skin-motion-snowflake--mid").length,
+    ).toBe(20);
+    expect(
+      backdrop.querySelectorAll(".skin-motion-snowflake--near").length,
+    ).toBe(9);
+    const near = backdrop.querySelector<HTMLElement>(
+      ".skin-motion-snowflake--near",
+    );
+    expect(near?.style.getPropertyValue("--skin-snow-opacity")).toBe("0.92");
+    expect(near?.style.getPropertyValue("--skin-snow-size")).toMatch(/px$/);
+    expect(near?.style.getPropertyValue("--skin-snow-drift")).toMatch(/px$/);
+    unmount();
+
+    act(() => {
+      useSkinsStore.setState({
+        backgroundMotion: { kind: "snow", intensity: 0.1, speed: 1 },
+      });
+    });
+    render(<SkinDynamicBackdrop />);
+    const sparse = screen
+      .getByTestId("skin-dynamic-backdrop")
+      .querySelectorAll<HTMLElement>(".skin-motion-snowflake");
+    // Low intensity keeps a lighter flurry with dimmer flakes.
+    expect(sparse.length).toBeGreaterThan(5);
+    expect(sparse.length).toBeLessThan(flakes.length / 2);
+    const dimNear = screen
+      .getByTestId("skin-dynamic-backdrop")
+      .querySelector<HTMLElement>(".skin-motion-snowflake--near");
+    if (dimNear) {
+      expect(
+        Number(dimNear.style.getPropertyValue("--skin-snow-opacity")),
+      ).toBeLessThan(0.92);
+    }
+    act(() => {
+      useSkinsStore.setState({ backgroundMotion: null });
+    });
+    expect(screen.queryByTestId("skin-dynamic-backdrop")).toBeNull();
+  });
+
   test("AppShell bottom dock theme toggle and account quota honor navThemeToggle/navQuota custom icon slots", async () => {
     const input = makeRichSkinInput("dock-icon-pack");
     input.manifest.icons = {

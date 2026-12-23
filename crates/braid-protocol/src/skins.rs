@@ -139,6 +139,8 @@ pub enum SkinBackgroundMotionKind {
     Grid,
     /// Expanding concentric ripples.
     Ripples,
+    /// Layered parallax snowfall with gentle wind sway.
+    Snow,
 }
 
 /// Optional zero-script GPU dynamic background layer configuration.
@@ -650,6 +652,14 @@ mod tests {
             serde_json::to_value(SkinBackgroundMotionKind::Ripples).unwrap(),
             "ripples"
         );
+        assert_eq!(
+            serde_json::to_value(SkinBackgroundMotionKind::Snow).unwrap(),
+            "snow"
+        );
+        let snow: SkinBackgroundMotion =
+            serde_json::from_value(serde_json::json!({ "kind": "snow", "intensity": 0.7 }))
+                .expect("snow motion");
+        assert_eq!(snow.kind, SkinBackgroundMotionKind::Snow);
         assert_eq!(
             serde_json::to_value(SkinRunningEffect::Sparkle).unwrap(),
             "sparkle"

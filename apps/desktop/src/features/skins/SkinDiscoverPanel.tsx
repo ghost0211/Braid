@@ -91,7 +91,8 @@ function matchesTagFilter(
         tag === "particles" ||
         tag === "petals" ||
         tag === "grid" ||
-        tag === "ripples",
+        tag === "ripples" ||
+        tag === "snow",
     );
   }
   if (tagFilter === "background") {
@@ -328,7 +329,8 @@ export function SkinDiscoverPanel() {
         normalized === "particles" ||
         normalized === "petals" ||
         normalized === "grid" ||
-        normalized === "ripples"
+        normalized === "ripples" ||
+        normalized === "snow"
       ) {
         labels.push(
           t(`skins.studio.effects.motion.${normalized}` as MessageKey),

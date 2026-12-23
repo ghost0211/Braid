@@ -500,7 +500,7 @@ describe("WP-122 Visual Theme Studio & Online Community Skin Store", () => {
       expect(saveSourcesSpy).toHaveBeenCalled();
       expect(screen.queryByRole("dialog")).toBeNull();
     });
-    // 31 official + 1 custom source skin = 32 entries -> 9/9/9/5 across 4 pages.
+    // 32 official + 1 custom source skin = 33 entries -> 9/9/9/6 across 4 pages.
     const discoverPagination = within(discoverPanel).getByTestId(
       "skins-discover-pagination",
     );
@@ -529,7 +529,7 @@ describe("WP-122 Visual Theme Studio & Online Community Skin Store", () => {
       ).toBeTruthy();
       expect(
         discoverPanel.querySelectorAll("li.skin-card--remote").length,
-      ).toBe(5);
+      ).toBe(6);
     });
     // Searching resets back to page 1 and hides pagination when results fit one page.
     fireEvent.change(within(discoverPanel).getByLabelText("搜索社区皮肤"), {
@@ -566,7 +566,7 @@ describe("WP-122 Visual Theme Studio & Online Community Skin Store", () => {
     expect(errBanner.textContent).toContain("Broken Mirror");
   });
 
-  test("Marketplace ships thirty-one curated styles including anime, nature, city, art-movement, and retro-tech skins with verified hashes, rich assets, single-polarity lock, and controlled CSS", async () => {
+  test("Marketplace ships thirty-two curated styles including anime, nature, city, art-movement, retro-tech, and live-snowfall skins with verified hashes, rich assets, single-polarity lock, and controlled CSS", async () => {
     const catalog = await api.skinRegistryFetch();
     expect(catalog.errors).toEqual([]);
     const ids = catalog.entries.map((entry) => entry.id);
@@ -602,6 +602,7 @@ describe("WP-122 Visual Theme Studio & Online Community Skin Store", () => {
       "amber-crt",
       "steampunk-brass",
       "cosmic-nebula",
+      "winter-snow",
     ]) {
       expect(ids).toContain(expectedId);
     }
@@ -703,6 +704,30 @@ describe("WP-122 Visual Theme Studio & Online Community Skin Store", () => {
     expect(document.documentElement.dataset.skinCodeTheme).toBe(
       "gruvbox-dark-medium",
     );
+
+    // WP-135: live snowfall skin installs from the store with the native `snow` motion
+    // kind, dual-polarity tokens, and the folderRunning icon slot.
+    await act(async () => {
+      const installed = await api.skinRegistryInstall(
+        "official",
+        "winter-snow",
+      );
+      expect(installed.hasBackground).toBe(true);
+      expect(installed.hasIcons).toBe(true);
+      await useSkinsStore.getState().load();
+      await useSkinsStore.getState().selectSkin("winter-snow");
+    });
+    expect(document.documentElement.dataset.skin).toBe("winter-snow");
+    expect(document.documentElement.dataset.skinBgMotion).toBe("snow");
+    // User preference is still dark from the Memphis check above -> dark variant + Nord.
+    expect(document.documentElement.dataset.theme).toBe("dark");
+    expect(document.documentElement.dataset.skinLockedTheme).toBeUndefined();
+    expect(document.documentElement.dataset.skinCodeTheme).toBe("nord");
+    expect(useSkinsStore.getState().backgroundMotion).toEqual({
+      kind: "snow",
+      intensity: 0.75,
+      speed: 0.85,
+    });
   });
 
   test("static CSS inspector detects all forbidden directives and Studio/Store meet English a11y checks", async () => {
@@ -918,7 +943,7 @@ describe("WP-122 Visual Theme Studio & Online Community Skin Store", () => {
     await waitFor(() => {
       expect(
         within(discoverPanel).getByTestId("skins-discover-count").textContent,
-      ).toBe("共 31 套");
+      ).toBe("共 32 套");
     });
 
     // Style tag filter bar lists core style tags with accurate counts
@@ -940,7 +965,7 @@ describe("WP-122 Visual Theme Studio & Online Community Skin Store", () => {
     fireEvent.click(animeChip);
     expect(
       within(discoverPanel).getByTestId("skins-discover-count").textContent,
-    ).toBe("已筛选 7 / 31 套");
+    ).toBe("已筛选 7 / 32 套");
     expect(within(discoverPanel).getByText("Midnight Sakura")).toBeTruthy();
     expect(within(discoverPanel).getByText("Mecha Hangar")).toBeTruthy();
     expect(within(discoverPanel).queryByText("Alpine Dawn")).toBeNull();
@@ -954,15 +979,15 @@ describe("WP-122 Visual Theme Studio & Online Community Skin Store", () => {
     );
     expect(
       within(discoverPanel).getByTestId("skins-discover-count").textContent,
-    ).toBe("已筛选 1 / 31 套");
+    ).toBe("已筛选 1 / 32 套");
     expect(within(discoverPanel).getByText("Mecha Hangar")).toBeTruthy();
     expect(within(discoverPanel).queryByText("Midnight Sakura")).toBeNull();
 
-    // Clear tags restores all 31 skins
+    // Clear tags restores all 32 skins
     fireEvent.click(within(tagBar).getByRole("button", { name: "清空标签" }));
     expect(
       within(discoverPanel).getByTestId("skins-discover-count").textContent,
-    ).toBe("共 31 套");
+    ).toBe("共 32 套");
 
     // Dismiss any leftover toasts from earlier tests so ToastViewport shows the refresh toast.
     while (true) {
@@ -976,7 +1001,7 @@ describe("WP-122 Visual Theme Studio & Online Community Skin Store", () => {
       within(discoverPanel).getByRole("button", { name: "刷新" }),
     );
     await waitFor(() => {
-      expect(screen.getByText("已刷新社区皮肤目录（共 31 套）")).toBeTruthy();
+      expect(screen.getByText("已刷新社区皮肤目录（共 32 套）")).toBeTruthy();
     });
   });
 });

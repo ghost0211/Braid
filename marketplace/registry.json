@@ -890,6 +890,36 @@
       "sha256": "d82f508d83549d020db8a9d1200b64ac1d70c62f0ba0042351b2f4cd95482cfb",
       "sizeBytes": 200469,
       "minAppVersion": "0.6.0"
+    },
+    {
+      "id": "winter-snow",
+      "name": "Winter Snowfall",
+      "author": "Snowfield Studio",
+      "version": "1.0.0",
+      "description": "Blue-hour winter valley with snow-laden pines, a warm-lit cabin and moonlit drifts, plus a live three-layer parallax snowfall that sways in the wind.",
+      "tags": [
+        "dark",
+        "light",
+        "background",
+        "glass",
+        "icons",
+        "fonts",
+        "animated",
+        "snow",
+        "nature"
+      ],
+      "previewSwatches": [
+        "#0b1320",
+        "#121d2e",
+        "#eef4fb",
+        "#8ec5ff",
+        "#ffcf7a"
+      ],
+      "previewImageUrl": "https://raw.githubusercontent.com/ghost0211/Braid/main/marketplace/previews/winter-snow.png",
+      "downloadUrl": "https://raw.githubusercontent.com/ghost0211/Braid/main/marketplace/packages/winter-snow-1.0.0.braid-skin",
+      "sha256": "271b267c5211422c533eeb184c3bede8bc09fcbcbcfa50331f6b2d823bac4012",
+      "sizeBytes": 127570,
+      "minAppVersion": "0.6.0"
     }
   ]
 }

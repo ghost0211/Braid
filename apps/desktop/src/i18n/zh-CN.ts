@@ -4005,6 +4005,7 @@ export const zhCN = {
   "skins.studio.effects.motion.petals": "花瓣飘落（petals）",
   "skins.studio.effects.motion.grid": "霓虹网格（grid）",
   "skins.studio.effects.motion.ripples": "水波涟漪（ripples）",
+  "skins.studio.effects.motion.snow": "冬日飘雪（snow）",
   "skins.studio.effects.motionTitle": "动态背景强度与速度",
   "skins.studio.effects.motionHint":
     "可与静态壁纸叠层共存；窗口失焦或系统减弱动态效果时自动暂停。",

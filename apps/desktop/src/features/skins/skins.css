@@ -2136,6 +2136,111 @@
   }
 }
 
+/* snow: three parallax depth layers falling with wind drift and independent sway.
+   Each flake span falls linearly; its ::after pseudo-element carries the sway so the
+   two motions combine without stop-and-go easing. Brightness/density come from
+   per-flake custom properties computed in SkinDynamicBackdrop. */
+.skin-dynamic-backdrop[data-skin-motion="snow"] {
+  opacity: 1;
+}
+
+.skin-motion-snowflake {
+  position: absolute;
+  top: 0;
+  left: var(--skin-snow-x, 50%);
+  width: var(--skin-snow-size, 3px);
+  height: var(--skin-snow-size, 3px);
+  animation: skin-motion-snow-fall
+    calc(var(--skin-motion-medium, 14000ms) * var(--skin-snow-fall, 1)) linear
+    infinite;
+  animation-delay: calc(
+    var(--skin-motion-medium, 14000ms) *
+    var(--skin-snow-fall, 1) *
+    var(--skin-snow-phase, 0) *
+    -1
+  );
+  will-change: transform, opacity;
+}
+
+.skin-motion-snowflake::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: 50%;
+  background: radial-gradient(
+    circle,
+    rgba(255, 255, 255, 0.98) 0 36%,
+    rgba(255, 255, 255, 0.6) 58%,
+    rgba(255, 255, 255, 0) 72%
+  );
+  animation: skin-motion-snow-sway
+    calc(var(--skin-motion-fast, 9000ms) * var(--skin-snow-sway, 0.4))
+    ease-in-out infinite alternate;
+  animation-delay: calc(
+    var(--skin-motion-fast, 9000ms) *
+    var(--skin-snow-sway, 0.4) *
+    var(--skin-snow-phase, 0) *
+    -2
+  );
+}
+
+.skin-motion-snowflake--near::after {
+  background: radial-gradient(
+    circle,
+    rgba(255, 255, 255, 0.92) 0 22%,
+    rgba(255, 255, 255, 0.5) 50%,
+    rgba(255, 255, 255, 0) 72%
+  );
+}
+
+:root[data-theme="light"] .skin-motion-snowflake::after {
+  box-shadow:
+    0 0 0 0.5px rgba(64, 98, 140, 0.26),
+    0 0 3px rgba(64, 98, 140, 0.24);
+}
+
+.skin-dynamic-backdrop[data-paused="true"] .skin-motion-snowflake::after {
+  animation-play-state: paused;
+}
+
+@keyframes skin-motion-snow-fall {
+  0% {
+    transform: translate3d(0, -6vh, 0);
+    opacity: 0;
+  }
+  8% {
+    opacity: var(--skin-snow-opacity, 0.7);
+  }
+  90% {
+    opacity: calc(var(--skin-snow-opacity, 0.7) * 0.85);
+  }
+  100% {
+    transform: translate3d(4vw, 106vh, 0);
+    opacity: 0;
+  }
+}
+
+@keyframes skin-motion-snow-sway {
+  from {
+    transform: translate3d(calc(var(--skin-snow-drift, 18px) * -1), 0, 0);
+  }
+  to {
+    transform: translate3d(var(--skin-snow-drift, 18px), 0, 0);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  /* Static snow scene: flakes rest at scattered positions instead of animating. */
+  .skin-motion-snowflake {
+    top: var(--skin-snow-rest-y, 50%);
+    opacity: var(--skin-snow-opacity, 0.7);
+  }
+
+  .skin-motion-snowflake::after {
+    animation: none;
+  }
+}
+
 @media (prefers-reduced-motion: reduce) {
   .skin-dynamic-backdrop .skin-motion-layer,
   .skin-dynamic-backdrop .skin-motion-layer * {
