@@ -197,6 +197,7 @@ export function HandoffDialog({
       : PRESET_PORTABLE_SELECTION),
   }));
   const [isManuallyEdited, setIsManuallyEdited] = useState(false);
+  const isManuallyEditedRef = useRef(false);
   const [copiedDoc, setCopiedDoc] = useState(false);
   const [refresh, setRefresh] = useState(0);
   const [loading, setLoading] = useState(true);
@@ -271,6 +272,7 @@ export function HandoffDialog({
           tRef.current("handoff.builder.notesPlaceholder"),
         );
         setSummary(built);
+        isManuallyEditedRef.current = false;
         setIsManuallyEdited(false);
         setLoading(false);
       },
@@ -286,16 +288,17 @@ export function HandoffDialog({
   }, [task.id, refresh]);
 
   // Keep auto-assembled summary synchronized if pinned items or locale change before manual edits.
+  // Check `isManuallyEditedRef` synchronously so a passive effect flushed right after a user edit
+  // cannot overwrite the freshly edited summary with a stale `isManuallyEdited === false` closure.
   useEffect(() => {
-    if (!preview || isManuallyEdited) return;
-    setSummary(
-      applyInitialNote(
-        buildHandoffSummary(preview, pinnedItems, selection, locale),
-        effectiveNote,
-        t("handoff.builder.notesHeading"),
-        t("handoff.builder.notesPlaceholder"),
-      ),
+    if (!preview || isManuallyEdited || isManuallyEditedRef.current) return;
+    const nextSummary = applyInitialNote(
+      buildHandoffSummary(preview, pinnedItems, selection, locale),
+      effectiveNote,
+      t("handoff.builder.notesHeading"),
+      t("handoff.builder.notesPlaceholder"),
     );
+    setSummary((current) => (current === nextSummary ? current : nextSummary));
   }, [
     preview,
     pinnedItems,
@@ -352,7 +355,9 @@ export function HandoffDialog({
       locale,
       effectiveNote,
     );
-    setIsManuallyEdited(nextValue !== autoBuilt);
+    const manual = nextValue !== autoBuilt;
+    isManuallyEditedRef.current = manual;
+    setIsManuallyEdited(manual);
   }
 
   function rebuildFromSelection() {
@@ -360,6 +365,7 @@ export function HandoffDialog({
     setSummary(
       assembleSummary(preview, pinnedItems, selection, locale, effectiveNote),
     );
+    isManuallyEditedRef.current = false;
     setIsManuallyEdited(false);
   }
 
