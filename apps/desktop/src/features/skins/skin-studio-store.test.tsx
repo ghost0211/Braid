@@ -498,11 +498,11 @@ describe("WP-122 Visual Theme Studio & Online Community Skin Store", () => {
       expect(saveSourcesSpy).toHaveBeenCalled();
       expect(screen.queryByRole("dialog")).toBeNull();
     });
-    // 15 official + 1 custom source skin = 16 entries -> 9 on page 1, 7 on page 2
+    // 23 official + 1 custom source skin = 24 entries -> 9/9/6 across 3 pages.
     const discoverPagination = within(discoverPanel).getByTestId(
       "skins-discover-pagination",
     );
-    expect(discoverPagination.textContent).toContain("第 1 / 2 页");
+    expect(discoverPagination.textContent).toContain("第 1 / 3 页");
     expect(discoverPanel.querySelectorAll("li.skin-card--remote").length).toBe(
       9,
     );
@@ -510,12 +510,22 @@ describe("WP-122 Visual Theme Studio & Online Community Skin Store", () => {
       within(discoverPagination).getByRole("button", { name: "下一页" }),
     );
     await waitFor(() => {
+      expect(discoverPagination.textContent).toContain("第 2 / 3 页");
+      expect(
+        discoverPanel.querySelectorAll("li.skin-card--remote").length,
+      ).toBe(9);
+    });
+    fireEvent.click(
+      within(discoverPagination).getByRole("button", { name: "下一页" }),
+    );
+    await waitFor(() => {
+      expect(discoverPagination.textContent).toContain("第 3 / 3 页");
       expect(
         within(discoverPanel).getByText("Team Skins Featured"),
       ).toBeTruthy();
       expect(
         discoverPanel.querySelectorAll("li.skin-card--remote").length,
-      ).toBe(7);
+      ).toBe(6);
     });
     // Searching resets back to page 1 and hides pagination when results fit one page.
     fireEvent.change(within(discoverPanel).getByLabelText("搜索社区皮肤"), {
@@ -552,7 +562,7 @@ describe("WP-122 Visual Theme Studio & Online Community Skin Store", () => {
     expect(errBanner.textContent).toContain("Broken Mirror");
   });
 
-  test("Marketplace ships fifteen curated styles including anime skins with verified hashes, rich wallpapers/icons, single-polarity lock, and controlled CSS", async () => {
+  test("Marketplace ships twenty-three curated styles including anime, nature, and city skins with verified hashes, rich assets, single-polarity lock, and controlled CSS", async () => {
     const catalog = await api.skinRegistryFetch();
     expect(catalog.errors).toEqual([]);
     const ids = catalog.entries.map((entry) => entry.id);
@@ -572,6 +582,14 @@ describe("WP-122 Visual Theme Studio & Online Community Skin Store", () => {
       "mecha-hangar",
       "summer-matsuri",
       "manga-panel",
+      "alpine-dawn",
+      "autumn-woods",
+      "lavender-breeze",
+      "aurora-tundra",
+      "rain-city",
+      "old-town-water",
+      "parisian-morning",
+      "harbor-dusk",
     ]) {
       expect(ids).toContain(expectedId);
     }

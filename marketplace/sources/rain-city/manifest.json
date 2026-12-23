@@ -1,0 +1,107 @@
+{
+  "schemaVersion": 1,
+  "id": "rain-city",
+  "name": "Rain City",
+  "author": "Midnight Block",
+  "version": "1.0.0",
+  "description": "Rain-slicked metropolis at night with glowing windows, neon storefront reflections, and amber streetlight warmth.",
+  "tags": [
+    "dark",
+    "background",
+    "glass",
+    "icons",
+    "fonts",
+    "animated",
+    "rain"
+  ],
+  "previewSwatches": [
+    "#0a1018",
+    "#121c2b",
+    "#eaf3fc",
+    "#38bdf8",
+    "#fcd34d"
+  ],
+  "variants": {
+    "dark": {
+      "--bg-app": "#0a1018",
+      "--bg-rail": "#0a1018",
+      "--bg-sidebar": "#0e1622",
+      "--bg-panel": "#121c2b",
+      "--bg-elevated": "#192638",
+      "--bg-subtle": "#1d2c41",
+      "--bg-hover": "#25384f",
+      "--bg-selected": "#2f4663",
+      "--border": "#22364d",
+      "--border-subtle": "rgba(200, 230, 255, 0.08)",
+      "--border-strong": "#36526e",
+      "--text-primary": "#eaf3fc",
+      "--text-secondary": "#b9cde0",
+      "--text-tertiary": "#96aec5",
+      "--accent": "#38bdf8",
+      "--text-on-accent": "#04121c",
+      "--bg-send": "#fcd34d",
+      "--text-on-send": "#1f1300",
+      "--status-running": "#38bdf8",
+      "--status-approval": "#fcd34d",
+      "--status-approval-text": "#fcd34d",
+      "--status-approval-bg": "rgba(252, 211, 77, 0.14)",
+      "--status-approval-bg-hover": "rgba(252, 211, 77, 0.22)",
+      "--status-done": "#4ade80",
+      "--status-error": "#fb7185",
+      "--diff-add-bg": "rgba(74, 222, 128, 0.16)",
+      "--diff-del-bg": "rgba(251, 113, 133, 0.18)",
+      "--bg-code": "#060b12",
+      "--text-code": "#dbe9f6",
+      "--p-agy": "#8fa8ff",
+      "--p-codex": "#66e0c2",
+      "--p-claude": "#ff9e87",
+      "--p-opencode": "#6fdcf2",
+      "--p-pi": "#e7c06d",
+      "--p-kimi": "#a8a4ff",
+      "--p-minimax": "#fb7a90",
+      "--p-acp": "#c9a6f5",
+      "--font-sans": "\"Bahnschrift\", \"Segoe UI Variable Text\", \"PingFang SC\", sans-serif",
+      "--font-mono": "\"JetBrains Mono\", \"Consolas\", monospace",
+      "--radius-chip": "4px",
+      "--radius-control": "6px",
+      "--radius-panel": "8px",
+      "--radius-frame": "10px",
+      "--radius-composer": "12px"
+    }
+  },
+  "codeTheme": {
+    "dark": "poimandres"
+  },
+  "background": {
+    "app": {
+      "asset": "assets/backgrounds/rain-city.png",
+      "fit": "cover",
+      "position": "center bottom",
+      "opacity": 0.9,
+      "blurPx": 0,
+      "scrimOpacity": 0.16
+    },
+    "panelOpacity": 0.64,
+    "panelBlurPx": 8,
+    "motion": {
+      "kind": "ripples",
+      "intensity": 0.45,
+      "speed": 1.2
+    }
+  },
+  "fonts": [],
+  "icons": {
+    "appLogo": "assets/icons/skyline.svg",
+    "navNewChat": "assets/icons/rain-drop.svg",
+    "composerSend": "assets/icons/city-send.svg",
+    "emptyStateEmblem": "assets/icons/umbrella.svg",
+    "statusRunning": "assets/icons/rain-drop.svg"
+  },
+  "iconStrokeWidth": 1.8,
+  "customCssPath": null,
+  "effects": {
+    "runningEffect": "beam",
+    "dockStyle": "glow",
+    "folderStyle": "badge"
+  }
+}

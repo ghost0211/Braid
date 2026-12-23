@@ -1,0 +1,10 @@
+<svg viewBox="0 0 24 24" fill="none">
+  <path d="M12 21V8" stroke="#5b8a72" stroke-width="1.7" stroke-linecap="round"/>
+  <circle cx="12" cy="6" r="1.7" fill="#b794f6"/>
+  <circle cx="9.6" cy="9.5" r="1.7" fill="#c4a6ff"/>
+  <circle cx="14.4" cy="9.5" r="1.7" fill="#c4a6ff"/>
+  <circle cx="10.2" cy="13.2" r="1.6" fill="#a78bfa"/>
+  <circle cx="13.8" cy="13.2" r="1.6" fill="#a78bfa"/>
+  <circle cx="12" cy="10.5" r="1.5" fill="#e6b3ff"/>
+  <path d="M12 16.5c2.2-.3 3.6-1.6 4.2-3.4M12 17.5c-2 .2-3.4-.5-4.3-2" stroke="#5b8a72" stroke-width="1.4" stroke-linecap="round"/>
+</svg>

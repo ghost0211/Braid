@@ -1,0 +1,108 @@
+{
+  "schemaVersion": 1,
+  "id": "aurora-tundra",
+  "name": "Aurora Tundra",
+  "author": "Polar Night",
+  "version": "1.0.0",
+  "description": "Green and violet aurora curtains dancing above snowy pine silhouettes and a frozen mirror lake.",
+  "tags": [
+    "dark",
+    "background",
+    "glass",
+    "icons",
+    "fonts",
+    "animated",
+    "aurora"
+  ],
+  "previewSwatches": [
+    "#06101a",
+    "#0c1f31",
+    "#e8f8fc",
+    "#5ef2c2",
+    "#8b9bff"
+  ],
+  "variants": {
+    "dark": {
+      "--bg-app": "#06101a",
+      "--bg-rail": "#06101a",
+      "--bg-sidebar": "#081624",
+      "--bg-panel": "#0c1f31",
+      "--bg-elevated": "#112a40",
+      "--bg-subtle": "#143147",
+      "--bg-hover": "#1b3d59",
+      "--bg-selected": "#234a6a",
+      "--border": "#1c3b54",
+      "--border-subtle": "rgba(190, 245, 255, 0.08)",
+      "--border-strong": "#2e5c7e",
+      "--text-primary": "#e8f8fc",
+      "--text-secondary": "#b8dce8",
+      "--text-tertiary": "#96c0d1",
+      "--accent": "#5ef2c2",
+      "--text-on-accent": "#032019",
+      "--bg-send": "#e8f8fc",
+      "--text-on-send": "#06101a",
+      "--status-running": "#5ef2c2",
+      "--status-approval": "#ffe08a",
+      "--status-approval-text": "#ffe08a",
+      "--status-approval-bg": "rgba(255, 224, 138, 0.14)",
+      "--status-approval-bg-hover": "rgba(255, 224, 138, 0.22)",
+      "--status-done": "#5ef2c2",
+      "--status-error": "#ff8aa0",
+      "--diff-add-bg": "rgba(94, 242, 194, 0.16)",
+      "--diff-del-bg": "rgba(255, 138, 160, 0.18)",
+      "--bg-code": "#030a12",
+      "--text-code": "#d4f2f8",
+      "--p-agy": "#8fa8ff",
+      "--p-codex": "#66e0c2",
+      "--p-claude": "#ff9e87",
+      "--p-opencode": "#6fdcf2",
+      "--p-pi": "#e7c06d",
+      "--p-kimi": "#a8a4ff",
+      "--p-minimax": "#fb7a90",
+      "--p-acp": "#c9a6f5",
+      "--font-sans": "\"Avenir Next\", \"Segoe UI Variable Text\", \"PingFang SC\", sans-serif",
+      "--font-mono": "\"JetBrains Mono\", \"Cascadia Code\", Consolas, monospace",
+      "--radius-chip": "6px",
+      "--radius-control": "8px",
+      "--radius-panel": "10px",
+      "--radius-frame": "12px",
+      "--radius-composer": "16px",
+      "--radius-pill": "999px"
+    }
+  },
+  "codeTheme": {
+    "dark": "night-owl"
+  },
+  "background": {
+    "app": {
+      "asset": "assets/backgrounds/aurora-tundra.png",
+      "fit": "cover",
+      "position": "center",
+      "opacity": 0.9,
+      "blurPx": 0,
+      "scrimOpacity": 0.16
+    },
+    "panelOpacity": 0.64,
+    "panelBlurPx": 10,
+    "motion": {
+      "kind": "aurora",
+      "intensity": 0.65,
+      "speed": 0.75
+    }
+  },
+  "fonts": [],
+  "icons": {
+    "appLogo": "assets/icons/aurora-arc.svg",
+    "navNewChat": "assets/icons/snowflake.svg",
+    "composerSend": "assets/icons/aurora-send.svg",
+    "emptyStateEmblem": "assets/icons/aurora-pine.svg",
+    "statusRunning": "assets/icons/snowflake.svg"
+  },
+  "iconStrokeWidth": 1.8,
+  "customCssPath": null,
+  "effects": {
+    "runningEffect": "orbit",
+    "dockStyle": "indicator",
+    "folderStyle": "minimal"
+  }
+}

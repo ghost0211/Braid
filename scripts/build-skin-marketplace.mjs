@@ -44,6 +44,14 @@ const SKIN_ORDER = [
   "mecha-hangar",
   "summer-matsuri",
   "manga-panel",
+  "alpine-dawn",
+  "autumn-woods",
+  "lavender-breeze",
+  "aurora-tundra",
+  "rain-city",
+  "old-town-water",
+  "parisian-morning",
+  "harbor-dusk",
 ];
 
 // ---------------------------------------------------------------------------
@@ -1729,6 +1737,1677 @@ function paintMangaPanel(width, height) {
   return c;
 }
 
+function paintAlpineDawn(width, height) {
+  const c = new Canvas(width, height);
+  c.verticalGradient([
+    [0, hexToRgb("#0a1024")],
+    [0.34, hexToRgb("#27325f")],
+    [0.54, hexToRgb("#7b4f72")],
+    [0.66, hexToRgb("#f29b6e")],
+    [0.78, hexToRgb("#ffd1a1")],
+    [0.79, hexToRgb("#1a2540")],
+    [1, hexToRgb("#0b1324")],
+  ]);
+  for (let i = 0; i < 55; i += 1) {
+    const sx = width * hash01(i * 5 + 1401);
+    const sy = height * hash01(i * 5 + 1402) * 0.5;
+    const r = 0.7 + hash01(i * 5 + 1403) * 1.3;
+    c.softEllipse(
+      sx,
+      sy,
+      r,
+      r,
+      0,
+      [236, 242, 255],
+      0.3 + hash01(i * 5 + 1404) * 0.35,
+    );
+  }
+  const sunX = width * 0.64;
+  const sunY = height * 0.56;
+  c.radialGlow(sunX, sunY, height * 0.42, hexToRgb("#ffd9a8"), 0.55, 2.1);
+  c.softEllipse(
+    sunX,
+    sunY,
+    height * 0.075,
+    height * 0.075,
+    0,
+    hexToRgb("#fff0cf"),
+    0.92,
+  );
+  const layers = [
+    {
+      base: 0.55,
+      amp: 0.12,
+      freq: 2.1,
+      phase: 0.4,
+      color: "#6f6a96",
+      snow: "#dce8ff",
+      alpha: 0.82,
+      snowH: 0.06,
+    },
+    {
+      base: 0.65,
+      amp: 0.15,
+      freq: 2.9,
+      phase: 2.2,
+      color: "#3a416d",
+      snow: "#eef5ff",
+      alpha: 0.9,
+      snowH: 0.075,
+    },
+    {
+      base: 0.78,
+      amp: 0.12,
+      freq: 3.7,
+      phase: 4.4,
+      color: "#18203b",
+      snow: "#bfd3ee",
+      alpha: 0.94,
+      snowH: 0.055,
+    },
+  ];
+  const triWave = (value) => (2 / Math.PI) * Math.asin(Math.sin(value));
+  for (const layer of layers) {
+    const col = hexToRgb(layer.color);
+    const snow = hexToRgb(layer.snow);
+    for (let x = 0; x < width; x += 1) {
+      const u = width === 1 ? 0 : x / (width - 1);
+      const ridge =
+        height *
+        (layer.base -
+          layer.amp *
+            (0.34 * Math.sin(u * Math.PI * layer.freq + layer.phase) +
+              0.16 *
+                Math.sin(u * Math.PI * layer.freq * 2.3 + layer.phase * 0.7) +
+              0.42 *
+                triWave(u * Math.PI * layer.freq * 3.4 + layer.phase * 1.1)));
+      const snowDepth =
+        height *
+        layer.snowH *
+        (0.45 + 0.55 * Math.abs(Math.sin(u * Math.PI * 6.5 + layer.phase)));
+      for (let y = Math.max(0, Math.floor(ridge - 2)); y < height; y += 1) {
+        const edge = smoothstep(ridge - 2, ridge + 3, y);
+        c.blendPixel(x, y, col, layer.alpha * edge);
+        if (y >= ridge - 2 && y - ridge < snowDepth) {
+          const t = Math.max(0, 1 - (y - ridge) / snowDepth);
+          c.blendPixel(x, y, snow, Math.min(0.9, t * 0.95) * edge);
+        }
+      }
+    }
+  }
+  // Frozen mirror lake with a shimmering sunrise path.
+  const lakeTop = height * 0.78;
+  for (let y = Math.floor(lakeTop); y < height; y += 1) {
+    const v = (y - lakeTop) / (height - lakeTop);
+    for (let x = 0; x < width; x += 1) {
+      c.blendPixel(x, y, [18, 31, 55], 0.42 + v * 0.18);
+    }
+  }
+  const pathHalf = width * 0.07;
+  for (let y = Math.floor(lakeTop + 2); y < height - 4; y += 3) {
+    const t = (y - lakeTop) / (height - lakeTop);
+    const wobble = Math.sin(y * 0.17) * width * 0.012;
+    const half = pathHalf * (0.4 + t);
+    c.drawLine(
+      sunX + wobble - half,
+      y,
+      sunX + wobble + half,
+      y,
+      hexToRgb("#ffd9a8"),
+      0.42 * (1 - t * 0.55),
+      2,
+    );
+  }
+  // Pine silhouettes framing the snowfield.
+  const pine = hexToRgb("#091222");
+  for (let i = 0; i < 12; i += 1) {
+    const leftSide = i % 2 === 0;
+    const u = leftSide
+      ? hash01(i * 3 + 1411) * 0.24
+      : 0.76 + hash01(i * 3 + 1412) * 0.24;
+    const cx = width * u;
+    const baseY = height * (0.78 + hash01(i * 3 + 1413) * 0.18);
+    const size = height * (0.1 + hash01(i * 3 + 1414) * 0.1);
+    c.fillPolygon(
+      [
+        [cx, baseY - size],
+        [cx + size * 0.42, baseY - size * 0.45],
+        [cx + size * 0.28, baseY - size * 0.45],
+        [cx + size * 0.55, baseY],
+        [cx - size * 0.55, baseY],
+        [cx - size * 0.28, baseY - size * 0.45],
+        [cx - size * 0.42, baseY - size * 0.45],
+      ],
+      pine,
+      0.88,
+    );
+  }
+  return c;
+}
+
+function paintAutumnWoods(width, height) {
+  const c = new Canvas(width, height);
+  const horizon = height * 0.46;
+  c.verticalGradient([
+    [0, hexToRgb("#f7d8aa")],
+    [0.24, hexToRgb("#f4aa6f")],
+    [0.4, hexToRgb("#e48a59")],
+    [0.46, hexToRgb("#b36a4d")],
+    [0.47, hexToRgb("#8f4c3a")],
+    [0.68, hexToRgb("#6d3a2e")],
+    [1, hexToRgb("#3a2420")],
+  ]);
+  c.radialGlow(
+    width * 0.26,
+    height * 0.16,
+    height * 0.4,
+    hexToRgb("#ffe3ad"),
+    0.42,
+    2.1,
+  );
+  // Distant ridge.
+  const ridgeColor = hexToRgb("#9d5138");
+  for (let x = 0; x < width; x += 1) {
+    const u = width === 1 ? 0 : x / (width - 1);
+    const ridgeY =
+      horizon -
+      height *
+        (0.04 * Math.sin(u * Math.PI * 2.6 + 0.6) +
+          0.025 * Math.sin(u * Math.PI * 5.5 + 1.9) +
+          0.03);
+    for (let y = Math.max(0, Math.floor(ridgeY)); y < horizon; y += 1) {
+      const edge = smoothstep(ridgeY - 1, ridgeY + 2, y);
+      c.blendPixel(x, y, ridgeColor, 0.65 * edge);
+    }
+  }
+  // Foliage canopy clusters along the top + far bank trees.
+  const palette = [
+    "#b83a2e",
+    "#d95d39",
+    "#f08a3c",
+    "#f6b042",
+    "#e2694a",
+    "#8f352c",
+    "#f4c25f",
+  ];
+  const clusters = [];
+  for (let i = 0; i < 110; i += 1) {
+    const cu = hash01(i * 7 + 1501);
+    const cv = (0.42 - hash01(i * 7 + 1502) * 0.38) * height;
+    const rx = height * (0.045 + hash01(i * 7 + 1503) * 0.07);
+    const ry = rx * (0.65 + hash01(i * 7 + 1504) * 0.25);
+    const color = palette[i % palette.length];
+    clusters.push({ x: cu * width, y: cv, rx, ry, color });
+    c.softEllipse(
+      cu * width,
+      cv,
+      rx,
+      ry,
+      0,
+      hexToRgb(color),
+      0.34 + hash01(i * 7 + 1505) * 0.24,
+    );
+  }
+  // Warm rim light through the canopy.
+  c.radialGlow(
+    width * 0.62,
+    height * 0.2,
+    height * 0.35,
+    hexToRgb("#ffe0a0"),
+    0.28,
+    2,
+  );
+  // Trunks and branches.
+  const trunk = hexToRgb("#33211c");
+  for (const u of [0.06, 0.14, 0.88, 0.95]) {
+    c.drawLine(
+      width * u,
+      height * 0.68,
+      width * (u + 0.015),
+      height * 0.18,
+      trunk,
+      0.78,
+      6,
+    );
+    c.drawLine(
+      width * (u + 0.01),
+      height * 0.34,
+      width * (u + 0.09),
+      height * 0.24,
+      trunk,
+      0.6,
+      3,
+    );
+  }
+  // Lake reflection of foliage clusters (clipped below horizon).
+  for (const cluster of clusters) {
+    const cy = horizon + (horizon - cluster.y) * 0.55 + height * 0.1;
+    if (cy - cluster.ry > height) continue;
+    const color = hexToRgb(cluster.color);
+    const minX = Math.max(0, Math.floor(cluster.x - cluster.rx));
+    const maxX = Math.min(width - 1, Math.ceil(cluster.x + cluster.rx));
+    const minY = Math.max(
+      Math.floor(horizon + 2),
+      Math.floor(cy - cluster.ry * 0.45),
+    );
+    const maxY = Math.min(height - 1, Math.ceil(cy + cluster.ry * 0.45));
+    for (let y = minY; y <= maxY; y += 1) {
+      for (let x = minX; x <= maxX; x += 1) {
+        const dx = (x - cluster.x) / cluster.rx;
+        const dy = (y - cy) / (cluster.ry * 0.45);
+        const d = dx * dx + dy * dy;
+        if (d < 1) c.blendPixel(x, y, color, 0.12 * (1 - d));
+      }
+    }
+  }
+  // Golden light path on the water.
+  for (let y = Math.floor(horizon + 3); y < height - 4; y += 4) {
+    const t = (y - horizon) / (height - horizon);
+    const half = width * (0.03 + t * 0.09);
+    const cx = width * 0.62 + Math.sin(y * 0.13) * width * 0.012;
+    c.drawLine(
+      cx - half,
+      y,
+      cx + half,
+      y,
+      hexToRgb("#ffd79a"),
+      0.35 * (1 - t * 0.6),
+      2,
+    );
+  }
+  // Water ripples.
+  for (let i = 0; i < 22; i += 1) {
+    const y = horizon + hash01(i + 1551) * (height - horizon);
+    const x0 = width * hash01(i * 3 + 1552) * 0.85;
+    const len = width * (0.04 + hash01(i * 3 + 1553) * 0.12);
+    c.drawLine(x0, y, x0 + len, y, [255, 224, 188], 0.1, 1);
+  }
+  // Falling maple leaves.
+  for (let i = 0; i < 38; i += 1) {
+    const px = width * hash01(i * 6 + 1561);
+    const py = height * hash01(i * 6 + 1562);
+    const rx = height * (0.007 + hash01(i * 6 + 1563) * 0.012);
+    const angle = hash01(i * 6 + 1564) * Math.PI;
+    const color = hexToRgb(palette[i % palette.length]);
+    c.softEllipse(
+      px,
+      py,
+      rx,
+      rx * 0.55,
+      angle,
+      color,
+      0.5 + hash01(i * 6 + 1565) * 0.3,
+    );
+  }
+  return c;
+}
+
+function paintLavenderBreeze(width, height) {
+  const c = new Canvas(width, height);
+  const horizon = height * 0.55;
+  c.verticalGradient([
+    [0, hexToRgb("#7fb8f6")],
+    [0.28, hexToRgb("#b8b9ff")],
+    [0.46, hexToRgb("#f2c4f0")],
+    [0.55, hexToRgb("#ffe4c9")],
+    [0.56, hexToRgb("#8d6fd6")],
+    [0.78, hexToRgb("#654ab0")],
+    [1, hexToRgb("#3a286f")],
+  ]);
+  c.radialGlow(
+    width * 0.22,
+    height * 0.17,
+    height * 0.42,
+    hexToRgb("#fff2cf"),
+    0.5,
+    2.1,
+  );
+  c.softEllipse(
+    width * 0.22,
+    height * 0.17,
+    height * 0.075,
+    height * 0.075,
+    0,
+    hexToRgb("#fff7e0"),
+    0.8,
+  );
+  const cloud = (cx, cy, s, alpha) => {
+    const white = hexToRgb("#fff4fb");
+    c.softEllipse(cx, cy, s * 1.8, s * 0.62, 0, white, alpha);
+    c.softEllipse(
+      cx - s * 0.8,
+      cy + s * 0.15,
+      s * 0.9,
+      s * 0.5,
+      0,
+      white,
+      alpha * 0.8,
+    );
+    c.softEllipse(
+      cx + s * 0.85,
+      cy + s * 0.18,
+      s,
+      s * 0.48,
+      0,
+      white,
+      alpha * 0.8,
+    );
+  };
+  cloud(width * 0.72, height * 0.22, height * 0.06, 0.42);
+  cloud(width * 0.48, height * 0.3, height * 0.045, 0.32);
+  cloud(width * 0.9, height * 0.36, height * 0.05, 0.32);
+  // Distant lavender hills.
+  const hill = hexToRgb("#7d6bc4");
+  for (let x = 0; x < width; x += 1) {
+    const u = width === 1 ? 0 : x / (width - 1);
+    const yTop =
+      horizon -
+      height *
+        (0.035 +
+          0.03 * Math.sin(u * Math.PI * 3.2 + 0.6) +
+          0.02 * Math.sin(u * Math.PI * 6.1 + 2.2));
+    for (let y = Math.max(0, Math.floor(yTop)); y < horizon + 1; y += 1) {
+      c.blendPixel(x, y, hill, 0.72);
+    }
+  }
+  // Perspective lavender rows.
+  for (let y = Math.floor(horizon); y < height; y += 1) {
+    const v = (y - horizon) / (height - horizon);
+    for (let x = 0; x < width; x += 1) {
+      const laneScale = 0.18 + v * 2.1;
+      const s = Math.sin(((x - width * 0.5) / laneScale) * 0.085 + v * 7.5);
+      let color = mixRgb(hexToRgb("#8d6fd6"), hexToRgb("#3f2b7e"), v ** 0.8);
+      if (s > 0) color = mixRgb(color, hexToRgb("#c9adff"), s * 0.42);
+      else color = mixRgb(color, hexToRgb("#2f2064"), -s * 0.28);
+      c.setPixel(x, y, color);
+    }
+  }
+  // Flower spikes and light specks.
+  const flowerColors = ["#e6c8ff", "#c59bff", "#f0dcff", "#a77eff", "#ffd6ef"];
+  for (let i = 0; i < 260; i += 1) {
+    const v = hash01(i * 5 + 1601) ** 0.7;
+    const fy = horizon + v * (height - horizon - 4);
+    const fx = width * hash01(i * 5 + 1602);
+    const size = height * (0.006 + v * 0.016);
+    c.softEllipse(
+      fx,
+      fy,
+      size * 1.2,
+      size,
+      0,
+      hexToRgb(flowerColors[i % flowerColors.length]),
+      0.55 + v * 0.25,
+    );
+  }
+  for (let i = 0; i < 20; i += 1) {
+    const fx = width * hash01(i * 4 + 1651);
+    const fy = height * (0.2 + hash01(i * 4 + 1652) * 0.62);
+    c.radialGlow(fx, fy, height * 0.028, hexToRgb("#fff2b8"), 0.4, 2);
+    c.softEllipse(fx, fy, 2, 2, 0, [255, 250, 220], 0.75);
+  }
+  // Distant windmill.
+  const millX = width * 0.78;
+  const millBase = horizon + height * 0.01;
+  const millTop = horizon - height * 0.19;
+  c.fillPolygon(
+    [
+      [millX - width * 0.022, millBase],
+      [millX - width * 0.012, millTop],
+      [millX + width * 0.012, millTop],
+      [millX + width * 0.022, millBase],
+    ],
+    hexToRgb("#f2e7d5"),
+    0.9,
+  );
+  c.fillPolygon(
+    [
+      [millX - width * 0.016, millTop],
+      [millX, millTop - height * 0.035],
+      [millX + width * 0.016, millTop],
+    ],
+    hexToRgb("#5a4a80"),
+    0.92,
+  );
+  const hubY = millTop + height * 0.025;
+  for (let i = 0; i < 4; i += 1) {
+    const angle = (i / 4) * Math.PI * 2 + 0.35;
+    const bladeLen = height * 0.105;
+    const tipX = millX + Math.cos(angle) * bladeLen;
+    const tipY = hubY + Math.sin(angle) * bladeLen;
+    c.drawLine(millX, hubY, tipX, tipY, hexToRgb("#5a4a80"), 0.85, 3);
+    const sailX = millX + Math.cos(angle + 0.22) * bladeLen * 0.92;
+    const sailY = hubY + Math.sin(angle + 0.22) * bladeLen * 0.92;
+    c.drawLine(tipX, tipY, sailX, sailY, hexToRgb("#f2e7d5"), 0.6, 2);
+  }
+  c.softEllipse(millX, hubY, 3.5, 3.5, 0, hexToRgb("#5a4a80"), 0.9);
+  return c;
+}
+
+function paintAuroraTundra(width, height) {
+  const c = new Canvas(width, height);
+  c.verticalGradient([
+    [0, hexToRgb("#030916")],
+    [0.45, hexToRgb("#07182b")],
+    [0.68, hexToRgb("#0b2238")],
+    [1, hexToRgb("#06101a")],
+  ]);
+  for (let i = 0; i < 80; i += 1) {
+    const sx = width * hash01(i * 5 + 1701);
+    const sy = height * hash01(i * 5 + 1702) * 0.68;
+    const r = 0.7 + hash01(i * 5 + 1703) * 1.3;
+    c.softEllipse(
+      sx,
+      sy,
+      r,
+      r,
+      0,
+      [235, 244, 255],
+      0.3 + hash01(i * 5 + 1704) * 0.4,
+    );
+  }
+  const ribbons = [
+    {
+      base: 0.11,
+      amp: 0.06,
+      freq: 3.4,
+      phase: 0.2,
+      length: 0.34,
+      a: "#5ef2c2",
+      b: "#38bdf8",
+      alpha: 0.42,
+    },
+    {
+      base: 0.19,
+      amp: 0.05,
+      freq: 5.1,
+      phase: 2.4,
+      length: 0.27,
+      a: "#8b9bff",
+      b: "#c084fc",
+      alpha: 0.33,
+    },
+  ];
+  for (const ribbon of ribbons) {
+    const colorA = hexToRgb(ribbon.a);
+    const colorB = hexToRgb(ribbon.b);
+    for (let x = 0; x < width; x += 1) {
+      const u = width === 1 ? 0 : x / (width - 1);
+      const wave =
+        height *
+        (ribbon.base +
+          ribbon.amp * Math.sin(u * Math.PI * ribbon.freq + ribbon.phase) +
+          0.025 *
+            Math.sin(u * Math.PI * ribbon.freq * 2.7 + ribbon.phase * 1.6));
+      const len =
+        height *
+        ribbon.length *
+        (0.72 +
+          0.35 * Math.sin(u * Math.PI * ribbon.freq * 1.9 + ribbon.phase));
+      const mixT = 0.5 + 0.5 * Math.sin(u * Math.PI * 2.4 + ribbon.phase);
+      const color = mixRgb(colorA, colorB, mixT);
+      const minY = Math.max(0, Math.floor(wave));
+      const maxY = Math.min(height - 1, Math.ceil(wave + len));
+      for (let y = minY; y <= maxY; y += 1) {
+        const t = Math.min(1, Math.max(0, (y - wave) / len));
+        const streak =
+          0.65 + 0.35 * Math.sin(x * 0.23 + ribbon.phase * 3 + y * 0.02);
+        c.blendPixel(x, y, color, (1 - t) ** 1.7 * ribbon.alpha * streak);
+      }
+    }
+  }
+  c.radialGlow(
+    width * 0.48,
+    height * 0.64,
+    width * 0.5,
+    hexToRgb("#1e6b6e"),
+    0.18,
+    2,
+  );
+  // Snowy hills.
+  const hills = [
+    {
+      base: 0.7,
+      amp: 0.05,
+      freq: 2.4,
+      phase: 0.4,
+      color: "#24445c",
+      snow: "#9fc4d8",
+      alpha: 0.85,
+    },
+    {
+      base: 0.77,
+      amp: 0.04,
+      freq: 3.6,
+      phase: 2.1,
+      color: "#173247",
+      snow: "#c8e4f2",
+      alpha: 0.9,
+    },
+  ];
+  for (const layer of hills) {
+    const col = hexToRgb(layer.color);
+    const snow = hexToRgb(layer.snow);
+    for (let x = 0; x < width; x += 1) {
+      const u = width === 1 ? 0 : x / (width - 1);
+      const ridgeY =
+        height *
+        (layer.base -
+          layer.amp * Math.sin(u * Math.PI * layer.freq + layer.phase));
+      const snowDepth = height * 0.03;
+      for (let y = Math.max(0, Math.floor(ridgeY - 1)); y < height; y += 1) {
+        const edge = smoothstep(ridgeY - 1, ridgeY + 3, y);
+        c.blendPixel(x, y, col, layer.alpha * edge);
+        if (y >= ridgeY - 1 && y - ridgeY < snowDepth) {
+          const t = Math.max(0, 1 - (y - ridgeY) / snowDepth);
+          c.blendPixel(x, y, snow, t * 0.55 * edge);
+        }
+      }
+    }
+  }
+  // Frozen lake sheen and aurora reflection.
+  const lakeTop = height * 0.82;
+  for (let y = Math.floor(lakeTop); y < height; y += 1) {
+    const v = (y - lakeTop) / (height - lakeTop);
+    for (let x = 0; x < width; x += 1) {
+      c.blendPixel(x, y, [7, 20, 32], 0.55);
+      const shimmer = Math.sin(x * 0.06 + y * 0.13) * 0.5 + 0.5;
+      const u = x / width;
+      const ribbonT = Math.sin(u * Math.PI * 3.4 + 0.2 + v);
+      if (ribbonT > 0.2) {
+        c.blendPixel(
+          x,
+          y,
+          [94, 242, 194],
+          ribbonT * 0.16 * (1 - v * 0.5) * shimmer,
+        );
+      }
+    }
+  }
+  // Pine silhouettes.
+  const pine = hexToRgb("#020a12");
+  for (let i = 0; i < 34; i += 1) {
+    const cx = width * (hash01(i * 4 + 1711) * 1.06 - 0.03);
+    const baseY = height * (0.8 + hash01(i * 4 + 1712) * 0.16);
+    const size = height * (0.07 + hash01(i * 4 + 1713) * 0.1);
+    c.fillPolygon(
+      [
+        [cx, baseY - size],
+        [cx + size * 0.4, baseY - size * 0.42],
+        [cx + size * 0.27, baseY - size * 0.42],
+        [cx + size * 0.5, baseY],
+        [cx - size * 0.5, baseY],
+        [cx - size * 0.27, baseY - size * 0.42],
+        [cx - size * 0.4, baseY - size * 0.42],
+      ],
+      pine,
+      0.9,
+    );
+  }
+  for (let i = 0; i < 38; i += 1) {
+    const sx = width * hash01(i * 5 + 1751);
+    const sy = height * hash01(i * 5 + 1752);
+    c.softEllipse(sx, sy, 1.4, 1.4, 0, [220, 245, 255], 0.45);
+  }
+  return c;
+}
+
+function paintRainCity(width, height) {
+  const c = new Canvas(width, height);
+  const streetY = height * 0.78;
+  c.verticalGradient([
+    [0, hexToRgb("#050a13")],
+    [0.45, hexToRgb("#0a1423")],
+    [0.77, hexToRgb("#101d30")],
+    [0.78, hexToRgb("#070d17")],
+    [1, hexToRgb("#040910")],
+  ]);
+  c.radialGlow(
+    width * 0.5,
+    height * 0.72,
+    width * 0.5,
+    hexToRgb("#38bdf8"),
+    0.12,
+    2,
+  );
+  c.radialGlow(
+    width * 0.2,
+    height * 0.66,
+    height * 0.3,
+    hexToRgb("#fcd34d"),
+    0.12,
+    2,
+  );
+  const lights = [];
+  const windowWarm = hexToRgb("#ffd48a");
+  const windowCyan = hexToRgb("#7dd3fc");
+  const neonPink = hexToRgb("#ff7ab8");
+  const neonAmber = hexToRgb("#fbbf24");
+  // Buildings & lit windows.
+  let cursor = -width * 0.03;
+  let idx = 0;
+  while (cursor < width) {
+    const bw = width * (0.055 + hash01(idx * 9 + 1801) * 0.055);
+    const bh = height * (0.2 + hash01(idx * 9 + 1802) * 0.34);
+    const topY = streetY - bh;
+    const baseColor = mixRgb(
+      hexToRgb("#0b111c"),
+      hexToRgb("#101d2d"),
+      hash01(idx * 9 + 1803),
+    );
+    for (
+      let y = Math.max(0, Math.floor(topY));
+      y < Math.floor(streetY);
+      y += 1
+    ) {
+      for (
+        let x = Math.max(0, Math.floor(cursor));
+        x < Math.min(width, Math.ceil(cursor + bw));
+        x += 1
+      ) {
+        c.blendPixel(x, y, baseColor, 0.94);
+      }
+    }
+    // Rooftop cap.
+    for (let y = Math.floor(topY - 2); y < topY; y += 1) {
+      for (
+        let x = Math.max(0, Math.floor(cursor));
+        x < Math.min(width, Math.ceil(cursor + bw));
+        x += 1
+      ) {
+        c.blendPixel(x, y, [32, 46, 66], 0.8);
+      }
+    }
+    // Windows.
+    const cols = Math.max(2, Math.floor(bw / Math.max(9, height * 0.025)));
+    const rows = Math.max(2, Math.floor(bh / Math.max(10, height * 0.03)));
+    for (let row = 0; row < rows; row += 1) {
+      for (let col = 0; col < cols; col += 1) {
+        if (hash01(idx * 97 + row * 13 + col * 7 + 1804) < 0.42) continue;
+        const wx = cursor + ((col + 0.5) / cols) * bw - 2.5;
+        const wy =
+          topY + height * 0.025 + ((row + 0.5) / rows) * (bh - height * 0.05);
+        const color =
+          hash01(idx * 31 + row * 5 + col + 1805) > 0.78
+            ? windowCyan
+            : windowWarm;
+        for (let dy = 0; dy < 4; dy += 1) {
+          for (let dx = 0; dx < 4; dx += 1) {
+            c.blendPixel(Math.round(wx + dx), Math.round(wy + dy), color, 0.68);
+          }
+        }
+      }
+    }
+    // Occasional vertical neon sign.
+    if (idx % 3 === 1) {
+      const signColor = idx % 2 === 0 ? neonPink : neonAmber;
+      const sx = cursor + bw * 0.72;
+      const sy0 = topY + bh * 0.18;
+      const sh = bh * 0.32;
+      for (let y = Math.floor(sy0); y < Math.floor(sy0 + sh); y += 1) {
+        for (let x = Math.floor(sx); x < Math.floor(sx + 4); x += 1) {
+          c.blendPixel(x, y, signColor, 0.85);
+        }
+      }
+      c.radialGlow(sx + 2, sy0 + sh * 0.5, height * 0.09, signColor, 0.32, 2);
+      lights.push({ x: sx + 2, color: signColor, strength: 0.24 });
+    }
+    // Bright shop window at street level.
+    if (hash01(idx * 11 + 1806) > 0.35) {
+      const shopColor =
+        idx % 3 === 0 ? neonPink : idx % 3 === 1 ? windowCyan : neonAmber;
+      const sw = bw * (0.35 + hash01(idx * 5 + 1807) * 0.3);
+      const sx = cursor + bw * 0.25;
+      for (
+        let y = Math.floor(streetY - height * 0.055);
+        y < Math.floor(streetY - height * 0.015);
+        y += 1
+      ) {
+        for (let x = Math.floor(sx); x < Math.floor(sx + sw); x += 1) {
+          c.blendPixel(x, y, shopColor, 0.62);
+        }
+      }
+      const cy = streetY - height * 0.035;
+      c.radialGlow(sx + sw * 0.5, cy, height * 0.11, shopColor, 0.26, 2);
+      lights.push({ x: sx + sw * 0.5, color: shopColor, strength: 0.28 });
+    }
+    cursor += bw * 0.86;
+    idx += 1;
+  }
+  // Streetlight glow + reflections.
+  for (const u of [0.16, 0.86]) {
+    const lampX = width * u;
+    const lampY = height * 0.56;
+    c.drawLine(lampX, lampY, lampX, streetY, [36, 50, 68], 0.85, 3);
+    c.drawLine(
+      lampX,
+      lampY,
+      lampX + width * 0.025,
+      lampY - height * 0.02,
+      [36, 50, 68],
+      0.85,
+      2,
+    );
+    const glowX = lampX + width * 0.025;
+    c.radialGlow(
+      glowX,
+      lampY - height * 0.02,
+      height * 0.1,
+      neonAmber,
+      0.55,
+      2.2,
+    );
+    c.softEllipse(glowX, lampY - height * 0.02, 4, 4, 0, [255, 236, 176], 0.95);
+    lights.push({ x: glowX, color: neonAmber, strength: 0.32 });
+  }
+  // Wet street reflections (vertical wobbling streaks).
+  for (const light of lights) {
+    const maxLen = (height - streetY) * 0.92;
+    for (
+      let y = Math.floor(streetY + 2);
+      y < Math.floor(streetY + maxLen);
+      y += 1
+    ) {
+      const t = (y - streetY) / maxLen;
+      const wobble = Math.sin(y * 0.19 + light.x * 0.05) * 5;
+      const alpha = light.strength * (1 - t) ** 1.4;
+      for (let off = -2; off <= 2; off += 1) {
+        c.blendPixel(
+          Math.round(light.x + wobble + off),
+          y,
+          light.color,
+          alpha * (1 - Math.abs(off) / 3),
+        );
+      }
+    }
+  }
+  // Puddle highlights.
+  for (let i = 0; i < 16; i += 1) {
+    const y = streetY + hash01(i * 3 + 1851) * (height - streetY);
+    const x0 = width * hash01(i * 3 + 1852) * 0.85;
+    const len = width * (0.03 + hash01(i * 3 + 1853) * 0.1);
+    c.drawLine(x0, y, x0 + len, y, [150, 208, 240], 0.14, 2);
+  }
+  // Slanted rain streaks.
+  for (let i = 0; i < 150; i += 1) {
+    const rx = width * (hash01(i * 4 + 1861) * 1.1 - 0.05);
+    const ry = height * hash01(i * 4 + 1862) * 0.85;
+    const len = height * (0.035 + hash01(i * 4 + 1863) * 0.05);
+    const alpha = 0.08 + hash01(i * 4 + 1864) * 0.16;
+    c.drawLine(rx, ry, rx - len * 0.28, ry + len, [190, 220, 245], alpha, 1);
+  }
+  return c;
+}
+
+function paintOldTownWater(width, height) {
+  const c = new Canvas(width, height);
+  const waterLine = height * 0.66;
+  c.verticalGradient([
+    [0, hexToRgb("#b6d8df")],
+    [0.3, hexToRgb("#dcebe5")],
+    [0.46, hexToRgb("#f5ebd6")],
+    [0.55, hexToRgb("#a7bfb7")],
+    [0.66, hexToRgb("#3a6068")],
+    [0.82, hexToRgb("#2b4d56")],
+    [1, hexToRgb("#1a343d")],
+  ]);
+  c.radialGlow(
+    width * 0.58,
+    height * 0.2,
+    height * 0.42,
+    hexToRgb("#fff4dc"),
+    0.42,
+    2.1,
+  );
+  // Distant hills and roofs.
+  const distant = hexToRgb("#6f8e92");
+  for (let x = 0; x < width; x += 1) {
+    const u = width === 1 ? 0 : x / (width - 1);
+    const ridgeY =
+      height *
+      (0.45 -
+        0.035 * Math.sin(u * Math.PI * 3.2 + 0.4) -
+        0.02 * Math.sin(u * Math.PI * 6.8 + 1.7));
+    for (let y = Math.max(0, Math.floor(ridgeY)); y < waterLine; y += 1) {
+      c.blendPixel(x, y, distant, 0.55);
+    }
+  }
+  const blendRect = (x0, y0, x1, y1, color, alpha) => {
+    for (
+      let y = Math.max(0, Math.floor(y0));
+      y < Math.min(height, Math.ceil(y1));
+      y += 1
+    ) {
+      for (
+        let x = Math.max(0, Math.floor(x0));
+        x < Math.min(width, Math.ceil(x1));
+        x += 1
+      ) {
+        c.blendPixel(x, y, color, alpha);
+      }
+    }
+  };
+  const drawHouse = (x, y, bw, bh, wall, roof, lit) => {
+    blendRect(x, y, x + bw, y + bh, wall, 0.95);
+    c.fillPolygon(
+      [
+        [x - bw * 0.08, y + 2],
+        [x + bw * 0.08, y - bh * 0.22],
+        [x + bw * 0.92, y - bh * 0.22],
+        [x + bw * 1.08, y + 2],
+      ],
+      roof,
+      0.96,
+    );
+    c.drawLine(
+      x + bw * 0.1,
+      y + 4,
+      x + bw * 0.9,
+      y + 4,
+      [230, 240, 236],
+      0.35,
+      1.5,
+    );
+    // Wooden windows.
+    for (let row = 0; row < 2; row += 1) {
+      for (let col = 0; col < 2; col += 1) {
+        const wx = x + bw * (0.2 + col * 0.42);
+        const wy = y + bh * (0.2 + row * 0.34);
+        const ww = bw * 0.2;
+        const wh = bh * 0.18;
+        blendRect(
+          wx,
+          wy,
+          wx + ww,
+          wy + wh,
+          lit ? hexToRgb("#ffcf8a") : hexToRgb("#5d4a3a"),
+          lit ? 0.85 : 0.65,
+        );
+        c.drawLine(
+          wx + ww * 0.5,
+          wy,
+          wx + ww * 0.5,
+          wy + wh,
+          [70, 54, 42],
+          0.5,
+          1,
+        );
+      }
+    }
+  };
+  const wallLight = hexToRgb("#f4f0e4");
+  const wallWarm = hexToRgb("#eae4d4");
+  const roofDark = hexToRgb("#2a3339");
+  const roofBlue = hexToRgb("#343c44");
+  drawHouse(
+    width * 0.02,
+    height * 0.4,
+    width * 0.16,
+    height * 0.26,
+    wallWarm,
+    roofBlue,
+    false,
+  );
+  drawHouse(
+    width * 0.17,
+    height * 0.35,
+    width * 0.16,
+    height * 0.31,
+    wallLight,
+    roofDark,
+    true,
+  );
+  drawHouse(
+    width * 0.32,
+    height * 0.43,
+    width * 0.12,
+    height * 0.23,
+    wallWarm,
+    roofBlue,
+    false,
+  );
+  drawHouse(
+    width * 0.67,
+    height * 0.39,
+    width * 0.13,
+    height * 0.27,
+    wallLight,
+    roofDark,
+    true,
+  );
+  drawHouse(
+    width * 0.79,
+    height * 0.33,
+    width * 0.17,
+    height * 0.33,
+    wallLight,
+    roofBlue,
+    false,
+  );
+  drawHouse(
+    width * 0.95,
+    height * 0.41,
+    width * 0.12,
+    height * 0.25,
+    wallWarm,
+    roofDark,
+    true,
+  );
+  // Stone arched bridge across the canal.
+  const bridgeColor = hexToRgb("#98a49f");
+  const bridgeShadow = hexToRgb("#6f7c79");
+  blendRect(
+    width * 0.18,
+    height * 0.55,
+    width * 0.82,
+    height * 0.62,
+    bridgeColor,
+    0.96,
+  );
+  blendRect(
+    width * 0.18,
+    height * 0.62,
+    width * 0.82,
+    height * 0.65,
+    bridgeShadow,
+    0.9,
+  );
+  for (let i = 0; i <= 12; i += 1) {
+    const px = width * (0.2 + i * 0.05);
+    blendRect(px, height * 0.52, px + 4, height * 0.56, bridgeColor, 0.92);
+  }
+  const archCx = width * 0.5;
+  const archCy = height * 0.64;
+  const archRx = width * 0.16;
+  const archRy = height * 0.135;
+  for (
+    let y = Math.floor(archCy);
+    y < Math.min(height, Math.ceil(archCy + archRy + 1));
+    y += 1
+  ) {
+    for (
+      let x = Math.floor(archCx - archRx);
+      x <= Math.ceil(archCx + archRx);
+      x += 1
+    ) {
+      const dx = (x - archCx) / archRx;
+      const dy = (y - archCy) / archRy;
+      if (dx * dx + dy * dy <= 1) {
+        c.blendPixel(x, y, [38, 74, 84], 0.95);
+      }
+    }
+  }
+  for (let k = 0; k < 24; k += 1) {
+    const a0 = (k / 24) * Math.PI;
+    const a1 = ((k + 1) / 24) * Math.PI;
+    c.drawLine(
+      archCx + Math.cos(a0) * archRx,
+      archCy + Math.sin(a0) * archRy,
+      archCx + Math.cos(a1) * archRx,
+      archCy + Math.sin(a1) * archRy,
+      bridgeShadow,
+      0.7,
+      3,
+    );
+  }
+  // Bridge reflection on canal.
+  blendRect(
+    width * 0.2,
+    height * 0.66,
+    width * 0.8,
+    height * 0.72,
+    [60, 92, 98],
+    0.22,
+  );
+  // Willow branches framing both sides.
+  const willow = hexToRgb("#4f7a5e");
+  const leaf = hexToRgb("#7fae83");
+  for (const side of [0, 1]) {
+    const originX = side === 0 ? width * 0.04 : width * 0.96;
+    const dir = side === 0 ? 1 : -1;
+    for (let b = 0; b < 4; b += 1) {
+      const startX = originX + dir * width * (0.02 + b * 0.03);
+      const endX = startX + dir * width * (0.12 + b * 0.05);
+      const endY = height * (0.26 + b * 0.07);
+      c.drawLine(
+        startX,
+        height * (0.02 + b * 0.015),
+        endX,
+        endY,
+        willow,
+        0.78,
+        3,
+      );
+      for (let k = 1; k <= 6; k += 1) {
+        const t = k / 6;
+        const lx = startX + (endX - startX) * t;
+        const ly =
+          height * (0.02 + b * 0.015) +
+          (endY - height * (0.02 + b * 0.015)) * t;
+        c.drawLine(lx, ly, lx + dir * 4, ly + height * 0.07, willow, 0.55, 1.5);
+        c.softEllipse(
+          lx + dir * 4,
+          ly + height * 0.05,
+          4,
+          6,
+          0.3 * dir,
+          leaf,
+          0.55,
+        );
+      }
+    }
+  }
+  // Canal ripples & warm lantern reflections.
+  for (let i = 0; i < 26; i += 1) {
+    const y = waterLine + hash01(i * 3 + 1901) * (height - waterLine - 4);
+    const x0 = width * hash01(i * 3 + 1902) * 0.88;
+    const len = width * (0.04 + hash01(i * 3 + 1903) * 0.12);
+    c.drawLine(
+      x0,
+      y,
+      x0 + len,
+      y,
+      [200, 232, 226],
+      0.1 + hash01(i * 3 + 1904) * 0.08,
+      1,
+    );
+  }
+  const lanternPositions = [
+    [0.22, 0.48],
+    [0.36, 0.52],
+    [0.64, 0.47],
+    [0.78, 0.5],
+    [0.5, 0.56],
+  ];
+  for (const [u, v] of lanternPositions) {
+    const lx = width * u;
+    const ly = height * v;
+    const color = hexToRgb("#ffb45e");
+    c.radialGlow(lx, ly, height * 0.075, color, 0.5, 2.1);
+    c.softEllipse(lx, ly, height * 0.012, height * 0.018, 0, color, 0.95);
+    for (
+      let y = Math.floor(waterLine + 4);
+      y < Math.floor(height * 0.92);
+      y += 1
+    ) {
+      const t = (y - waterLine) / (height * 0.26);
+      const wobble = Math.sin(y * 0.25 + lx * 0.05) * 3;
+      c.blendPixel(Math.round(lx + wobble), y, color, 0.28 * (1 - t));
+      c.blendPixel(Math.round(lx + wobble) + 1, y, color, 0.18 * (1 - t));
+    }
+  }
+  // Small wooden boat on the canal.
+  const boat = hexToRgb("#23363b");
+  c.fillPolygon(
+    [
+      [width * 0.34, height * 0.84],
+      [width * 0.48, height * 0.84],
+      [width * 0.45, height * 0.89],
+      [width * 0.36, height * 0.89],
+    ],
+    boat,
+    0.9,
+  );
+  c.fillPolygon(
+    [
+      [width * 0.36, height * 0.84],
+      [width * 0.41, height * 0.78],
+      [width * 0.46, height * 0.84],
+    ],
+    [92, 122, 120],
+    0.85,
+  );
+  c.radialGlow(
+    width * 0.43,
+    height * 0.82,
+    height * 0.04,
+    hexToRgb("#ffb45e"),
+    0.5,
+    2,
+  );
+  return c;
+}
+
+function paintParisianMorning(width, height) {
+  const c = new Canvas(width, height);
+  const streetY = height * 0.74;
+  c.verticalGradient([
+    [0, hexToRgb("#a8c9f0")],
+    [0.28, hexToRgb("#cfe1f5")],
+    [0.48, hexToRgb("#f8e8d8")],
+    [0.55, hexToRgb("#e8dcc8")],
+    [0.74, hexToRgb("#c9bda9")],
+    [1, hexToRgb("#b7aa96")],
+  ]);
+  c.radialGlow(
+    width * 0.8,
+    height * 0.13,
+    height * 0.46,
+    hexToRgb("#fff3d6"),
+    0.45,
+    2.1,
+  );
+  const cloud = (cx, cy, s, alpha) => {
+    const white = hexToRgb("#fffaf2");
+    c.softEllipse(cx, cy, s * 1.8, s * 0.6, 0, white, alpha);
+    c.softEllipse(
+      cx - s * 0.7,
+      cy + s * 0.16,
+      s * 0.9,
+      s * 0.48,
+      0,
+      white,
+      alpha * 0.8,
+    );
+    c.softEllipse(
+      cx + s * 0.8,
+      cy + s * 0.18,
+      s,
+      s * 0.45,
+      0,
+      white,
+      alpha * 0.8,
+    );
+  };
+  cloud(width * 0.24, height * 0.2, height * 0.06, 0.45);
+  cloud(width * 0.56, height * 0.14, height * 0.05, 0.38);
+  // Distant Parisian roofline / dome silhouette.
+  const far = hexToRgb("#7f92ab");
+  for (let x = 0; x < width; x += 1) {
+    const u = width === 1 ? 0 : x / (width - 1);
+    const ridge =
+      height *
+      (0.46 -
+        0.025 * Math.sin(u * Math.PI * 4.2 + 0.4) -
+        0.015 * Math.sin(u * Math.PI * 9 + 1.4));
+    for (let y = Math.max(0, Math.floor(ridge)); y < streetY; y += 1) {
+      c.blendPixel(x, y, far, 0.55);
+    }
+  }
+  c.softEllipse(
+    width * 0.58,
+    height * 0.42,
+    width * 0.035,
+    height * 0.085,
+    0,
+    far,
+    0.7,
+  );
+  c.drawLine(
+    width * 0.58,
+    height * 0.36,
+    width * 0.58,
+    height * 0.31,
+    far,
+    0.7,
+    2,
+  );
+  // Cream-stone Haussmann facades with mansard roofs.
+  const buildings = [
+    { x: -0.02, w: 0.27, top: 0.36, wall: "#efe2cd", roof: "#6a7787" },
+    { x: 0.25, w: 0.26, top: 0.33, wall: "#e8d8bf", roof: "#73808f" },
+    { x: 0.51, w: 0.26, top: 0.38, wall: "#f2e6d3", roof: "#657282" },
+    { x: 0.77, w: 0.26, top: 0.35, wall: "#eadbc5", roof: "#6d7a89" },
+  ];
+  buildings.forEach((b, bi) => {
+    const x0 = width * b.x;
+    const x1 = width * (b.x + b.w);
+    const topY = height * b.top;
+    const wall = hexToRgb(b.wall);
+    const roof = hexToRgb(b.roof);
+    // Facade.
+    for (let y = Math.floor(topY); y < Math.floor(streetY); y += 1) {
+      for (
+        let x = Math.max(0, Math.floor(x0));
+        x < Math.min(width, Math.ceil(x1));
+        x += 1
+      ) {
+        c.blendPixel(x, y, wall, 0.97);
+      }
+    }
+    // Mansard roof trapezoid.
+    c.fillPolygon(
+      [
+        [x0 + width * 0.01, topY + 1],
+        [x0 + width * 0.035, topY - height * 0.065],
+        [x1 - width * 0.035, topY - height * 0.065],
+        [x1 - width * 0.01, topY + 1],
+      ],
+      roof,
+      0.95,
+    );
+    // Chimney pots.
+    for (let k = 0; k < 2; k += 1) {
+      const cx = x0 + (x1 - x0) * (0.25 + k * 0.4);
+      for (
+        let y = Math.floor(topY - height * 0.095);
+        y < Math.floor(topY - height * 0.06);
+        y += 1
+      ) {
+        for (let x = Math.floor(cx); x < Math.floor(cx + 5); x += 1) {
+          c.blendPixel(x, y, [194, 152, 126], 0.85);
+        }
+      }
+    }
+    // Windows with shutters / balcony lines.
+    const cols = 4;
+    const rows = 3;
+    for (let row = 0; row < rows; row += 1) {
+      const wy = topY + height * (0.065 + row * 0.095);
+      const wh = height * 0.06;
+      for (let col = 0; col < cols; col += 1) {
+        const wx = x0 + (x1 - x0) * (0.12 + col * 0.22);
+        const ww = width * 0.018;
+        for (let y = Math.floor(wy); y < Math.floor(wy + wh); y += 1) {
+          for (let x = Math.floor(wx); x < Math.floor(wx + ww); x += 1) {
+            c.blendPixel(x, y, [62, 79, 97], 0.86);
+          }
+        }
+        c.drawLine(wx - 2, wy, wx - 2, wy + wh, [117, 104, 88], 0.55, 1);
+        c.drawLine(
+          wx + ww + 2,
+          wy,
+          wx + ww + 2,
+          wy + wh,
+          [117, 104, 88],
+          0.55,
+          1,
+        );
+        if ((bi + row + col) % 5 === 0) {
+          c.blendPixel(
+            Math.floor(wx + ww * 0.5),
+            Math.floor(wy + wh * 0.5),
+            [255, 214, 150],
+            0.65,
+          );
+        }
+      }
+      c.drawLine(
+        x0 + width * 0.02,
+        wy + wh + 3,
+        x1 - width * 0.02,
+        wy + wh + 3,
+        [74, 74, 82],
+        0.55,
+        1.5,
+      );
+      for (let k = 0; k < 12; k += 1) {
+        const bx = x0 + width * 0.03 + ((x1 - x0 - width * 0.06) * k) / 11;
+        c.drawLine(bx, wy + wh + 3, bx, wy + wh + 8, [74, 74, 82], 0.35, 1);
+      }
+    }
+    // Ground floor storefronts.
+    for (
+      let y = Math.floor(streetY - height * 0.12);
+      y < Math.floor(streetY);
+      y += 1
+    ) {
+      for (
+        let x = Math.max(0, Math.floor(x0));
+        x < Math.min(width, Math.ceil(x1));
+        x += 1
+      ) {
+        c.blendPixel(x, y, [58, 55, 56], 0.72);
+      }
+    }
+    for (let k = 0; k < 2; k += 1) {
+      const sx = x0 + (x1 - x0) * (0.16 + k * 0.42);
+      const sw = width * 0.065;
+      const sy = streetY - height * 0.11;
+      for (
+        let y = Math.floor(sy);
+        y < Math.floor(streetY - height * 0.025);
+        y += 1
+      ) {
+        for (let x = Math.floor(sx); x < Math.floor(sx + sw); x += 1) {
+          c.blendPixel(x, y, [255, 206, 138], 0.5);
+        }
+      }
+      if (bi === 1 && k === 1) {
+        // Striped café awning.
+        for (
+          let y = Math.floor(sy - height * 0.05);
+          y < Math.floor(sy);
+          y += 1
+        ) {
+          for (
+            let x = Math.floor(sx - width * 0.012);
+            x < Math.floor(sx + sw + width * 0.012);
+            x += 1
+          ) {
+            const stripe = Math.floor((x - sx) / 9) % 2 === 0;
+            c.blendPixel(x, y, stripe ? [47, 111, 106] : [247, 240, 225], 0.9);
+          }
+        }
+      }
+    }
+  });
+  // Plane trees and boulevard details.
+  const trunk = hexToRgb("#5f4b3a");
+  const leaves = [
+    hexToRgb("#6f9a72"),
+    hexToRgb("#8dbb8f"),
+    hexToRgb("#5d8863"),
+  ];
+  for (const [u, scale] of [
+    [0.08, 1],
+    [0.7, 0.85],
+    [0.93, 1.05],
+  ]) {
+    const tx = width * u;
+    const ty = streetY;
+    c.drawLine(tx, ty, tx, height * 0.4, trunk, 0.85, 6 * scale);
+    for (let i = 0; i < 12; i += 1) {
+      const lx = tx + width * (hash01(i * 5 + 2001) - 0.5) * 0.16 * scale;
+      const ly = height * (0.34 + hash01(i * 5 + 2002) * 0.2);
+      const r = height * (0.035 + hash01(i * 5 + 2003) * 0.03) * scale;
+      c.softEllipse(lx, ly, r, r * 0.8, 0, leaves[i % leaves.length], 0.55);
+    }
+  }
+  // Ornate streetlamp.
+  const lampX = width * 0.62;
+  const lampTop = height * 0.42;
+  c.drawLine(lampX, streetY, lampX, lampTop, [47, 51, 56], 0.88, 3);
+  c.drawLine(
+    lampX,
+    lampTop,
+    lampX + width * 0.02,
+    lampTop,
+    [47, 51, 56],
+    0.88,
+    2,
+  );
+  c.radialGlow(
+    lampX + width * 0.02,
+    lampTop + 4,
+    height * 0.11,
+    hexToRgb("#ffdf9e"),
+    0.55,
+    2.1,
+  );
+  c.softEllipse(
+    lampX + width * 0.02,
+    lampTop + 4,
+    4.5,
+    6,
+    0,
+    [255, 242, 200],
+    0.95,
+  );
+  // Boulevard pavement lines and soft shadows.
+  for (let i = 0; i < 7; i += 1) {
+    const y = streetY + ((height - streetY) * i) / 7;
+    c.drawLine(0, y, width, y, [97, 87, 74], 0.12, 1);
+  }
+  // Drifting petals / leaves.
+  for (let i = 0; i < 32; i += 1) {
+    const px = width * hash01(i * 4 + 2051);
+    const py = height * hash01(i * 4 + 2052);
+    const r = height * (0.005 + hash01(i * 4 + 2053) * 0.008);
+    const color = i % 3 === 0 ? [255, 226, 234] : [168, 190, 148];
+    c.softEllipse(
+      px,
+      py,
+      r * 1.5,
+      r * 0.7,
+      hash01(i * 4 + 2054) * Math.PI,
+      color,
+      0.45,
+    );
+  }
+  return c;
+}
+
+function paintHarborDusk(width, height) {
+  const c = new Canvas(width, height);
+  const horizon = height * 0.56;
+  c.verticalGradient([
+    [0, hexToRgb("#18213f")],
+    [0.24, hexToRgb("#443c6d")],
+    [0.44, hexToRgb("#b9617a")],
+    [0.54, hexToRgb("#f2a26f")],
+    [0.59, hexToRgb("#ffce91")],
+    [0.6, hexToRgb("#7a5368")],
+    [0.7, hexToRgb("#2f506f")],
+    [1, hexToRgb("#0b2337")],
+  ]);
+  const sunX = width * 0.68;
+  const sunY = height * 0.53;
+  c.radialGlow(sunX, sunY, height * 0.38, hexToRgb("#ffe0a8"), 0.5, 2.1);
+  c.softEllipse(
+    sunX,
+    sunY,
+    height * 0.062,
+    height * 0.062,
+    0,
+    hexToRgb("#fff0c8"),
+    0.95,
+  );
+  // Distant headland silhouette.
+  const headland = hexToRgb("#3a3358");
+  for (let x = 0; x < width; x += 1) {
+    const u = width === 1 ? 0 : x / (width - 1);
+    const ridge =
+      horizon -
+      height *
+        (0.025 +
+          0.04 * Math.max(0, Math.sin(u * Math.PI * 2.2 + 0.4)) +
+          0.015 * Math.sin(u * Math.PI * 6 + 1.2));
+    for (let y = Math.max(0, Math.floor(ridge)); y < horizon + 2; y += 1) {
+      c.blendPixel(x, y, headland, 0.72);
+    }
+  }
+  for (let y = Math.floor(horizon); y < height; y += 1) {
+    const v = (y - horizon) / (height - horizon);
+    for (let x = 0; x < width; x += 1) {
+      const u = x / width;
+      const wave = Math.sin(y * 0.24 + u * 14) * 0.5 + 0.5;
+      c.blendPixel(x, y, [38, 78, 106], 0.35 + wave * 0.12 + v * 0.2);
+    }
+  }
+  // Sunset shimmer path on the water.
+  for (let y = Math.floor(horizon + 2); y < height * 0.92; y += 3) {
+    const t = (y - horizon) / (height * 0.36);
+    const half = width * (0.025 + t * 0.075);
+    const wobble = Math.sin(y * 0.18) * width * 0.014;
+    c.drawLine(
+      sunX + wobble - half,
+      y,
+      sunX + wobble + half,
+      y,
+      hexToRgb("#ffd7a0"),
+      0.46 * (1 - t * 0.55),
+      2,
+    );
+  }
+  // Hillside pastel houses on the left.
+  const houseColors = [
+    hexToRgb("#f8e7cf"),
+    hexToRgb("#f2c3a4"),
+    hexToRgb("#e79b78"),
+    hexToRgb("#f4da9b"),
+    hexToRgb("#9fd0cd"),
+    hexToRgb("#f7eef5"),
+  ];
+  const roofColor = hexToRgb("#9c4a3c");
+  const houses = [
+    [0.01, 0.5, 0.08, 0.12],
+    [0.09, 0.46, 0.085, 0.15],
+    [0.17, 0.49, 0.075, 0.13],
+    [0.05, 0.56, 0.07, 0.1],
+    [0.24, 0.52, 0.08, 0.11],
+    [0.31, 0.55, 0.075, 0.09],
+    [0.36, 0.58, 0.065, 0.07],
+  ];
+  houses.forEach(([u, v, sw, sh], i) => {
+    const x = width * u;
+    const y = height * v;
+    const bw = width * sw;
+    const bh = height * sh;
+    const col = houseColors[i % houseColors.length];
+    for (let py = Math.floor(y); py < Math.floor(y + bh); py += 1) {
+      for (let px = Math.floor(x); px < Math.floor(x + bw); px += 1) {
+        c.blendPixel(px, py, col, 0.94);
+      }
+    }
+    c.fillPolygon(
+      [
+        [x - bw * 0.06, y + 1],
+        [x + bw * 0.08, y - bh * 0.28],
+        [x + bw * 0.92, y - bh * 0.28],
+        [x + bw * 1.06, y + 1],
+      ],
+      roofColor,
+      0.95,
+    );
+    for (let row = 0; row < 2; row += 1) {
+      for (let colIdx = 0; colIdx < 2; colIdx += 1) {
+        const wx = x + bw * (0.24 + colIdx * 0.38);
+        const wy = y + bh * (0.24 + row * 0.38);
+        for (
+          let py = Math.floor(wy);
+          py < Math.floor(wy + bh * 0.18);
+          py += 1
+        ) {
+          for (
+            let px = Math.floor(wx);
+            px < Math.floor(wx + bw * 0.18);
+            px += 1
+          ) {
+            c.blendPixel(px, py, [255, 216, 148], 0.66);
+          }
+        }
+      }
+    }
+  });
+  // Lighthouse on the right headland.
+  const lhX = width * 0.87;
+  const lhBase = horizon + height * 0.015;
+  const lhTop = height * 0.37;
+  c.fillPolygon(
+    [
+      [lhX - width * 0.016, lhBase],
+      [lhX - width * 0.011, lhTop],
+      [lhX + width * 0.011, lhTop],
+      [lhX + width * 0.016, lhBase],
+    ],
+    hexToRgb("#f6f1e7"),
+    0.95,
+  );
+  for (let band = 0; band < 2; band += 1) {
+    const by = lhTop + (lhBase - lhTop) * (0.25 + band * 0.34);
+    for (
+      let y = Math.floor(by);
+      y < Math.floor(by + (lhBase - lhTop) * 0.12);
+      y += 1
+    ) {
+      const t = (y - lhTop) / (lhBase - lhTop);
+      const half = width * (0.011 + t * 0.005);
+      for (let x = Math.floor(lhX - half); x < Math.floor(lhX + half); x += 1) {
+        c.blendPixel(x, y, [212, 92, 80], 0.85);
+      }
+    }
+  }
+  c.fillPolygon(
+    [
+      [lhX - width * 0.014, lhTop],
+      [lhX, lhTop - height * 0.035],
+      [lhX + width * 0.014, lhTop],
+    ],
+    hexToRgb("#3b3b52"),
+    0.95,
+  );
+  c.radialGlow(lhX, lhTop + 2, height * 0.12, hexToRgb("#ffe0a0"), 0.6, 2.1);
+  c.softEllipse(lhX, lhTop + 2, 4, 5, 0, [255, 244, 204], 0.95);
+  drawLightBeam(
+    c,
+    width,
+    height,
+    lhX / width,
+    0.2,
+    0.004,
+    0.04,
+    hexToRgb("#ffe6b0"),
+    0.12,
+  );
+  // Sailboats.
+  const sailboat = (x, y, scale) => {
+    const bw = width * 0.075 * scale;
+    const bh = height * 0.035 * scale;
+    c.fillPolygon(
+      [
+        [x - bw * 0.5, y],
+        [x + bw * 0.5, y],
+        [x + bw * 0.34, y + bh],
+        [x - bw * 0.32, y + bh],
+      ],
+      hexToRgb("#172333"),
+      0.92,
+    );
+    c.drawLine(x, y, x, y - bh * 3.2, [30, 38, 54], 0.9, 2);
+    c.fillPolygon(
+      [
+        [x + 2, y - bh * 3],
+        [x + bw * 0.42, y - bh * 0.5],
+        [x + 2, y - bh * 0.5],
+      ],
+      hexToRgb("#ffe4c4"),
+      0.82,
+    );
+    c.fillPolygon(
+      [
+        [x - 2, y - bh * 2.6],
+        [x - bw * 0.3, y - bh * 0.5],
+        [x - 2, y - bh * 0.5],
+      ],
+      hexToRgb("#f2b5a8"),
+      0.78,
+    );
+    for (
+      let ry = Math.floor(y + bh + 2);
+      ry < Math.floor(y + bh * 4);
+      ry += 2
+    ) {
+      const half = bw * 0.32 * (1 - (ry - y) / (bh * 4.5));
+      c.drawLine(x - half, ry, x + half, ry, hexToRgb("#162b40"), 0.28, 1);
+    }
+  };
+  sailboat(width * 0.42, height * 0.71, 1);
+  sailboat(width * 0.74, height * 0.82, 0.8);
+  // Foreground pier edge.
+  c.fillPolygon(
+    [
+      [0, height],
+      [0, height * 0.92],
+      [width * 0.25, height * 0.95],
+      [width * 0.25, height],
+    ],
+    hexToRgb("#1a2330"),
+    0.88,
+  );
+  for (const u of [0.05, 0.17]) {
+    const px = width * u;
+    c.drawLine(px, height * 0.93, px, height * 0.89, [28, 37, 50], 0.9, 3);
+    c.radialGlow(
+      px,
+      height * 0.885,
+      height * 0.045,
+      hexToRgb("#ffd18a"),
+      0.55,
+      2,
+    );
+    c.softEllipse(px, height * 0.885, 2.5, 3, 0, [255, 242, 198], 0.9);
+  }
+  // Seagulls.
+  for (let i = 0; i < 6; i += 1) {
+    const bx = width * (0.25 + hash01(i * 3 + 2101) * 0.55);
+    const by = height * (0.15 + hash01(i * 3 + 2102) * 0.25);
+    const s = height * 0.012;
+    c.drawLine(bx - s, by, bx, by - s * 0.45, [30, 32, 54], 0.55, 1.5);
+    c.drawLine(bx, by - s * 0.45, bx + s, by, [30, 32, 54], 0.55, 1.5);
+  }
+  return c;
+}
+
 function paintGenericPreview(width, height, swatches) {
   const c = new Canvas(width, height);
   const [bg, panel, text, accent, status] = swatches.map(hexToRgb);
@@ -1793,6 +3472,14 @@ const PAINTERS = {
   "mecha-hangar": paintMechaHangar,
   "summer-matsuri": paintSummerMatsuri,
   "manga-panel": paintMangaPanel,
+  "alpine-dawn": paintAlpineDawn,
+  "autumn-woods": paintAutumnWoods,
+  "lavender-breeze": paintLavenderBreeze,
+  "aurora-tundra": paintAuroraTundra,
+  "rain-city": paintRainCity,
+  "old-town-water": paintOldTownWater,
+  "parisian-morning": paintParisianMorning,
+  "harbor-dusk": paintHarborDusk,
 };
 
 // ---------------------------------------------------------------------------
@@ -1916,6 +3603,59 @@ function validateManifest(skinId, manifest, sourceDir) {
           `${variant} ${fgKey} on ${bgKey} contrast ${ratio.toFixed(2)} < 4.5`,
         );
       }
+    }
+  }
+  if (manifest.background?.motion) {
+    const motion = manifest.background.motion;
+    const motionKinds = [
+      "none",
+      "aurora",
+      "particles",
+      "petals",
+      "grid",
+      "ripples",
+    ];
+    if (!motionKinds.includes(motion.kind)) {
+      fail(`unsupported background.motion.kind '${motion.kind}'`);
+    }
+    if (
+      motion.intensity !== undefined &&
+      motion.intensity !== null &&
+      (motion.intensity < 0.1 || motion.intensity > 1.0)
+    ) {
+      fail("background.motion.intensity must be between 0.1 and 1.0");
+    }
+    if (
+      motion.speed !== undefined &&
+      motion.speed !== null &&
+      (motion.speed < 0.25 || motion.speed > 2.0)
+    ) {
+      fail("background.motion.speed must be between 0.25 and 2.0");
+    }
+  }
+  if (manifest.effects) {
+    const runningEffects = [
+      "spinner",
+      "pulse",
+      "orbit",
+      "wave",
+      "beam",
+      "sparkle",
+    ];
+    const dockStyles = ["default", "pill", "indicator", "glow", "floating"];
+    const folderStyles = ["default", "tinted", "badge", "minimal"];
+    const effects = manifest.effects;
+    if (
+      effects.runningEffect &&
+      !runningEffects.includes(effects.runningEffect)
+    ) {
+      fail(`unsupported effects.runningEffect '${effects.runningEffect}'`);
+    }
+    if (effects.dockStyle && !dockStyles.includes(effects.dockStyle)) {
+      fail(`unsupported effects.dockStyle '${effects.dockStyle}'`);
+    }
+    if (effects.folderStyle && !folderStyles.includes(effects.folderStyle)) {
+      fail(`unsupported effects.folderStyle '${effects.folderStyle}'`);
     }
   }
   const referenced = new Set();

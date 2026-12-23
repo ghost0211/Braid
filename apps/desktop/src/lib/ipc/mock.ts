@@ -1276,6 +1276,7 @@ export function createMockApi(options?: MockApiOptions): BraidApi {
       icons: raw.icons ?? {},
       iconStrokeWidth: raw.iconStrokeWidth ?? null,
       customCssPath: customCss ? (raw.customCssPath ?? "custom.css") : null,
+      effects: raw.effects ?? null,
     };
     const contrastWarnings = computeSkinContrastWarnings(manifest.variants);
     const summary = buildSkinSummary(manifest, {

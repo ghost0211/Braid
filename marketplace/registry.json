@@ -396,6 +396,236 @@
       "sha256": "2509630153145631ff681cc806755551ede4f6bb660e29e53f4ca8983ced7445",
       "sizeBytes": 63647,
       "minAppVersion": "0.6.0"
+    },
+    {
+      "id": "alpine-dawn",
+      "name": "Alpine Dawn",
+      "author": "North Ridge",
+      "version": "1.0.0",
+      "description": "Snow-capped alpine peaks glowing under a quiet sunrise, with crisp icy surfaces and drifting snow particles.",
+      "tags": [
+        "dark",
+        "light",
+        "background",
+        "glass",
+        "icons",
+        "fonts",
+        "animated",
+        "snow"
+      ],
+      "previewSwatches": [
+        "#0d1220",
+        "#162034",
+        "#eef4ff",
+        "#f9a87c",
+        "#7cc4ff"
+      ],
+      "previewImageUrl": "https://raw.githubusercontent.com/ghost0211/Braid/main/marketplace/previews/alpine-dawn.png",
+      "downloadUrl": "https://raw.githubusercontent.com/ghost0211/Braid/main/marketplace/packages/alpine-dawn-1.0.0.braid-skin",
+      "sha256": "4064f37901fec5732a3903ad665f80a5a5cfd8baecfa6f9dc3fd3aa3bdd3d759",
+      "sizeBytes": 92842,
+      "minAppVersion": "0.6.0"
+    },
+    {
+      "id": "autumn-woods",
+      "name": "Autumn Woods",
+      "author": "Amber Trail",
+      "version": "1.0.0",
+      "description": "Maple-red forest slopes mirrored in a quiet autumn lake, with warm lantern-like highlights and falling leaves.",
+      "tags": [
+        "dark",
+        "light",
+        "background",
+        "glass",
+        "icons",
+        "fonts",
+        "animated",
+        "autumn"
+      ],
+      "previewSwatches": [
+        "#1a1110",
+        "#2a1c18",
+        "#f8ece3",
+        "#f28c4b",
+        "#e0c6b3"
+      ],
+      "previewImageUrl": "https://raw.githubusercontent.com/ghost0211/Braid/main/marketplace/previews/autumn-woods.png",
+      "downloadUrl": "https://raw.githubusercontent.com/ghost0211/Braid/main/marketplace/packages/autumn-woods-1.0.0.braid-skin",
+      "sha256": "55da0deb725b7bc7ffac34f102e9cac2c442bf31f9f97288f6944b7e0816fdaf",
+      "sizeBytes": 180092,
+      "minAppVersion": "0.6.0"
+    },
+    {
+      "id": "lavender-breeze",
+      "name": "Lavender Breeze",
+      "author": "Provence Atelier",
+      "version": "1.0.0",
+      "description": "Rolling lavender fields under a pastel sky with a distant windmill, drifting pollen motes, and soft lilac glass.",
+      "tags": [
+        "dark",
+        "light",
+        "background",
+        "glass",
+        "icons",
+        "fonts",
+        "animated",
+        "floral"
+      ],
+      "previewSwatches": [
+        "#18122b",
+        "#261c44",
+        "#f7f0ff",
+        "#e6b3ff",
+        "#7c3aed"
+      ],
+      "previewImageUrl": "https://raw.githubusercontent.com/ghost0211/Braid/main/marketplace/previews/lavender-breeze.png",
+      "downloadUrl": "https://raw.githubusercontent.com/ghost0211/Braid/main/marketplace/packages/lavender-breeze-1.0.0.braid-skin",
+      "sha256": "d966a28f87d21226183dbd82cbce0fe6696d4b64bb29e9bb0c6faf63f2d287aa",
+      "sizeBytes": 196164,
+      "minAppVersion": "0.6.0"
+    },
+    {
+      "id": "aurora-tundra",
+      "name": "Aurora Tundra",
+      "author": "Polar Night",
+      "version": "1.0.0",
+      "description": "Green and violet aurora curtains dancing above snowy pine silhouettes and a frozen mirror lake.",
+      "tags": [
+        "dark",
+        "background",
+        "glass",
+        "icons",
+        "fonts",
+        "animated",
+        "aurora"
+      ],
+      "previewSwatches": [
+        "#06101a",
+        "#0c1f31",
+        "#e8f8fc",
+        "#5ef2c2",
+        "#8b9bff"
+      ],
+      "previewImageUrl": "https://raw.githubusercontent.com/ghost0211/Braid/main/marketplace/previews/aurora-tundra.png",
+      "downloadUrl": "https://raw.githubusercontent.com/ghost0211/Braid/main/marketplace/packages/aurora-tundra-1.0.0.braid-skin",
+      "sha256": "4fd0bedabff10749bbc0b1705051024b0efc5023f7f388964ee4fd023b887651",
+      "sizeBytes": 120494,
+      "minAppVersion": "0.6.0"
+    },
+    {
+      "id": "rain-city",
+      "name": "Rain City",
+      "author": "Midnight Block",
+      "version": "1.0.0",
+      "description": "Rain-slicked metropolis at night with glowing windows, neon storefront reflections, and amber streetlight warmth.",
+      "tags": [
+        "dark",
+        "background",
+        "glass",
+        "icons",
+        "fonts",
+        "animated",
+        "rain"
+      ],
+      "previewSwatches": [
+        "#0a1018",
+        "#121c2b",
+        "#eaf3fc",
+        "#38bdf8",
+        "#fcd34d"
+      ],
+      "previewImageUrl": "https://raw.githubusercontent.com/ghost0211/Braid/main/marketplace/previews/rain-city.png",
+      "downloadUrl": "https://raw.githubusercontent.com/ghost0211/Braid/main/marketplace/packages/rain-city-1.0.0.braid-skin",
+      "sha256": "a8acc0ece7ea6608ead0019546d33356dec1c0772c025482db5f2f4fb2ecacbe",
+      "sizeBytes": 91429,
+      "minAppVersion": "0.6.0"
+    },
+    {
+      "id": "old-town-water",
+      "name": "Old Town Water",
+      "author": "Canal Studio",
+      "version": "1.0.0",
+      "description": "Stone bridge, whitewashed walls, dark tiled eaves, and willow-lined canal reflections lit by warm lanterns.",
+      "tags": [
+        "dark",
+        "light",
+        "background",
+        "glass",
+        "icons",
+        "fonts",
+        "animated",
+        "water"
+      ],
+      "previewSwatches": [
+        "#0c1518",
+        "#142629",
+        "#eef8f5",
+        "#f5b971",
+        "#7dd3fc"
+      ],
+      "previewImageUrl": "https://raw.githubusercontent.com/ghost0211/Braid/main/marketplace/previews/old-town-water.png",
+      "downloadUrl": "https://raw.githubusercontent.com/ghost0211/Braid/main/marketplace/packages/old-town-water-1.0.0.braid-skin",
+      "sha256": "961a991756293a008bc51d59746b97a33bcbf4bd04428159ce626e9f1fe20c6c",
+      "sizeBytes": 56317,
+      "minAppVersion": "0.6.0"
+    },
+    {
+      "id": "parisian-morning",
+      "name": "Parisian Morning",
+      "author": "Boulevard Atelier",
+      "version": "1.0.0",
+      "description": "Sunlit cream-stone boulevard with striped café awnings, plane trees, zinc rooftops, and soft blue-hour evenings.",
+      "tags": [
+        "dark",
+        "light",
+        "background",
+        "glass",
+        "icons",
+        "fonts",
+        "animated",
+        "elegant"
+      ],
+      "previewSwatches": [
+        "#f7f4ee",
+        "#fffdf9",
+        "#26221d",
+        "#2f6f6a",
+        "#e6b566"
+      ],
+      "previewImageUrl": "https://raw.githubusercontent.com/ghost0211/Braid/main/marketplace/previews/parisian-morning.png",
+      "downloadUrl": "https://raw.githubusercontent.com/ghost0211/Braid/main/marketplace/packages/parisian-morning-1.0.0.braid-skin",
+      "sha256": "5705080639c73f8f9177b6c73845e779eaf42bcfc0ac0614ab5c38b131843183",
+      "sizeBytes": 63198,
+      "minAppVersion": "0.6.0"
+    },
+    {
+      "id": "harbor-dusk",
+      "name": "Harbor Dusk",
+      "author": "Lagoon Studio",
+      "version": "1.0.0",
+      "description": "Pastel hillside harbor glowing at dusk with a striped lighthouse, sailboats, calm waves, and sunset reflections.",
+      "tags": [
+        "dark",
+        "light",
+        "background",
+        "glass",
+        "icons",
+        "fonts",
+        "animated",
+        "ocean"
+      ],
+      "previewSwatches": [
+        "#0a1822",
+        "#122b3d",
+        "#eaf6fb",
+        "#ffb37a",
+        "#7dd3fc"
+      ],
+      "previewImageUrl": "https://raw.githubusercontent.com/ghost0211/Braid/main/marketplace/previews/harbor-dusk.png",
+      "downloadUrl": "https://raw.githubusercontent.com/ghost0211/Braid/main/marketplace/packages/harbor-dusk-1.0.0.braid-skin",
+      "sha256": "34697ab001f139250236e28521b63f97d8400068ae410facb105a79c93a5eaa6",
+      "sizeBytes": 63495,
+      "minAppVersion": "0.6.0"
     }
   ]
 }
