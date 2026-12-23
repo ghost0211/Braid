@@ -2644,4 +2644,155 @@ describe("ConversationView auto-mark-read", () => {
     );
     expect(updateSpy).not.toHaveBeenCalled();
   });
+
+  test("expanding a collapsed user message in mid-history preserves scroll position without resetting virtualizer cache", async () => {
+    const taskId = "task-expand-preserves-scroll";
+    const events: TaskEventEnvelope[] = [];
+    let seq = 1;
+    for (let turn = 1; turn <= 12; turn += 1) {
+      const turnId = `turn-expand-${turn}`;
+      const text =
+        turn === 6
+          ? Array.from(
+              { length: 24 },
+              (_, line) => `第 6 轮长消息 SQL 行 ${line + 1}`,
+            ).join("\n")
+          : `第 ${turn} 轮提问`;
+      events.push({
+        taskId,
+        seq: seq++,
+        ts: 1_000 + seq * 10,
+        turnId,
+        event: {
+          type: "turnStarted",
+          turnId,
+          content: [{ text: { text } }],
+        },
+      });
+      events.push({
+        taskId,
+        seq: seq++,
+        ts: 1_000 + seq * 10,
+        turnId,
+        event: {
+          type: "messageDone",
+          itemId: `msg-${turn}`,
+          text: `第 ${turn} 轮回复内容`,
+        },
+      });
+      events.push({
+        taskId,
+        seq: seq++,
+        ts: 1_000 + seq * 10,
+        turnId,
+        event: {
+          type: "turnCompleted",
+          turnId,
+          stopReason: "endTurn",
+          durationMs: 100,
+        },
+      });
+    }
+
+    const baseTask: Task = {
+      ...sampleTask,
+      id: taskId,
+      status: "idle",
+      unread: false,
+      lastEventSeq: seq - 1,
+    };
+    useTasksStore.setState({ tasks: [baseTask], ready: true });
+    useUiStore.setState({ view: "main", selectedTaskId: taskId });
+    const state = applySequentialEvents(createTranscriptState(taskId), events);
+    useTranscriptStore.setState({
+      tasks: { [taskId]: { ...state, ready: true, loading: false } },
+    });
+    vi.spyOn(api, "taskEvents").mockImplementation(async (_id, afterSeq) =>
+      events.filter((event) => event.seq > afterSeq),
+    );
+
+    // Simulate a scrolled-up long conversation where historical rows have large measured heights.
+    let virtualScrollHeight = 6000;
+    const observers: ResizeObserverCallback[] = [];
+    vi.stubGlobal(
+      "ResizeObserver",
+      class {
+        constructor(private callback: ResizeObserverCallback) {
+          observers.push(callback);
+        }
+        observe() {}
+        unobserve() {}
+        disconnect() {}
+      },
+    );
+    vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockImplementation(
+      function (this: HTMLElement) {
+        if (this.classList.contains("conversation-scroll")) return 600;
+        if (this.classList.contains("conversation-user-body")) return 140;
+        return 100;
+      },
+    );
+    vi.spyOn(HTMLElement.prototype, "scrollHeight", "get").mockImplementation(
+      function (this: HTMLElement) {
+        if (this.classList.contains("conversation-scroll")) {
+          return virtualScrollHeight;
+        }
+        if (this.classList.contains("conversation-user-body")) return 1200;
+        return 100;
+      },
+    );
+    vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(
+      function (this: HTMLElement) {
+        if (this.classList.contains("conversation-scroll")) {
+          return new DOMRect(0, 0, 800, 600);
+        }
+        if (this.classList.contains("conversation-user-body")) {
+          const expanded = this.getAttribute("data-expanded") === "true";
+          return new DOMRect(0, 200, 420, expanded ? 1200 : 140);
+        }
+        if (this.classList.contains("conversation-row")) {
+          const hasExpanded = Boolean(
+            this.querySelector('.conversation-user-body[data-expanded="true"]'),
+          );
+          return new DOMRect(0, 180, 800, hasExpanded ? 1240 : 180);
+        }
+        return new DOMRect(0, 0, 800, 100);
+      },
+    );
+
+    render(
+      <TooltipProvider>
+        <ConversationView taskId={taskId} />
+      </TooltipProvider>,
+    );
+
+    const scroll = screen.getByTestId("conversation-scroll");
+    // Wait for initial bottom settle, then scroll up into the middle of the conversation.
+    await waitFor(() => expect(scroll.scrollTop).toBeGreaterThan(0));
+    fireEvent.wheel(scroll);
+    scroll.scrollTop = 2400;
+    fireEvent.scroll(scroll);
+    await waitFor(() => {
+      expect(screen.getByRole("button", { name: "回到底部" })).toBeTruthy();
+    });
+
+    const expandBtns = screen.getAllByRole("button", { name: "展开全部" });
+    expect(expandBtns.length).toBeGreaterThan(0);
+
+    // Click "展开全部" and fire ResizeObserver as the expanded bubble grows.
+    virtualScrollHeight = 7060;
+    fireEvent.click(expandBtns[0]);
+    act(() => {
+      for (const cb of observers) {
+        cb([], {} as ResizeObserver);
+      }
+    });
+    await new Promise((resolve) => requestAnimationFrame(resolve));
+    await new Promise((resolve) => requestAnimationFrame(resolve));
+
+    // Must remain anchored near 2400 (NOT jumped to bottom 7060!) and keep "回到底部" visible.
+    expect(scroll.scrollTop).toBe(2400);
+    expect(screen.getByRole("button", { name: "回到底部" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "收起消息" })).toBeTruthy();
+  });
 });

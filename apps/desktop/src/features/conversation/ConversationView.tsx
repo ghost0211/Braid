@@ -607,7 +607,7 @@ const UserRow = memo(function UserRow({
   cwd?: string;
   editable: boolean;
   onEdit: (item: TranscriptUserItem) => void;
-  onResize: (body: HTMLDivElement | null, expanded: boolean) => void;
+  onResize: (body: HTMLElement | null, expanded: boolean) => void;
   openFiles: (path: string) => void;
   openExternal: (path: string) => void;
 }) {
@@ -954,12 +954,13 @@ const AgentRow = memo(function AgentRow({
   taskId: string;
   cwd: string;
   workspaceId: string | null;
-  onResize?: () => void;
+  onResize?: (target: HTMLElement | null, expanded: boolean) => void;
   openFiles: (path: string) => void;
   openExternal: (path: string) => void;
 }) {
   const { locale, t: tr } = useI18n();
   const [forking, setForking] = useState(false);
+  const articleRef = useRef<HTMLElement>(null);
 
   async function fork() {
     if (forking) return;
@@ -980,10 +981,16 @@ const AgentRow = memo(function AgentRow({
   }
 
   return (
-    <article className="conversation-agent" data-streaming={item.streaming}>
+    <article
+      ref={articleRef}
+      className="conversation-agent"
+      data-streaming={item.streaming}
+    >
       <Markdown
         imageContext={{ taskId, cwd, workspaceId }}
-        onImageLoad={onResize}
+        onImageLoad={
+          onResize ? () => onResize(articleRef.current, false) : undefined
+        }
         onOpenFile={(path) => openFiles(relativeWorkspacePath(cwd, path))}
         onOpenExternal={openExternal}
       >
@@ -1949,7 +1956,7 @@ const SingleItemRow = memo(
     resetKey?: ConversationDensity;
     focusRequest?: number;
     onEdit?: (item: TranscriptUserItem) => void;
-    onResize?: (body: HTMLDivElement | null, expanded: boolean) => void;
+    onResize?: (body: HTMLElement | null, expanded: boolean) => void;
     openFiles: (path: string) => void;
     openChanges: (path: string) => void;
     openExternal: (path: string) => void;
@@ -1978,7 +1985,7 @@ const SingleItemRow = memo(
             workspaceId={
               isScratchWorkspace(task.workspaceId) ? null : task.workspaceId
             }
-            onResize={onResize ? () => onResize(null, false) : undefined}
+            onResize={onResize}
             openFiles={openFiles}
             openExternal={openExternal}
           />
@@ -2322,6 +2329,7 @@ export function ConversationView({
   const jumpFrame = useRef<number | null>(null);
   const lastScrollHeightRef = useRef(0);
   const userScrollIntentAtRef = useRef(0);
+  const expandingRowIndexRef = useRef<number | null>(null);
   const [following, setFollowing] = useState(true);
   const [unseen, setUnseen] = useState(0);
   const [jumpedTurn, setJumpedTurn] = useState<string | null>(null);
@@ -2365,36 +2373,78 @@ export function ConversationView({
   });
   virtualizer.shouldAdjustScrollPositionOnItemSizeChange = (
     item,
-    _delta,
+    delta,
     instance,
   ) =>
     !followingRef.current &&
     restoreRef.current === null &&
     restoreFrameRef.current === null &&
+    !(expandingRowIndexRef.current === item.index && delta > 0) &&
     item.start < (instance.scrollOffset ?? 0);
   const virtualRows = virtualizer.getVirtualItems();
   const measureRows = useCallback(
-    (body: HTMLDivElement | null, expanded: boolean) => {
-      virtualizer.measure();
-      scrollRef.current
-        ?.querySelectorAll<HTMLDivElement>(".conversation-row")
-        .forEach((row) => {
-          const index = Number(row.dataset.index);
-          virtualizer.resizeItem(
-            index,
-            Math.round(row.getBoundingClientRect().height),
+    (body: HTMLElement | null, expanded: boolean) => {
+      const viewport = scrollRef.current;
+      // When the user expands a long message, pause auto-follow BEFORE resizing so
+      // ResizeObserver/updateAfterResize never yanks the viewport past the expanded text.
+      if (body && expanded && viewport && followingRef.current) {
+        const bodyRect = body.getBoundingClientRect();
+        const viewportRect = viewport.getBoundingClientRect();
+        const overflowsViewport =
+          viewport.scrollHeight > viewport.clientHeight + FOLLOW_THRESHOLD_PX ||
+          bodyRect.bottom > viewportRect.bottom;
+        if (overflowsViewport) {
+          followingRef.current = false;
+          setFollowing(false);
+          lastScrollTopRef.current = viewport.scrollTop;
+          lastScrollHeightRef.current = viewport.scrollHeight;
+          if (activeTaskIdRef.current) {
+            taskScrollPositions.set(activeTaskIdRef.current, {
+              top: viewport.scrollTop,
+              following: false,
+              atSeq: unseenBaseRef.current,
+            });
+          }
+        }
+      }
+
+      // IMPORTANT: Never call `virtualizer.measure()` here! It clears `itemSizeCache`
+      // for ALL off-screen historical rows, collapsing `scrollHeight` back to tiny
+      // estimates and clamping `scrollTop` straight to the bottom of the conversation.
+      // Resize only the affected row (or mounted rows when target is unspecified).
+      const targetRow = body?.closest<HTMLDivElement>(".conversation-row");
+      const targetIndex = targetRow ? Number(targetRow.dataset.index) : NaN;
+      const rowsToResize = targetRow
+        ? [targetRow]
+        : Array.from(
+            viewport?.querySelectorAll<HTMLDivElement>(".conversation-row") ??
+              [],
           );
-        });
+      expandingRowIndexRef.current =
+        expanded && Number.isFinite(targetIndex) ? targetIndex : null;
+      try {
+        for (const row of rowsToResize) {
+          const index = Number(row.dataset.index);
+          const height = Math.round(row.getBoundingClientRect().height);
+          if (Number.isFinite(index) && height > 0) {
+            virtualizer.resizeItem(index, height);
+          }
+        }
+      } finally {
+        expandingRowIndexRef.current = null;
+      }
+      scrollbarSyncRef.current?.();
+
       if (!body || !expanded) return;
       requestAnimationFrame(() => {
         requestAnimationFrame(() => {
-          const viewport = scrollRef.current;
+          const currentViewport = scrollRef.current;
           const index =
             body.closest<HTMLElement>(".conversation-row")?.dataset.index;
-          if (!viewport?.contains(body) || index === undefined) return;
+          if (!currentViewport?.contains(body) || index === undefined) return;
           if (
             body.getBoundingClientRect().top <
-            viewport.getBoundingClientRect().top
+            currentViewport.getBoundingClientRect().top
           ) {
             followingRef.current = false;
             setFollowing(false);
@@ -2807,7 +2857,10 @@ export function ConversationView({
       if (delta < -1 && distance > 4 && !(heightShrank && !recentUserIntent)) {
         nextFollowing = false;
       }
-    } else if (delta >= 0 && distance <= FOLLOW_THRESHOLD_PX) {
+    } else if (
+      (delta > 0 || (delta === 0 && !(heightShrank && !recentUserIntent))) &&
+      distance <= FOLLOW_THRESHOLD_PX
+    ) {
       nextFollowing = true;
     }
     if (nextFollowing === followingRef.current) {
