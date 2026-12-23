@@ -642,3 +642,17 @@
 
 - **皮肤项目运行特效（`crates/braid-protocol/src/skins.rs`）**：新增 `SkinProjectRunningEffect`（`pulse` / `bar` / `shimmer` / `border` / `aurora` / `minimal`），`SkinEffectsConfig` 追加可选字段 `projectRunningEffect`，`SkinIconSlot` 追加 `FolderRunning`（`"folderRunning"`）。
 - **三层受控文件预览作用域（`crates/braid-protocol/src/ipc.rs`）**：新增 `FileReadScope`（`workspace` / `artifact` / `otherWorkspace` / `transcriptExternal` / `explicitExternal`），`FileReadResult` 追加可选字段 `scope` 与 `workspaceName`；桌面端 Tauri 新增专用命令 `file_read_external`（不暴露至 `braid-server` 远控网关），`task_open_file` 追加可选参数 `allowExternal`。均为向后兼容追加，零 SQLite 迁移。
+
+## v1.53 · 2026-12-23 · WP-139 AI Commit / PR 文案起草增强（兼容追加）
+
+依据 `02-architecture.md` 第 10 节流程，新增独立协议模块 `crates/braid-protocol/src/git_draft.rs`（不触碰 `ipc.rs`、`events.rs`、`skins.rs`、`workflow.rs`、`side_question.rs`），为基于真实 Git Diff 与任务上下文的只读 Commit / PR 文案起草提供 DTO 与 1 个桌面 IPC 命令；零 SQLite 迁移、零新增 npm / Cargo 依赖。
+
+- **动机**：在 WP-102 人工确认的 Commit / Push / Create PR 闭环之上补齐文案起草助手；`git_draft_generate` 严格只读（绝不执行 `git add` / `git commit` / `git push` / `gh pr create`），AI 轨采用隔离只读单轮临时会话（`ApprovalPolicy::Ask` 自动拒签工具审批、不写 SQLite 主会话历史、45 秒超时并始终 `shutdown()`），无可用 Provider、Mock/离线环境或 AI 失败时诚实回退本地确定性规则并返回 `mode: "heuristic"`；敏感凭据文件（`.env*` / `*.pem` / `*secret*` / `id_rsa*` 等）Diff 内容永不进入提示词；Diff 节选上限 16 KiB 并以 `truncatedDiff` 显式告知前端。
+- **新增 DTO（`crates/braid-protocol/src/git_draft.rs` → `@braid/protocol-ts`）**：
+  - `GitDraftKind`（`"commit" | "pr"`）
+  - `GitDraftMode`（`"ai" | "heuristic"`）
+  - `GitDraftInput { taskId, kind, provider?, model?, baseBranch?, language? }`
+  - `GitDraftResult { kind, title, body, mode, provider?, model?, fileCount, truncatedDiff }`
+- **新增 IPC Command**：
+  - `git_draft_generate(input: GitDraftInput) -> GitDraftResult`（TS：`gitDraftGenerate`）
+- **影响的工作包**：WP-139、协议层 `braid-protocol` / `@braid/protocol-ts`、`braid-core`（独立模块 `git_draft.rs` 与 `core.rs` 薄代理）、Tauri 桌面宿主（`commands/git_draft.rs`、`commands/mod.rs`）与前端 `lib/ipc/{types,tauri,mock}.ts`、`features/changes/{AiGitDraftDialog.tsx, ChangesPanel.tsx, changes.css}` 及 `i18n/{zh-CN,en}.ts`。均为向后兼容追加。

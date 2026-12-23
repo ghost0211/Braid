@@ -1338,6 +1338,44 @@ impl BraidCore {
         self.sessions.task_side_question(task_id, question).await
     }
 
+    /// Generates a read-only commit or PR draft from the task's Git diff and context (v1.53).
+    pub async fn git_draft_generate(
+        &self,
+        input: braid_protocol::GitDraftInput,
+    ) -> Result<braid_protocol::GitDraftResult> {
+        crate::git_draft::generate(
+            crate::git_draft::GitDraftContext {
+                store: &self.store,
+                git: self.git.as_ref(),
+                registry: &self.registry,
+                diffs: &self.diffs,
+                lifecycle: &self.lifecycle,
+            },
+            input,
+        )
+        .await
+    }
+
+    #[cfg(test)]
+    pub(crate) async fn git_draft_generate_with_timeout(
+        &self,
+        input: braid_protocol::GitDraftInput,
+        timeout: Duration,
+    ) -> Result<braid_protocol::GitDraftResult> {
+        crate::git_draft::generate_with_timeout(
+            crate::git_draft::GitDraftContext {
+                store: &self.store,
+                git: self.git.as_ref(),
+                registry: &self.registry,
+                diffs: &self.diffs,
+                lifecycle: &self.lifecycle,
+            },
+            input,
+            timeout,
+        )
+        .await
+    }
+
     /// Requests an independent `/btw` answer across all agents using the dual-track engine:
     /// prefers native `side_question` on a live session and falls back to an isolated,
     /// read-only disposable session without mutating the main turn or SQLite (v1.49).

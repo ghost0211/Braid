@@ -274,6 +274,7 @@ export const tauriApi: BraidApi = {
   taskGitPush: (taskId, target) => invoke("task_git_push", { taskId, target }),
   taskGithubCreatePr: (taskId, input) =>
     invoke("task_github_create_pr", { taskId, input }),
+  gitDraftGenerate: (input) => invoke("git_draft_generate", { input }),
   voiceConfigGet: () => invoke("voice_config_get"),
   voiceConfigSet: (config) => invoke("voice_config_set", { config }),
   voiceProbe: (config) => invoke("voice_probe", { config: config ?? null }),

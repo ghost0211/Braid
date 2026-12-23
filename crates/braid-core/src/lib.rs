@@ -8,6 +8,7 @@ pub mod core;
 pub mod diff;
 pub mod error;
 pub mod event_bus;
+pub mod git_draft;
 mod github;
 mod handoff;
 pub mod inventory;
