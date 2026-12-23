@@ -4,7 +4,12 @@
 > 状态：未开始 / 进行中 / 待合并 / 已合并 / 阻塞
 
 ## 当前阶段
-`v0.7.3` 已发布：在 `v0.7.0`（WP-129 ~ WP-132）基础上合入高频性能、稳定性与体验打磨：
+`v0.7.4` 已发布：在 `v0.7.3` 基础上合入 16 套原创社区皮肤、Markdown 行内图片渲染与长消息展开滚动修复：
+- **官方皮肤市场扩至 31 套（WP-133 + WP-134）**：新增 8 套自然风光与城市风格皮肤（`alpine-dawn`、`autumn-woods`、`lavender-breeze`、`aurora-tundra`、`rain-city`、`old-town-water`、`parisian-morning`、`harbor-dusk`）与 8 套艺术流派与复古科技皮肤（`bauhaus-grid`、`art-deco-noir`、`memphis-pop`、`dunhuang-mural`、`blueprint-draft`、`amber-crt`、`steampunk-brass`、`cosmic-nebula`），全量接入 `v1.48` 动效与图标插槽并通过 WCAG AA / SHA-256 端到端校验；
+- **Markdown 行内图片与灯箱查看**：对话回复、子代理、`/btw` 以及文件/产物 Markdown 预览支持受控加载本机、产物、SSH 远程与 `data:image/*` 行内图片（含裸文件名回退解析、LRU 缓存、失败重试与全屏灯箱预览）；
+- **长消息展开防跳转修复**：移除展开长消息与图片加载时触发的全局 `virtualizer.measure()` 缓存清空，改为单行精准重测并保护滚动锚点，彻底修复点击历史长消息「展开全部」后跳至会话底部的问题。
+
+`v0.7.3` 摘要：在 `v0.7.0`（WP-129 ~ WP-132）基础上合入高频性能、稳定性与体验打磨：
 - **皮肤市场与已安装分页**：每页 9 张分页（`SkinPagination`）、已安装搜索与来源筛选、页内缩略图懒解码；
 - **长会话与大仓库/SSH 响应提速**：回合前后 Git 快照改为非阻塞快速等待 + 后台落盘（`edit_and_resend` 回滚前等待挂起快照完成）、SSH 快照与 Diff 合并为单次往返、本地 Git 30s 超时保护、Tauri 事件积压快照重同步与前端 `turnCompleted` 状态防滞后校准；
 - **右侧产物区多格式内联预览**：新增 HTML（严格沙箱）、CSV/TSV/XLSX（多 Sheet 可搜索排序表格）、PDF（Blob URL 内嵌）、DOCX（结构化 Markdown 渲染）以及 JSON/SQL/YAML/TOML/XML/TXT 语法高亮预览（本机与 SSH 一致支持）；
@@ -146,6 +151,8 @@ SP-01 结论已同步：ADR-001 改为默认共享进程池；WP-12、WP-13 任�
 | WP-130 | 多模型对比分屏竞技场升级（2–8 候选、同 Agent 批量模型对比、弹性网格与报告导出） | v0.7.0-W1 | 已合并 | wp/130-multi-model-arena | 零契约变更、零迁移、零新增依赖：放宽 2–8 候选并发与回滚、同 Agent 批量选模型、并排 2/3/4 列与多行网格、单列聚焦/`Esc`、隐藏/固定/同步滚动、1–5 星评分备注（兼容盲评）与 Markdown 评测报告导出 |
 | WP-131 | 全 Agent 通用 `/btw` 旁路提问（原生 + 隔离只读回退 + 输入框快捷触发） | v0.7.0-W1 | 已合并 | wp/131-universal-btw | 兼容追加契约 `v1.49`（独立 `side_question.rs`，零迁移、零新增依赖）：原生 + 隔离只读双轨引擎（6,000 字快照、强制 Ask 自动拒签、90s 超时必 `shutdown()`）、全 Agent 顶栏开放、10 条历史与 Composer `/btw` 零入队零打断拦截 |
 | WP-132 | 跨 Agent 协作流（Workflows）与编排进阶 | v0.7.0-W1 | 已合并 | wp/132-workflows-advanced | 兼容追加契约 `v1.50`（仅 `workflow.rs`，零迁移、零新增依赖）：便携 JSON 模板导入/导出、`source_task_id` 双入口单会话转入 Stage 1、阶段级 Git Worktree 与只读互斥、显式 `braid.json` 阶段验收持久化并注入下游提示词 |
+| WP-133 | 自然风光与城市风格皮肤市场上架（8 套原创场景皮肤） | v0.7.4-Skins | 已合并 | wp/133-nature-city-skins | 零契约变更、零迁移、零新增依赖：新增 `alpine-dawn`、`autumn-woods`、`lavender-breeze`、`aurora-tundra`、`rain-city`、`old-town-water`、`parisian-morning`、`harbor-dusk` 8 套场景皮肤（官方市场 15 → 23 套），全量接入 `v1.48` 动效与图标插槽并同步 Mock `effects` 透传 |
+| WP-134 | 艺术流派与复古科技风格皮肤市场上架（8 套原创主题皮肤） | v0.7.4-Skins | 已合并 | wp/134-art-retro-skins | 零契约变更、零迁移、零新增依赖：新增 `bauhaus-grid`、`art-deco-noir`、`memphis-pop`、`dunhuang-mural`、`blueprint-draft`、`amber-crt`、`steampunk-brass`、`cosmic-nebula` 8 套主题皮肤（官方市场 23 → 31 套），全量通过 WCAG AA、SHA-256 与 31 包端到端安装测试 |
 
 ## Backlog
 （联调中发现、暂不处理的问题）
