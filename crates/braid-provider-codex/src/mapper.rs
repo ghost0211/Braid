@@ -640,6 +640,7 @@ impl CodexMapper {
                     message: notif.message,
                 }]
             }
+            "thread/sample/textDelta" => Vec::new(),
             _ => Vec::new(),
         }
     }
@@ -2831,5 +2832,15 @@ mod tests {
                 ..
             } if item_id == "act-1"
         ));
+    }
+
+    #[test]
+    fn ignores_thread_sample_text_delta_safely() {
+        let mut mapper = CodexMapper::new(".");
+        let events = mapper.map_notification(
+            "thread/sample/textDelta",
+            &json!({ "requestId": 7, "delta": "draft output" }),
+        );
+        assert!(events.is_empty());
     }
 }

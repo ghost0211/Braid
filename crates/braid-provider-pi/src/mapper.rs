@@ -1302,6 +1302,12 @@ impl PiMapper {
         let output = result_val
             .and_then(extract_tool_result_text)
             .map(|s| build_tool_output(&kind, s, exit_code));
+        let exclude_from_context = extract_exclude_from_context(result_val, raw);
+        let title = exclude_from_context.then(|| {
+            let base =
+                format_tool_title(tool_name, cached_args.as_ref().or_else(|| raw.get("args")));
+            format!("{base} [不进入上下文]")
+        });
 
         let mut events = vec![TaskEvent::ToolCallUpdated {
             item_id: tool_id.to_string(),
@@ -1310,7 +1316,7 @@ impl PiMapper {
             } else {
                 ToolStatus::Completed
             },
-            title: None,
+            title,
             output,
             locations: None,
         }];
@@ -1809,6 +1815,20 @@ fn extract_tool_result_text(result: &Value) -> Option<String> {
     }
     let joined = parts.join("\n");
     (!joined.is_empty()).then(|| bound_utf8(&joined, MAX_TOOL_OUTPUT_BYTES))
+}
+
+fn extract_exclude_from_context(result: Option<&Value>, raw: &Value) -> bool {
+    let flag_in = |val: &Value| {
+        val.get("excludeFromContext")
+            .or_else(|| val.get("exclude_from_context"))
+            .and_then(Value::as_bool)
+    };
+    if let Some(res) = result
+        && (flag_in(res) == Some(true) || res.get("details").and_then(flag_in) == Some(true))
+    {
+        return true;
+    }
+    flag_in(raw) == Some(true)
 }
 
 fn build_tool_output(kind: &ToolKind, text: String, exit_code: Option<i32>) -> ToolOutput {
@@ -2677,5 +2697,90 @@ mod tests {
         });
         assert!(first_msg_id.is_some());
         assert_ne!(first_msg_id, second_msg_id);
+    }
+
+    #[test]
+    fn handles_exclude_from_context_in_tool_results_without_breaking_output() {
+        let mut mapper = PiMapper::new();
+        let _ = mapper.map_event(
+            "tool_execution_start",
+            &json!({
+                "toolCallId": "tc-ctx-1",
+                "toolName": "bash",
+                "args": { "command": "ls -la" }
+            }),
+        );
+
+        let excluded = mapper.map_event(
+            "tool_execution_end",
+            &json!({
+                "toolCallId": "tc-ctx-1",
+                "toolName": "bash",
+                "isError": false,
+                "result": {
+                    "content": [{ "type": "text", "text": "README.md\nsrc/" }],
+                    "details": { "exitCode": 0, "extraUnknownField": 123 },
+                    "excludeFromContext": true
+                }
+            }),
+        );
+        assert!(matches!(
+            excluded.as_slice(),
+            [TaskEvent::ToolCallUpdated {
+                item_id,
+                status: ToolStatus::Completed,
+                title: Some(title),
+                output: Some(ToolOutput::Terminal { output, exit_code: Some(0) }),
+                ..
+            }] if item_id == "tc-ctx-1"
+                && title.contains("[不进入上下文]")
+                && output == "README.md\nsrc/"
+        ));
+
+        // Nested under result.details with excludeFromContext: true also works.
+        let nested = mapper.map_event(
+            "tool_execution_end",
+            &json!({
+                "toolCallId": "tc-ctx-2",
+                "toolName": "read",
+                "isError": false,
+                "result": {
+                    "content": [{ "type": "text", "text": "ok" }],
+                    "details": { "excludeFromContext": true }
+                }
+            }),
+        );
+        assert!(matches!(
+            nested.as_slice(),
+            [TaskEvent::ToolCallUpdated {
+                item_id,
+                title: Some(title),
+                output: Some(ToolOutput::Text { text }),
+                ..
+            }] if item_id == "tc-ctx-2" && title.contains("[不进入上下文]") && text == "ok"
+        ));
+
+        // Omitted or false keeps title as None (unchanged legacy behavior).
+        let included = mapper.map_event(
+            "tool_execution_end",
+            &json!({
+                "toolCallId": "tc-ctx-3",
+                "toolName": "read",
+                "isError": false,
+                "result": {
+                    "content": [{ "type": "text", "text": "visible" }],
+                    "excludeFromContext": false
+                }
+            }),
+        );
+        assert!(matches!(
+            included.as_slice(),
+            [TaskEvent::ToolCallUpdated {
+                item_id,
+                title: None,
+                output: Some(ToolOutput::Text { text }),
+                ..
+            }] if item_id == "tc-ctx-3" && text == "visible"
+        ));
     }
 }

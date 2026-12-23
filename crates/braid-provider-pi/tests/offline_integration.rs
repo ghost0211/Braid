@@ -1550,3 +1550,70 @@ async fn retry_countdown_compaction_summary_and_command_consistency_end_to_end()
 
     session.shutdown().await.unwrap();
 }
+
+#[tokio::test]
+async fn native_fork_flag_creates_forked_session_and_falls_back_to_rpc_clone_on_error() {
+    let dir = tempfile::tempdir().unwrap();
+    let sessions_dir = dir.path().join("sessions");
+    std::fs::create_dir_all(&sessions_dir).unwrap();
+    let src_file = sessions_dir.join("orig.jsonl");
+    std::fs::write(&src_file, "{\"type\":\"session\",\"version\":3}\n").unwrap();
+    let argv_log = dir.path().join("fork-argv.jsonl");
+
+    // 1. Pi 1.11+ advertising `--fork` uses `--mode rpc --fork <src>`.
+    let provider = PiProvider::with_config(
+        PiConfig::new()
+            .with_executable(fake_pi_bin())
+            .with_env(vec![
+                ("FAKE_PI_VERSION".into(), "1.11.0".into()),
+                ("FAKE_PI_SUPPORTS_FORK".into(), "1".into()),
+                (
+                    "FAKE_PI_SESSIONS_DIR".into(),
+                    sessions_dir.to_string_lossy().into_owned(),
+                ),
+                (
+                    "FAKE_PI_ARGS_LOG".into(),
+                    argv_log.to_string_lossy().into_owned(),
+                ),
+            ]),
+    );
+
+    let spec = make_spec("task-pi-fork", dir.path(), dir.path().join("fork.jsonl"));
+    let src_str = src_file.to_string_lossy().into_owned();
+    let forked = provider
+        .fork_session(&spec, &src_str)
+        .await
+        .unwrap()
+        .expect("native --fork should return new sessionFile");
+    assert_ne!(forked, src_str);
+    assert!(Path::new(&forked).is_file());
+    let logged = std::fs::read_to_string(&argv_log).unwrap();
+    assert!(logged.contains("\"--fork\""), "{logged}");
+
+    // 2. If `--fork` fails at runtime, seamlessly fall back to `--session <src>` + RPC `clone`.
+    let fb_log = dir.path().join("fork-fb-argv.jsonl");
+    let fallback = PiProvider::with_config(
+        PiConfig::new()
+            .with_executable(fake_pi_bin())
+            .with_env(vec![
+                ("FAKE_PI_SUPPORTS_FORK".into(), "1".into()),
+                ("FAKE_PI_REJECT_FORK".into(), "1".into()),
+                (
+                    "FAKE_PI_SESSIONS_DIR".into(),
+                    sessions_dir.to_string_lossy().into_owned(),
+                ),
+                (
+                    "FAKE_PI_ARGS_LOG".into(),
+                    fb_log.to_string_lossy().into_owned(),
+                ),
+            ]),
+    );
+    let cloned = fallback
+        .fork_session(&spec, &src_str)
+        .await
+        .unwrap()
+        .expect("RPC clone fallback should return cloned sessionFile");
+    assert_ne!(cloned, src_str);
+    let fb_logged = std::fs::read_to_string(&fb_log).unwrap();
+    assert!(fb_logged.contains("\"--session\""), "{fb_logged}");
+}

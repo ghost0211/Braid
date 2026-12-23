@@ -300,6 +300,35 @@ const AUTH_ERROR_PATTERNS: &[&str] = &[
     "agy acp --login",
 ];
 
+const NETWORK_ERROR_PATTERNS: &[&str] = &[
+    "timed out waiting for available models",
+    "timed out",
+    "timeout",
+    "deadline exceeded",
+    "connection refused",
+    "connection reset",
+    "connection closed",
+    "unexpected eof",
+    "network is unreachable",
+    "no such host",
+    "proxyconnect",
+    "tls handshake",
+    "dial tcp",
+];
+
+fn contains_eof_token(lowered: &str) -> bool {
+    lowered
+        .split(|c: char| !c.is_ascii_alphanumeric() && c != '_')
+        .any(|tok| tok == "eof")
+}
+
+fn looks_like_network_or_timeout(lowered: &str) -> bool {
+    NETWORK_ERROR_PATTERNS
+        .iter()
+        .any(|pattern| lowered.contains(pattern))
+        || contains_eof_token(lowered)
+}
+
 /// Classifies a failed (or empty-result) `agy models` invocation into
 /// [`ProviderStatus::NotLoggedIn`] or [`ProviderStatus::Error`] with a
 /// user-facing remediation message.
@@ -323,6 +352,21 @@ pub fn classify_models_failure(
         return (ProviderStatus::NotLoggedIn, detail);
     }
 
+    let code_text = exit_code
+        .map(|c| c.to_string())
+        .unwrap_or_else(|| "unknown".to_string());
+    if looks_like_network_or_timeout(&lowered) {
+        let detail = match snippet {
+            Some(line) => format!(
+                "执行 `agy models` 超时或网络异常（退出码 {code_text}）：{line}。请检查网络、代理节点地区（如美/日/新/台）或 TUN/代理端口配置后重试。"
+            ),
+            None => format!(
+                "执行 `agy models` 超时或网络异常（退出码 {code_text}）：请检查网络、代理节点地区（如美/日/新/台）或 TUN/代理端口配置后重试。"
+            ),
+        };
+        return (ProviderStatus::Error, detail);
+    }
+
     // Exit 0 with no models typically happens when auth mode is unspecified
     // (SP-01 Q2 observed `skipping fetchAvailableModels and returning empty response`).
     if exit_code == Some(0) {
@@ -332,9 +376,6 @@ pub fn classify_models_failure(
         );
     }
 
-    let code_text = exit_code
-        .map(|c| c.to_string())
-        .unwrap_or_else(|| "unknown".to_string());
     let detail = match snippet {
         Some(line) => {
             format!(
@@ -490,7 +531,7 @@ pub async fn probe_agy(config: &AgyConfig) -> ProbeOutcome {
                 version,
                 Some(exe_str),
                 Some(format!(
-                    "执行 `agy models` 超时（{}s）。请检查网络，或在终端运行 `agy` / `agy acp --login` 确认登录状态。",
+                    "执行 `agy models` 超时（{}s）：请检查网络、代理节点地区（如美/日/新/台）或 TUN/代理端口配置后重试。",
                     dur.as_secs()
                 )),
             ),
@@ -638,6 +679,37 @@ mod tests {
         assert_eq!(status, ProviderStatus::Error);
         assert!(detail.contains("退出码 2"));
         assert!(detail.contains("network dial tcp timeout"));
+        assert!(detail.contains("代理节点"));
+        assert!(!detail.contains("登录"));
+        assert!(!detail.contains("agy acp --login"));
+
+        for err_text in [
+            "Error: timed out waiting for available models",
+            "context deadline exceeded",
+            "dial tcp 127.0.0.1:7890: connection refused",
+            "Post https://example.com: unexpected EOF",
+            "read tcp: EOF",
+        ] {
+            let (st, msg) = classify_models_failure(Some(1), "", err_text);
+            assert_eq!(st, ProviderStatus::Error, "expected Error for {err_text}");
+            assert!(
+                msg.contains("代理节点") && msg.contains("TUN"),
+                "expected network/proxy guidance for {err_text}: {msg}"
+            );
+            assert!(
+                !msg.contains("登录") && !msg.contains("agy acp --login"),
+                "must not suggest login on network timeout {err_text}: {msg}"
+            );
+        }
+
+        // Even exit code 0 with timeout text must not be misclassified as NotLoggedIn.
+        let (st0, msg0) =
+            classify_models_failure(Some(0), "", "timed out waiting for available models\n");
+        assert_eq!(st0, ProviderStatus::Error);
+        assert!(!msg0.contains("登录"));
+
+        // Words merely containing "eof" substring must not trigger network classification.
+        assert!(!looks_like_network_or_timeout("end thereof"));
     }
 
     #[tokio::test]

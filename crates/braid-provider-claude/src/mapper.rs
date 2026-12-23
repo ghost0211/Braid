@@ -387,6 +387,15 @@ struct PendingToolBlock {
     parent_item_id: Option<String>,
 }
 
+/// Streaming forwarded subagent text or thinking block (`--forward-subagent-text`).
+#[derive(Debug, Clone)]
+struct ChildTextStream {
+    item_id: String,
+    is_thinking: bool,
+    text: String,
+    started: bool,
+}
+
 /// Result returned when processing a `system` (`subtype == "init"`) frame.
 #[derive(Debug, Clone)]
 pub struct MappedSystemInit {
@@ -410,6 +419,15 @@ pub struct ClaudeMapper {
     emitted_any_text_in_turn: bool,
     pending_tool_blocks: HashMap<usize, PendingToolBlock>,
     child_pending_tool_blocks: HashMap<(String, usize), PendingToolBlock>,
+    child_open_streams: HashMap<(String, usize), ChildTextStream>,
+    child_message_seq: HashMap<String, u64>,
+    child_current_message_id: HashMap<String, String>,
+    child_streamed_text_indices: HashMap<String, HashSet<usize>>,
+    child_closed_text_indices: HashMap<String, HashSet<usize>>,
+    child_streamed_thinking_indices: HashMap<String, HashSet<usize>>,
+    child_closed_thinking_indices: HashMap<String, HashSet<usize>>,
+    child_streamed_text_in_msg: HashSet<String>,
+    child_streamed_thinking_in_msg: HashSet<String>,
     started_tools: HashSet<String>,
     tool_kinds: HashMap<String, ToolKind>,
     tool_names: HashMap<String, String>,
@@ -452,6 +470,15 @@ impl ClaudeMapper {
             emitted_any_text_in_turn: false,
             pending_tool_blocks: HashMap::new(),
             child_pending_tool_blocks: HashMap::new(),
+            child_open_streams: HashMap::new(),
+            child_message_seq: HashMap::new(),
+            child_current_message_id: HashMap::new(),
+            child_streamed_text_indices: HashMap::new(),
+            child_closed_text_indices: HashMap::new(),
+            child_streamed_thinking_indices: HashMap::new(),
+            child_closed_thinking_indices: HashMap::new(),
+            child_streamed_text_in_msg: HashSet::new(),
+            child_streamed_thinking_in_msg: HashSet::new(),
             started_tools: HashSet::new(),
             tool_kinds: HashMap::new(),
             tool_names: HashMap::new(),
@@ -487,6 +514,15 @@ impl ClaudeMapper {
     pub fn begin_turn(&mut self) {
         self.reset_message_stream_state();
         self.child_pending_tool_blocks.clear();
+        self.child_open_streams.clear();
+        self.child_message_seq.clear();
+        self.child_current_message_id.clear();
+        self.child_streamed_text_indices.clear();
+        self.child_closed_text_indices.clear();
+        self.child_streamed_thinking_indices.clear();
+        self.child_closed_thinking_indices.clear();
+        self.child_streamed_text_in_msg.clear();
+        self.child_streamed_thinking_in_msg.clear();
         self.emitted_any_text_in_turn = false;
         self.started_tools.clear();
         self.tool_kinds.clear();
@@ -720,6 +756,7 @@ impl ClaudeMapper {
     ) -> Vec<TaskEvent> {
         let parsed: ClaudeResultFrame = serde_json::from_value(raw.clone()).unwrap_or_default();
         let mut events = self.finish_open_streams();
+        events.extend(self.close_all_child_open_streams());
         events.extend(self.flush_pending_tool_blocks());
         events.extend(self.flush_all_child_pending_tool_blocks());
 
@@ -1054,108 +1091,270 @@ impl ClaudeMapper {
         evt: &Value,
     ) -> Vec<TaskEvent> {
         match evt_type {
+            "message_start" => {
+                let mut events = self.close_child_open_streams_for(parent_id, None);
+                events.extend(self.flush_child_pending_tool_blocks_for(parent_id));
+                let seq = self
+                    .child_message_seq
+                    .entry(parent_id.to_string())
+                    .or_insert(0);
+                *seq += 1;
+                self.reset_child_message_stream_state(parent_id);
+                if let Some(msg_id) = evt.pointer("/message/id").and_then(Value::as_str) {
+                    self.child_current_message_id
+                        .insert(parent_id.to_string(), msg_id.to_string());
+                }
+                events
+            }
             "content_block_start" => {
                 let index = evt.get("index").and_then(Value::as_u64).unwrap_or(0) as usize;
                 let Some(block) = evt.get("content_block") else {
                     return Vec::new();
                 };
-                if block.get("type").and_then(Value::as_str) != Some("tool_use") {
-                    return Vec::new();
+                match block.get("type").and_then(Value::as_str) {
+                    Some("thinking") => {
+                        self.ensure_child_stream(parent_id, index, true);
+                        Vec::new()
+                    }
+                    Some("text") => {
+                        let events = self.close_child_open_streams_for(parent_id, Some(true));
+                        self.ensure_child_stream(parent_id, index, false);
+                        events
+                    }
+                    Some("tool_use") => {
+                        let id = block
+                            .get("id")
+                            .and_then(Value::as_str)
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                            .map(ToString::to_string)
+                            .unwrap_or_else(|| {
+                                format!("claude-subtool-{}-{parent_id}-{index}", self.instance_id)
+                            });
+                        let name = block
+                            .get("name")
+                            .and_then(Value::as_str)
+                            .unwrap_or("tool")
+                            .to_string();
+                        let initial_input = block
+                            .get("input")
+                            .filter(|v| v.as_object().is_some_and(|m| !m.is_empty()))
+                            .cloned();
+                        self.child_pending_tool_blocks.insert(
+                            (parent_id.to_string(), index),
+                            PendingToolBlock {
+                                id,
+                                name,
+                                initial_input,
+                                partial_json: String::new(),
+                                parent_item_id: Some(parent_id.to_string()),
+                            },
+                        );
+                        Vec::new()
+                    }
+                    _ => Vec::new(),
                 }
-                let id = block
-                    .get("id")
-                    .and_then(Value::as_str)
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-                    .map(ToString::to_string)
-                    .unwrap_or_else(|| {
-                        format!("claude-subtool-{}-{parent_id}-{index}", self.instance_id)
-                    });
-                let name = block
-                    .get("name")
-                    .and_then(Value::as_str)
-                    .unwrap_or("tool")
-                    .to_string();
-                let initial_input = block
-                    .get("input")
-                    .filter(|v| v.as_object().is_some_and(|m| !m.is_empty()))
-                    .cloned();
-                self.child_pending_tool_blocks.insert(
-                    (parent_id.to_string(), index),
-                    PendingToolBlock {
-                        id,
-                        name,
-                        initial_input,
-                        partial_json: String::new(),
-                        parent_item_id: Some(parent_id.to_string()),
-                    },
-                );
-                Vec::new()
             }
             "content_block_delta" => {
                 let index = evt.get("index").and_then(Value::as_u64).unwrap_or(0) as usize;
                 let Some(delta) = evt.get("delta") else {
                     return Vec::new();
                 };
-                if delta.get("type").and_then(Value::as_str) == Some("input_json_delta")
-                    && let Some(partial) = delta.get("partial_json").and_then(Value::as_str)
-                    && let Some(pending) = self
-                        .child_pending_tool_blocks
-                        .get_mut(&(parent_id.to_string(), index))
-                {
-                    pending.partial_json.push_str(partial);
+                match delta.get("type").and_then(Value::as_str) {
+                    Some("thinking_delta") => {
+                        let text = delta.get("thinking").and_then(Value::as_str).unwrap_or("");
+                        if text.is_empty() {
+                            return Vec::new();
+                        }
+                        self.push_child_stream_delta(parent_id, index, true, text)
+                    }
+                    Some("text_delta") => {
+                        let text = delta.get("text").and_then(Value::as_str).unwrap_or("");
+                        if text.is_empty() {
+                            return Vec::new();
+                        }
+                        let mut events = self.close_child_open_streams_for(parent_id, Some(true));
+                        events.extend(self.push_child_stream_delta(parent_id, index, false, text));
+                        events
+                    }
+                    Some("input_json_delta") => {
+                        if let Some(partial) = delta.get("partial_json").and_then(Value::as_str)
+                            && let Some(pending) = self
+                                .child_pending_tool_blocks
+                                .get_mut(&(parent_id.to_string(), index))
+                        {
+                            pending.partial_json.push_str(partial);
+                        }
+                        Vec::new()
+                    }
+                    _ => Vec::new(),
                 }
-                Vec::new()
             }
             "content_block_stop" => {
                 let index = evt.get("index").and_then(Value::as_u64).unwrap_or(0) as usize;
+                let mut events = self.close_child_stream(parent_id, index);
                 if let Some(pending) = self
                     .child_pending_tool_blocks
                     .remove(&(parent_id.to_string(), index))
                 {
-                    self.emit_tool_use_started(pending)
-                } else {
-                    Vec::new()
+                    events.extend(self.emit_tool_use_started(pending));
                 }
+                events
             }
-            "message_stop" => self.flush_child_pending_tool_blocks_for(parent_id),
+            "message_stop" => {
+                let mut events = self.close_child_open_streams_for(parent_id, None);
+                events.extend(self.flush_child_pending_tool_blocks_for(parent_id));
+                events
+            }
             _ => Vec::new(),
         }
     }
 
     fn map_assistant_message(&mut self, raw: &Value) -> Vec<TaskEvent> {
-        // Subagent assistant frames belong to a nested `Agent`/`Task` call: do not leak
+        // Subagent assistant frames belong to a nested `Agent`/`Task` call: never leak
         // their text/thinking into the top-level reply or overwrite main context usage.
+        // Forwarded blocks (`--forward-subagent-text`) map to nested subagent activity items.
         if let Some(parent_id) = extract_parent_tool_use_id(raw) {
-            let mut events = self.flush_child_pending_tool_blocks_for(&parent_id);
+            let mut events = self.close_child_open_streams_for(&parent_id, None);
+            events.extend(self.flush_child_pending_tool_blocks_for(&parent_id));
+            let msg_id = raw.pointer("/message/id").and_then(Value::as_str);
+            let same_streamed_msg = msg_id.is_some_and(|id| {
+                self.child_current_message_id
+                    .get(&parent_id)
+                    .map(String::as_str)
+                    == Some(id)
+            }) || self.child_streamed_text_in_msg.contains(&parent_id)
+                || self.child_streamed_thinking_in_msg.contains(&parent_id);
+
+            let seq = *self.child_message_seq.entry(parent_id.clone()).or_insert(1);
             if let Some(blocks) = raw.pointer("/message/content").and_then(Value::as_array) {
-                for block in blocks {
-                    if block.get("type").and_then(Value::as_str) != Some("tool_use") {
-                        continue;
-                    }
-                    let Some(tool_id) = block
-                        .get("id")
-                        .and_then(Value::as_str)
-                        .map(str::trim)
-                        .filter(|s| !s.is_empty())
-                    else {
-                        continue;
-                    };
-                    let tool_name = block.get("name").and_then(Value::as_str).unwrap_or("tool");
-                    let input = block.get("input").cloned();
-                    if !self.started_tools.contains(tool_id) {
-                        events.extend(self.emit_tool_use_started(PendingToolBlock {
-                            id: tool_id.to_string(),
-                            name: tool_name.to_string(),
-                            initial_input: input,
-                            partial_json: String::new(),
-                            parent_item_id: Some(parent_id.clone()),
-                        }));
-                    } else if let Some(val) = input {
-                        self.tool_inputs.insert(tool_id.to_string(), val);
+                for (idx, block) in blocks.iter().enumerate() {
+                    match block.get("type").and_then(Value::as_str) {
+                        Some("thinking") => {
+                            let already_streamed = self
+                                .child_streamed_thinking_indices
+                                .get(&parent_id)
+                                .is_some_and(|set| set.contains(&idx))
+                                || self
+                                    .child_closed_thinking_indices
+                                    .get(&parent_id)
+                                    .is_some_and(|set| set.contains(&idx))
+                                || self.child_streamed_thinking_in_msg.contains(&parent_id);
+                            let should_emit = !same_streamed_msg || !already_streamed;
+                            if should_emit
+                                && let Some(text) = block
+                                    .get("thinking")
+                                    .and_then(Value::as_str)
+                                    .filter(|s| !s.is_empty())
+                            {
+                                let item_id = format!(
+                                    "claude-sub-{}-{parent_id}-think-{seq}-{idx}",
+                                    self.instance_id
+                                );
+                                self.child_streamed_thinking_indices
+                                    .entry(parent_id.clone())
+                                    .or_default()
+                                    .insert(idx);
+                                self.child_closed_thinking_indices
+                                    .entry(parent_id.clone())
+                                    .or_default()
+                                    .insert(idx);
+                                events.push(TaskEvent::ToolCallStarted {
+                                    item_id: item_id.clone(),
+                                    kind: ToolKind::Think,
+                                    title: "子代理思考".to_string(),
+                                    input: None,
+                                    locations: Vec::new(),
+                                    parent_item_id: Some(parent_id.clone()),
+                                });
+                                events.push(TaskEvent::ToolCallUpdated {
+                                    item_id,
+                                    status: ToolStatus::Completed,
+                                    title: None,
+                                    output: Some(ToolOutput::Text {
+                                        text: truncate_bytes(text, MAX_TOOL_OUTPUT_BYTES),
+                                    }),
+                                    locations: None,
+                                });
+                            }
+                        }
+                        Some("text") => {
+                            let already_streamed = self
+                                .child_streamed_text_indices
+                                .get(&parent_id)
+                                .is_some_and(|set| set.contains(&idx))
+                                || self
+                                    .child_closed_text_indices
+                                    .get(&parent_id)
+                                    .is_some_and(|set| set.contains(&idx))
+                                || self.child_streamed_text_in_msg.contains(&parent_id);
+                            let should_emit = !same_streamed_msg || !already_streamed;
+                            if should_emit
+                                && let Some(text) = block
+                                    .get("text")
+                                    .and_then(Value::as_str)
+                                    .filter(|s| !s.is_empty())
+                            {
+                                let item_id = format!(
+                                    "claude-sub-{}-{parent_id}-text-{seq}-{idx}",
+                                    self.instance_id
+                                );
+                                self.child_streamed_text_indices
+                                    .entry(parent_id.clone())
+                                    .or_default()
+                                    .insert(idx);
+                                self.child_closed_text_indices
+                                    .entry(parent_id.clone())
+                                    .or_default()
+                                    .insert(idx);
+                                events.push(TaskEvent::ToolCallStarted {
+                                    item_id: item_id.clone(),
+                                    kind: ToolKind::Subagent,
+                                    title: "子代理输出".to_string(),
+                                    input: None,
+                                    locations: Vec::new(),
+                                    parent_item_id: Some(parent_id.clone()),
+                                });
+                                events.push(TaskEvent::ToolCallUpdated {
+                                    item_id,
+                                    status: ToolStatus::Completed,
+                                    title: None,
+                                    output: Some(ToolOutput::Text {
+                                        text: truncate_bytes(text, MAX_TOOL_OUTPUT_BYTES),
+                                    }),
+                                    locations: None,
+                                });
+                            }
+                        }
+                        Some("tool_use") => {
+                            let Some(tool_id) = block
+                                .get("id")
+                                .and_then(Value::as_str)
+                                .map(str::trim)
+                                .filter(|s| !s.is_empty())
+                            else {
+                                continue;
+                            };
+                            let tool_name =
+                                block.get("name").and_then(Value::as_str).unwrap_or("tool");
+                            let input = block.get("input").cloned();
+                            if !self.started_tools.contains(tool_id) {
+                                events.extend(self.emit_tool_use_started(PendingToolBlock {
+                                    id: tool_id.to_string(),
+                                    name: tool_name.to_string(),
+                                    initial_input: input,
+                                    partial_json: String::new(),
+                                    parent_item_id: Some(parent_id.clone()),
+                                }));
+                            } else if let Some(val) = input {
+                                self.tool_inputs.insert(tool_id.to_string(), val);
+                            }
+                        }
+                        _ => {}
                     }
                 }
             }
+            self.reset_child_message_stream_state(&parent_id);
             return events;
         }
 
@@ -1423,6 +1622,175 @@ impl ClaudeMapper {
             }
         }
         events
+    }
+
+    fn ensure_child_stream(
+        &mut self,
+        parent_id: &str,
+        index: usize,
+        is_thinking: bool,
+    ) -> (String, bool) {
+        let seq = *self
+            .child_message_seq
+            .entry(parent_id.to_string())
+            .or_insert(1);
+        let key = (parent_id.to_string(), index);
+        if let Some(existing) = self.child_open_streams.get(&key) {
+            return (existing.item_id.clone(), existing.started);
+        }
+        let kind_tag = if is_thinking { "think" } else { "text" };
+        let item_id = format!(
+            "claude-sub-{}-{parent_id}-{kind_tag}-{seq}-{index}",
+            self.instance_id
+        );
+        self.child_open_streams.insert(
+            key,
+            ChildTextStream {
+                item_id: item_id.clone(),
+                is_thinking,
+                text: String::new(),
+                started: false,
+            },
+        );
+        (item_id, false)
+    }
+
+    fn push_child_stream_delta(
+        &mut self,
+        parent_id: &str,
+        index: usize,
+        is_thinking: bool,
+        delta: &str,
+    ) -> Vec<TaskEvent> {
+        let _ = self.ensure_child_stream(parent_id, index, is_thinking);
+        let key = (parent_id.to_string(), index);
+        let Some(stream) = self.child_open_streams.get_mut(&key) else {
+            return Vec::new();
+        };
+        if stream.text.len() < MAX_TOOL_OUTPUT_BYTES {
+            let remaining = MAX_TOOL_OUTPUT_BYTES - stream.text.len();
+            if delta.len() <= remaining {
+                stream.text.push_str(delta);
+            } else {
+                stream.text.push_str(&truncate_bytes(delta, remaining));
+            }
+        }
+        let mut events = Vec::new();
+        if !stream.started {
+            stream.started = true;
+            events.push(TaskEvent::ToolCallStarted {
+                item_id: stream.item_id.clone(),
+                kind: if is_thinking {
+                    ToolKind::Think
+                } else {
+                    ToolKind::Subagent
+                },
+                title: if is_thinking {
+                    "子代理思考".to_string()
+                } else {
+                    "子代理输出".to_string()
+                },
+                input: None,
+                locations: Vec::new(),
+                parent_item_id: Some(parent_id.to_string()),
+            });
+        }
+        events.push(TaskEvent::ToolCallUpdated {
+            item_id: stream.item_id.clone(),
+            status: ToolStatus::InProgress,
+            title: None,
+            output: Some(ToolOutput::Text {
+                text: stream.text.clone(),
+            }),
+            locations: None,
+        });
+        if is_thinking {
+            self.child_streamed_thinking_indices
+                .entry(parent_id.to_string())
+                .or_default()
+                .insert(index);
+            self.child_streamed_thinking_in_msg
+                .insert(parent_id.to_string());
+        } else {
+            self.child_streamed_text_indices
+                .entry(parent_id.to_string())
+                .or_default()
+                .insert(index);
+            self.child_streamed_text_in_msg
+                .insert(parent_id.to_string());
+        }
+        events
+    }
+
+    fn close_child_stream(&mut self, parent_id: &str, index: usize) -> Vec<TaskEvent> {
+        let Some(stream) = self
+            .child_open_streams
+            .remove(&(parent_id.to_string(), index))
+        else {
+            return Vec::new();
+        };
+        if stream.is_thinking {
+            self.child_closed_thinking_indices
+                .entry(parent_id.to_string())
+                .or_default()
+                .insert(index);
+        } else {
+            self.child_closed_text_indices
+                .entry(parent_id.to_string())
+                .or_default()
+                .insert(index);
+        }
+        if !stream.started {
+            return Vec::new();
+        }
+        vec![TaskEvent::ToolCallUpdated {
+            item_id: stream.item_id,
+            status: ToolStatus::Completed,
+            title: None,
+            output: Some(ToolOutput::Text { text: stream.text }),
+            locations: None,
+        }]
+    }
+
+    fn close_child_open_streams_for(
+        &mut self,
+        parent_id: &str,
+        only_thinking: Option<bool>,
+    ) -> Vec<TaskEvent> {
+        let mut indices: Vec<usize> = self
+            .child_open_streams
+            .iter()
+            .filter(|((pid, _), stream)| {
+                pid == parent_id && only_thinking.is_none_or(|flag| stream.is_thinking == flag)
+            })
+            .map(|((_, idx), _)| *idx)
+            .collect();
+        indices.sort_unstable();
+        let mut events = Vec::new();
+        for idx in indices {
+            events.extend(self.close_child_stream(parent_id, idx));
+        }
+        events
+    }
+
+    fn close_all_child_open_streams(&mut self) -> Vec<TaskEvent> {
+        let mut keys: Vec<(String, usize)> = self.child_open_streams.keys().cloned().collect();
+        keys.sort();
+        let mut events = Vec::new();
+        for (parent_id, idx) in keys {
+            events.extend(self.close_child_stream(&parent_id, idx));
+        }
+        events
+    }
+
+    fn reset_child_message_stream_state(&mut self, parent_id: &str) {
+        self.child_current_message_id.remove(parent_id);
+        self.child_streamed_text_indices.remove(parent_id);
+        self.child_closed_text_indices.remove(parent_id);
+        self.child_streamed_thinking_indices.remove(parent_id);
+        self.child_closed_thinking_indices.remove(parent_id);
+        self.child_streamed_text_in_msg.remove(parent_id);
+        self.child_streamed_thinking_in_msg.remove(parent_id);
     }
 
     fn emit_tool_use_started(&mut self, pending: PendingToolBlock) -> Vec<TaskEvent> {
@@ -3126,7 +3494,8 @@ mod tests {
             }] if item_id == "toolu_agent_1" && title == "Explore: Find authentication middleware"
         ));
 
-        // Subagent streams internal text (must NOT leak as top-level MessageDelta) and a child Grep tool.
+        // Subagent streams internal text (must NOT leak as top-level MessageDelta),
+        // mapped cleanly into nested subagent activity under `toolu_agent_1`.
         let child_text_stream = mapper.map_frame(
             "stream_event",
             &json!({
@@ -3139,7 +3508,28 @@ mod tests {
                 }
             }),
         );
-        assert!(child_text_stream.is_empty());
+        assert!(
+            !child_text_stream.iter().any(|e| matches!(
+                e,
+                TaskEvent::MessageDelta { .. } | TaskEvent::ReasoningDelta { .. }
+            )),
+            "subagent text must never leak to top-level transcript: {child_text_stream:?}"
+        );
+        assert!(matches!(
+            child_text_stream.as_slice(),
+            [
+                TaskEvent::ToolCallStarted {
+                    kind: ToolKind::Subagent,
+                    parent_item_id: Some(parent_id),
+                    ..
+                },
+                TaskEvent::ToolCallUpdated {
+                    status: ToolStatus::InProgress,
+                    output: Some(ToolOutput::Text { text }),
+                    ..
+                }
+            ] if parent_id == "toolu_agent_1" && text == "Internal subagent chatter"
+        ));
 
         let child_assistant = mapper.map_frame(
             "assistant",
@@ -3150,7 +3540,7 @@ mod tests {
                     "id": "msg_sub_1",
                     "role": "assistant",
                     "content": [
-                        { "type": "text", "text": "Checking files..." },
+                        { "type": "text", "text": "Internal subagent chatter" },
                         {
                             "type": "tool_use",
                             "id": "toolu_child_grep",
@@ -3161,15 +3551,25 @@ mod tests {
                 }
             }),
         );
+        // Streamed subagent text block finalizes as Completed (deduplicated against assistant summary),
+        // followed by the nested child Grep tool call.
         assert!(matches!(
             child_assistant.as_slice(),
-            [TaskEvent::ToolCallStarted {
-                item_id,
-                kind: ToolKind::Search,
-                title,
-                parent_item_id: Some(parent_id),
-                ..
-            }] if item_id == "toolu_child_grep"
+            [
+                TaskEvent::ToolCallUpdated {
+                    status: ToolStatus::Completed,
+                    output: Some(ToolOutput::Text { text }),
+                    ..
+                },
+                TaskEvent::ToolCallStarted {
+                    item_id,
+                    kind: ToolKind::Search,
+                    title,
+                    parent_item_id: Some(parent_id),
+                    ..
+                }
+            ] if text == "Internal subagent chatter"
+                && item_id == "toolu_child_grep"
                 && parent_id == "toolu_agent_1"
                 && title == "Grep: verify_jwt"
         ));
@@ -3349,5 +3749,144 @@ mod tests {
         );
         assert_eq!(parse_rfc3339_ms("not-a-timestamp"), None);
         assert_eq!(parse_rfc3339_ms("2026-02-30T00:00:00Z"), None);
+    }
+
+    #[test]
+    fn maps_forwarded_subagent_thinking_and_text_streams_and_summary_blocks() {
+        let mut mapper = ClaudeMapper::new();
+
+        // Streamed subagent thinking deltas accumulate into a nested Think activity item.
+        let t1 = mapper.map_frame(
+            "stream_event",
+            &json!({
+                "type": "stream_event",
+                "parent_tool_use_id": "toolu_agent_2",
+                "event": {
+                    "type": "content_block_delta",
+                    "index": 0,
+                    "delta": { "type": "thinking_delta", "thinking": "Step 1: " }
+                }
+            }),
+        );
+        let t2 = mapper.map_frame(
+            "stream_event",
+            &json!({
+                "type": "stream_event",
+                "parent_tool_use_id": "toolu_agent_2",
+                "event": {
+                    "type": "content_block_delta",
+                    "index": 0,
+                    "delta": { "type": "thinking_delta", "thinking": "inspect routes." }
+                }
+            }),
+        );
+        assert_eq!(t1.len(), 2);
+        assert!(matches!(
+            &t1[0],
+            TaskEvent::ToolCallStarted {
+                kind: ToolKind::Think,
+                title,
+                parent_item_id: Some(parent_id),
+                ..
+            } if parent_id == "toolu_agent_2" && title == "子代理思考"
+        ));
+        assert!(matches!(
+            t2.as_slice(),
+            [TaskEvent::ToolCallUpdated {
+                status: ToolStatus::InProgress,
+                output: Some(ToolOutput::Text { text }),
+                ..
+            }] if text == "Step 1: inspect routes."
+        ));
+
+        // Transitioning to text closes thinking as Completed and streams nested Subagent output.
+        let txt = mapper.map_frame(
+            "stream_event",
+            &json!({
+                "type": "stream_event",
+                "parent_tool_use_id": "toolu_agent_2",
+                "event": {
+                    "type": "content_block_delta",
+                    "index": 1,
+                    "delta": { "type": "text_delta", "text": "Found 3 endpoints." }
+                }
+            }),
+        );
+        assert!(matches!(
+            txt.as_slice(),
+            [
+                TaskEvent::ToolCallUpdated {
+                    status: ToolStatus::Completed,
+                    output: Some(ToolOutput::Text { text: think_text }),
+                    ..
+                },
+                TaskEvent::ToolCallStarted {
+                    kind: ToolKind::Subagent,
+                    title,
+                    parent_item_id: Some(parent_id),
+                    ..
+                },
+                TaskEvent::ToolCallUpdated {
+                    status: ToolStatus::InProgress,
+                    output: Some(ToolOutput::Text { text: body_text }),
+                    ..
+                }
+            ] if think_text == "Step 1: inspect routes."
+                && title == "子代理输出"
+                && parent_id == "toolu_agent_2"
+                && body_text == "Found 3 endpoints."
+        ));
+
+        // Matching assistant summary closes text block without duplicating content.
+        let summary = mapper.map_frame(
+            "assistant",
+            &json!({
+                "type": "assistant",
+                "parent_tool_use_id": "toolu_agent_2",
+                "message": {
+                    "id": "msg_sub_2",
+                    "role": "assistant",
+                    "content": [
+                        { "type": "thinking", "thinking": "Step 1: inspect routes." },
+                        { "type": "text", "text": "Found 3 endpoints." }
+                    ]
+                }
+            }),
+        );
+        assert!(matches!(
+            summary.as_slice(),
+            [TaskEvent::ToolCallUpdated {
+                status: ToolStatus::Completed,
+                output: Some(ToolOutput::Text { text }),
+                ..
+            }] if text == "Found 3 endpoints."
+        ));
+
+        // Non-streamed forwarded assistant block (no prior stream_event) emits Started + Completed.
+        let direct = mapper.map_frame(
+            "assistant",
+            &json!({
+                "type": "assistant",
+                "parent_tool_use_id": "toolu_agent_2",
+                "message": {
+                    "id": "msg_sub_3",
+                    "role": "assistant",
+                    "content": [
+                        { "type": "thinking", "thinking": "Double check." },
+                        { "type": "text", "text": "All clear." }
+                    ]
+                }
+            }),
+        );
+        assert_eq!(direct.len(), 4);
+        assert!(matches!(
+            direct.as_slice(),
+            [
+                TaskEvent::ToolCallStarted { kind: ToolKind::Think, parent_item_id: Some(p1), .. },
+                TaskEvent::ToolCallUpdated { status: ToolStatus::Completed, output: Some(ToolOutput::Text { text: t1 }), .. },
+                TaskEvent::ToolCallStarted { kind: ToolKind::Subagent, parent_item_id: Some(p2), .. },
+                TaskEvent::ToolCallUpdated { status: ToolStatus::Completed, output: Some(ToolOutput::Text { text: t2 }), .. },
+            ] if p1 == "toolu_agent_2" && t1 == "Double check." && p2 == "toolu_agent_2" && t2 == "All clear."
+        ));
     }
 }

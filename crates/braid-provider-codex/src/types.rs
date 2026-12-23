@@ -409,6 +409,18 @@ pub struct ReviewStartResponse {
     pub turn: TurnInfo,
 }
 
+/// Payload of `thread/sample/textDelta` (Codex `0.180.0+`).
+///
+/// Provisional streaming delta emitted for an in-flight connection-scoped
+/// `thread/sample` request (carries `requestId`, no `threadId`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ThreadSampleTextDeltaNotification {
+    pub request_id: RequestId,
+    #[serde(default)]
+    pub delta: String,
+}
+
 /// Payload of `thread/compacted`.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -975,5 +987,48 @@ mod tests {
         assert_eq!(resp.thread.id, "thr-forked");
         assert_eq!(resp.thread.forked_from_id.as_deref(), Some("thr-origin"));
         assert_eq!(resp.reasoning_effort.as_deref(), Some("medium"));
+    }
+
+    #[test]
+    fn validates_codex_0_180_schema_snapshot_and_sample_text_delta() {
+        let notif: ThreadSampleTextDeltaNotification = serde_json::from_value(json!({
+            "requestId": "req-42",
+            "delta": "partial text"
+        }))
+        .unwrap();
+        assert_eq!(notif.request_id, RequestId::Str("req-42".into()));
+        assert_eq!(notif.delta, "partial text");
+
+        let schema_root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("schema");
+        let client_req: Value = serde_json::from_str(
+            &std::fs::read_to_string(schema_root.join("ClientRequest.json")).unwrap(),
+        )
+        .unwrap();
+        assert!(
+            client_req
+                .to_string()
+                .contains("account/organizationMessages/dismiss"),
+            "ClientRequest.json should include Codex 0.180.0 dismiss method"
+        );
+
+        let server_notif: Value = serde_json::from_str(
+            &std::fs::read_to_string(schema_root.join("ServerNotification.json")).unwrap(),
+        )
+        .unwrap();
+        assert!(
+            server_notif.to_string().contains("thread/sample/textDelta"),
+            "ServerNotification.json should include Codex 0.180.0 thread/sample/textDelta"
+        );
+
+        for rel in [
+            "v2/DismissOrganizationMessageParams.json",
+            "v2/DismissOrganizationMessageResponse.json",
+            "v2/ThreadSampleTextDeltaNotification.json",
+        ] {
+            let parsed: Value =
+                serde_json::from_str(&std::fs::read_to_string(schema_root.join(rel)).unwrap())
+                    .unwrap_or_else(|e| panic!("invalid JSON schema {rel}: {e}"));
+            assert!(parsed.is_object(), "{rel} should be a JSON object");
+        }
     }
 }

@@ -457,4 +457,57 @@ mod tests {
         assert_ne!(cli_history_key, desktop_history_key);
         assert_ne!(desktop_key, desktop_history_key);
     }
+
+    #[test]
+    fn add_dir_and_sandbox_flags_are_preserved_and_isolate_pool_keys() {
+        let dir = tempfile::tempdir().unwrap();
+        let log_dir = dir.path().join("agy-logs");
+        let base_cfg = AgyConfig::new()
+            .with_executable(dir.path().join("fake-agy.exe"))
+            .with_log_dir(&log_dir);
+
+        let plain_spec = dummy_spec("t1", "C:\\repo", ApprovalPolicy::Ask);
+        let plain_launch = build_launch(&base_cfg, &plain_spec);
+
+        let mut add_dir_spec_a = dummy_spec("t2", "C:\\repo", ApprovalPolicy::Ask);
+        add_dir_spec_a.extra_args = vec!["--add-dir".into(), "/work/extra dir 中文".into()];
+        let add_dir_launch_a1 = build_launch(&base_cfg, &add_dir_spec_a);
+        let mut add_dir_spec_a2 = dummy_spec("t3", "C:\\repo-2", ApprovalPolicy::Ask);
+        add_dir_spec_a2.extra_args = vec!["--add-dir".into(), "/work/extra dir 中文".into()];
+        let add_dir_launch_a2 = build_launch(&base_cfg, &add_dir_spec_a2);
+
+        let mut sandbox_spec = dummy_spec("t4", "C:\\repo", ApprovalPolicy::Ask);
+        sandbox_spec.extra_args = vec![
+            "--add-dir".into(),
+            "/work/extra dir 中文".into(),
+            "--sandbox".into(),
+        ];
+        let sandbox_launch = build_launch(&base_cfg, &sandbox_spec);
+        let desktop_sandbox =
+            build_launch_with_app_data_dir(&base_cfg, &sandbox_spec, "antigravity");
+
+        assert!(
+            add_dir_launch_a1
+                .args
+                .windows(2)
+                .any(|w| w == ["--add-dir", "/work/extra dir 中文"])
+        );
+        assert!(sandbox_launch.args.iter().any(|a| a == "--sandbox"));
+        assert!(
+            desktop_sandbox
+                .args
+                .windows(2)
+                .any(|w| w == ["--add-dir", "/work/extra dir 中文"])
+        );
+        assert!(desktop_sandbox.args.iter().any(|a| a == "--sandbox"));
+
+        let k_plain = PoolKey::compute("agy", &plain_launch, &[], ProcessMode::Shared, "t1");
+        let k_add_a1 = PoolKey::compute("agy", &add_dir_launch_a1, &[], ProcessMode::Shared, "t2");
+        let k_add_a2 = PoolKey::compute("agy", &add_dir_launch_a2, &[], ProcessMode::Shared, "t3");
+        let k_sandbox = PoolKey::compute("agy", &sandbox_launch, &[], ProcessMode::Shared, "t4");
+
+        assert_ne!(k_plain, k_add_a1);
+        assert_eq!(k_add_a1, k_add_a2);
+        assert_ne!(k_add_a1, k_sandbox);
+    }
 }

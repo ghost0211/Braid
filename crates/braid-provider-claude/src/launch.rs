@@ -43,6 +43,47 @@ pub enum ResumeMode {
     Fork { source_session_id: String },
 }
 
+/// Optional CLI flags supported by the detected `claude` binary version.
+///
+/// Defaults keep backward compatibility with older Claude Code builds:
+/// `--forward-subagent-text` (2.1.35x+) is opted in only when capability-probed,
+/// while `--effort` and `--fork-session` stay enabled unless `--help` or runtime
+/// fallback reports them unsupported.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ClaudeCliCapabilities {
+    /// Supports `--forward-subagent-text` for forwarding subagent text/thinking blocks.
+    pub forward_subagent_text: bool,
+    /// Supports startup `--effort <level>` selection.
+    pub effort: bool,
+    /// Supports `--fork-session` alongside `--resume <session_id>`.
+    pub fork_session: bool,
+}
+
+impl Default for ClaudeCliCapabilities {
+    fn default() -> Self {
+        Self {
+            forward_subagent_text: false,
+            effort: true,
+            fork_session: true,
+        }
+    }
+}
+
+/// Returns `true` when `error_message` indicates that the invoked `claude` CLI
+/// rejected `flag` as an unknown/unrecognized option.
+pub fn is_unknown_option_error(error_message: &str, flag: &str) -> bool {
+    let lower = error_message.to_ascii_lowercase();
+    let flag_lower = flag.to_ascii_lowercase();
+    if !lower.contains(&flag_lower) {
+        return false;
+    }
+    lower.contains("unknown option")
+        || lower.contains("unrecognized option")
+        || lower.contains("unexpected argument")
+        || lower.contains("unknown flag")
+        || lower.contains("invalid option")
+}
+
 /// Configuration options for [`crate::ClaudeProvider`].
 #[derive(Debug, Clone, Default)]
 pub struct ClaudeConfig {
@@ -498,7 +539,8 @@ pub fn build_probe_spawn_options(
     )
 }
 
-/// Builds [`SpawnOptions`] for a live bidirectional Claude Code session.
+/// Builds [`SpawnOptions`] for a live bidirectional Claude Code session using
+/// default [`ClaudeCliCapabilities`].
 pub fn build_session_spawn_options(
     executable: &Path,
     config: &ClaudeConfig,
@@ -506,6 +548,28 @@ pub fn build_session_spawn_options(
     mode: &str,
     effort: Option<&Effort>,
     resume_mode: &ResumeMode,
+) -> Result<SpawnOptions> {
+    build_session_spawn_options_with_capabilities(
+        executable,
+        config,
+        spec,
+        mode,
+        effort,
+        resume_mode,
+        ClaudeCliCapabilities::default(),
+    )
+}
+
+/// Builds [`SpawnOptions`] for a live bidirectional Claude Code session gated by
+/// probed [`ClaudeCliCapabilities`].
+pub fn build_session_spawn_options_with_capabilities(
+    executable: &Path,
+    config: &ClaudeConfig,
+    spec: &SessionSpec,
+    mode: &str,
+    effort: Option<&Effort>,
+    resume_mode: &ResumeMode,
+    cli_caps: ClaudeCliCapabilities,
 ) -> Result<SpawnOptions> {
     let mut args = vec![
         "-p".to_string(),
@@ -516,6 +580,10 @@ pub fn build_session_spawn_options(
         "stream-json".to_string(),
         "--include-partial-messages".to_string(),
     ];
+
+    if cli_caps.forward_subagent_text {
+        args.push("--forward-subagent-text".to_string());
+    }
 
     let normalized_mode = normalize_mode(Some(mode));
     let perm_mode = claude_permission_mode(Some(normalized_mode), &spec.approval_policy);
@@ -542,7 +610,9 @@ pub fn build_session_spawn_options(
         args.push(model.to_string());
     }
 
-    if let Some(eff) = effort {
+    if cli_caps.effort
+        && let Some(eff) = effort
+    {
         args.push("--effort".to_string());
         args.push(effort_to_claude_flag(eff).to_string());
     }
@@ -563,6 +633,12 @@ pub fn build_session_spawn_options(
             }
         }
         ResumeMode::Fork { source_session_id } => {
+            if !cli_caps.fork_session {
+                return Err(BraidError::new(
+                    BraidError::NOT_IMPLEMENTED,
+                    "当前 Claude Code CLI 版本不支持 `--fork-session` 原生分叉，请升级 Claude Code 后重试。",
+                ));
+            }
             let sid = source_session_id.trim();
             if !sid.is_empty() {
                 args.push("--resume".to_string());
@@ -1021,6 +1097,102 @@ endLocal & goto #_undefined_# 2>NUL || title %COMSPEC% & "%_prog%"  "%dp0%\node_
         assert!(!has_gateway_or_api_key_env(
             &[("CLAUDE_CODE_USE_BEDROCK".into(), "0".into())],
             false
+        ));
+    }
+
+    #[test]
+    fn capability_gates_forward_subagent_text_effort_and_fork_session() {
+        let dir = tempfile::tempdir().unwrap();
+        let fake_exe = dir.path().join("fake_claude");
+        std::fs::write(&fake_exe, b"stub").unwrap();
+        let cfg = ClaudeConfig::new().with_executable(&fake_exe);
+        let spec = SessionSpec {
+            task_id: "t-caps".into(),
+            cwd: dir.path().to_path_buf(),
+            model: Some("sonnet".into()),
+            mode: Some("default".into()),
+            effort: Some(Effort::XHigh),
+            approval_policy: ApprovalPolicy::Ask,
+            extra_args: vec![],
+            env: vec![],
+            raw_log_path: dir.path().join("raw.jsonl"),
+        };
+
+        // Modern 2.1.35x CLI enables --forward-subagent-text, --effort, and --fork-session.
+        let modern = ClaudeCliCapabilities {
+            forward_subagent_text: true,
+            effort: true,
+            fork_session: true,
+        };
+        let opts = build_session_spawn_options_with_capabilities(
+            &fake_exe,
+            &cfg,
+            &spec,
+            "default",
+            Some(&Effort::XHigh),
+            &ResumeMode::Fork {
+                source_session_id: "sess-1".into(),
+            },
+            modern,
+        )
+        .unwrap();
+        assert!(opts.args.iter().any(|a| a == "--forward-subagent-text"));
+        assert!(opts.args.windows(2).any(|w| w == ["--effort", "xhigh"]));
+        assert!(opts.args.windows(2).any(|w| w == ["--resume", "sess-1"]));
+        assert!(opts.args.iter().any(|a| a == "--fork-session"));
+
+        // Older CLI omits --forward-subagent-text and --effort, and returns NOT_IMPLEMENTED for fork.
+        let legacy = ClaudeCliCapabilities {
+            forward_subagent_text: false,
+            effort: false,
+            fork_session: false,
+        };
+        let legacy_fresh = build_session_spawn_options_with_capabilities(
+            &fake_exe,
+            &cfg,
+            &spec,
+            "default",
+            Some(&Effort::XHigh),
+            &ResumeMode::Fresh {
+                session_id: generate_uuid_v4(),
+            },
+            legacy,
+        )
+        .unwrap();
+        assert!(
+            !legacy_fresh
+                .args
+                .iter()
+                .any(|a| a == "--forward-subagent-text")
+        );
+        assert!(!legacy_fresh.args.iter().any(|a| a == "--effort"));
+
+        let fork_err = build_session_spawn_options_with_capabilities(
+            &fake_exe,
+            &cfg,
+            &spec,
+            "default",
+            None,
+            &ResumeMode::Fork {
+                source_session_id: "sess-1".into(),
+            },
+            legacy,
+        )
+        .unwrap_err();
+        assert_eq!(fork_err.code, BraidError::NOT_IMPLEMENTED);
+        assert!(fork_err.message.contains("--fork-session"));
+
+        assert!(is_unknown_option_error(
+            "error: unknown option '--forward-subagent-text'",
+            "--forward-subagent-text"
+        ));
+        assert!(is_unknown_option_error(
+            "unrecognized option: --effort",
+            "--effort"
+        ));
+        assert!(!is_unknown_option_error(
+            "error: unknown option '--other'",
+            "--effort"
         ));
     }
 }

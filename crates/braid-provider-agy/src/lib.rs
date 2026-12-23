@@ -28,7 +28,10 @@ use std::time::{Duration, Instant};
 use async_trait::async_trait;
 use braid_acp::provider::{ExternalSessionSource, ResolvedAcpSession};
 use braid_acp::types::SessionConfigOption;
-use braid_acp::{AcpConnection, AcpFlavor, AcpLaunch, AcpPoolConfig, AcpProcessPool, AcpProvider};
+use braid_acp::{
+    AcpConnection, AcpError, AcpFlavor, AcpLaunch, AcpPoolConfig, AcpProcessPool, AcpProvider,
+    JSONRPC_RESOURCE_NOT_FOUND,
+};
 use braid_core::error::{BraidError, Result};
 use braid_core::provider::SessionSpec;
 use braid_core::ssh::Ssh;
@@ -803,6 +806,26 @@ impl AcpFlavor for AgyFlavor {
     fn extra_mapping(&self, update: &Value) -> Vec<TaskEvent> {
         map_extra_update(update)
     }
+
+    fn map_acp_error(&self, operation: &str, err: AcpError) -> BraidError {
+        if matches!(
+            operation,
+            "session/load" | "session/resume" | "session/fork"
+        ) && let AcpError::Rpc {
+            code: JSONRPC_RESOURCE_NOT_FOUND,
+            message,
+            ..
+        } = &err
+        {
+            return BraidError::new(
+                BraidError::NOT_FOUND,
+                format!(
+                    "无法加载此 Antigravity 会话（-32002）：该会话可能来自其他端（如 Antigravity 桌面端）或不同的 `--app-data-dir` 目录。请新建会话，或在启动参数中指定对应的 `--app-data-dir` 后导入重试。原始信息：{message}"
+                ),
+            );
+        }
+        BraidError::from(err)
+    }
 }
 
 #[cfg(test)]
@@ -1041,5 +1064,36 @@ mod tests {
         let after = provider.list_models().await.unwrap();
         assert_eq!(after.len(), 2);
         assert_eq!(after[0].id, "claude-opus-5-5");
+    }
+
+    #[test]
+    fn maps_agy_32002_cross_surface_session_error_to_friendly_message() {
+        let flavor = AgyFlavor::new();
+        for op in ["session/load", "session/resume", "session/fork"] {
+            let err = flavor.map_acp_error(
+                op,
+                AcpError::Rpc {
+                    code: JSONRPC_RESOURCE_NOT_FOUND,
+                    message: "session belongs to desktop surface".into(),
+                    data: None,
+                },
+            );
+            assert_eq!(err.code, BraidError::NOT_FOUND);
+            assert!(err.message.contains("-32002"));
+            assert!(err.message.contains("桌面端"));
+            assert!(err.message.contains("--app-data-dir"));
+            assert!(err.message.contains("session belongs to desktop surface"));
+        }
+
+        let other = flavor.map_acp_error(
+            "session/load",
+            AcpError::Rpc {
+                code: -32603,
+                message: "internal boom".into(),
+                data: None,
+            },
+        );
+        assert_eq!(other.code, BraidError::INTERNAL);
+        assert!(other.message.contains("internal boom"));
     }
 }

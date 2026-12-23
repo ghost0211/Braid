@@ -373,6 +373,46 @@ pub fn build_session_spawn_options(
         args.push(session_file.to_string());
     }
 
+    finish_session_spawn_options(executable, config, spec, mode, args)
+}
+
+/// Builds [`SpawnOptions`] for native Pi 1.11+ `--fork <path|id>` session forking.
+///
+/// Validates `source_session` so leading dashes or control characters can never be
+/// interpreted as CLI options, and safely POSIX-quotes the argument when spawning
+/// over SSH.
+pub fn build_fork_spawn_options(
+    executable: &Path,
+    config: &PiConfig,
+    spec: &SessionSpec,
+    mode: &str,
+    source_session: &str,
+) -> Result<SpawnOptions> {
+    let trimmed = source_session.trim();
+    if trimmed.is_empty() || trimmed.chars().any(char::is_control) || trimmed.starts_with('-') {
+        return Err(BraidError::new(
+            BraidError::CONFLICT,
+            "Invalid Pi fork source session path or ID",
+        ));
+    }
+
+    let args = vec![
+        "--mode".to_string(),
+        "rpc".to_string(),
+        "--fork".to_string(),
+        trimmed.to_string(),
+    ];
+
+    finish_session_spawn_options(executable, config, spec, mode, args)
+}
+
+fn finish_session_spawn_options(
+    executable: &Path,
+    config: &PiConfig,
+    spec: &SessionSpec,
+    mode: &str,
+    mut args: Vec<String>,
+) -> Result<SpawnOptions> {
     if normalize_mode(Some(mode)) == MODE_READ_ONLY {
         args.push("--tools".to_string());
         args.push(READ_ONLY_TOOLS.to_string());
@@ -706,5 +746,81 @@ endLocal & goto #_undefined_# 2>NUL || title %COMSPEC% & "%_prog%"  "%dp0%\node_
         )
         .unwrap_err();
         assert_eq!(err.code, BraidError::INVALID_PATH);
+    }
+
+    #[test]
+    fn fork_spawn_supports_local_and_ssh_remote_and_rejects_unsafe_targets() {
+        let dir = tempfile::tempdir().unwrap();
+        let fake_exe = dir.path().join("fake_pi");
+        let cfg = PiConfig::new().with_executable(&fake_exe);
+        let spec = SessionSpec {
+            task_id: "t-fork".into(),
+            cwd: dir.path().to_path_buf(),
+            model: None,
+            mode: Some("default".into()),
+            effort: None,
+            approval_policy: ApprovalPolicy::Ask,
+            extra_args: vec![],
+            env: vec![],
+            raw_log_path: dir.path().join("fork.jsonl"),
+        };
+
+        let local_opts =
+            build_fork_spawn_options(&fake_exe, &cfg, &spec, "default", "/tmp/会话 '1'/s.jsonl")
+                .unwrap();
+        assert_eq!(
+            local_opts.args,
+            vec!["--mode", "rpc", "--fork", "/tmp/会话 '1'/s.jsonl"]
+        );
+
+        for bad in ["", "   ", "--evil", "abc\ndef", "bad\0id"] {
+            assert_eq!(
+                build_fork_spawn_options(&fake_exe, &cfg, &spec, "default", bad)
+                    .unwrap_err()
+                    .code,
+                BraidError::CONFLICT,
+                "expected CONFLICT for unsafe fork target {bad:?}"
+            );
+        }
+
+        let ssh = Ssh::with_executable(
+            braid_protocol::SshHostConfig {
+                id: "dev".into(),
+                name: "Dev".into(),
+                host: "dev.example".into(),
+                port: None,
+                user: Some("alice".into()),
+                identity_file: None,
+                extra_ssh_args: vec![],
+                default_remote_root: None,
+                agy_command: None,
+                codex_command: None,
+                opencode_command: None,
+                pi_command: Some("/opt/pi/bin/pi".into()),
+                enabled: true,
+                claude_command: None,
+            },
+            PathBuf::from("fake-ssh"),
+        )
+        .unwrap();
+        let remote_cfg = PiConfig::new().with_ssh(ssh);
+        let remote_spec = SessionSpec {
+            cwd: PathBuf::from("/home/alice/repo"),
+            ..spec
+        };
+        let remote_opts = build_fork_spawn_options(
+            Path::new("/opt/pi/bin/pi"),
+            &remote_cfg,
+            &remote_spec,
+            "default",
+            "/home/alice/sessions/my '会话'.jsonl",
+        )
+        .unwrap();
+        let remote_cmd = remote_opts.args.last().unwrap();
+        assert!(remote_cmd.contains("--fork"), "{remote_cmd}");
+        assert!(
+            remote_cmd.contains("my '\\''会话'\\''.jsonl"),
+            "{remote_cmd}"
+        );
     }
 }

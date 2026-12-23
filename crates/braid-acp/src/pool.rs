@@ -548,10 +548,19 @@ impl AcpConnection {
 
     /// Sends an arbitrary JSON-RPC request using the pool's control request timeout.
     pub async fn request(&self, method: &str, params: Value) -> Result<Value> {
+        self.request_acp(method, params)
+            .await
+            .map_err(BraidError::from)
+    }
+
+    pub(crate) async fn request_acp(
+        &self,
+        method: &str,
+        params: Value,
+    ) -> std::result::Result<Value, AcpError> {
         self.transport
             .request(method, params, Some(self.request_timeout), None)
             .await
-            .map_err(BraidError::from)
     }
 
     /// Calls `session/set_model` for a session.
@@ -849,15 +858,15 @@ impl AcpConnection {
         &self,
         id: &str,
         cwd: &Path,
-    ) -> Result<(SessionSetupResult, Vec<Value>)> {
+    ) -> std::result::Result<(SessionSetupResult, Vec<Value>), AcpError> {
         use std::collections::hash_map::Entry;
         if let Entry::Vacant(entry) = self.dispatcher.history_replays.lock().entry(id.to_owned()) {
             entry.insert(Vec::new());
         } else {
-            return Err(BraidError::new(
+            return Err(AcpError::Core(BraidError::new(
                 BraidError::CONFLICT,
                 "ACP session is already being imported",
-            ));
+            )));
         }
         let result = self.session_load(id, cwd).await;
         let close = self.session_close(id).await;

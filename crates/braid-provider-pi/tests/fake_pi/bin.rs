@@ -285,6 +285,16 @@ async fn async_main() {
         return;
     }
 
+    if args.first().map(String::as_str) == Some("--help") {
+        println!("Usage: pi [options]");
+        println!("  --mode <mode>     Output mode: text, json, or rpc");
+        println!("  --session <path>  Open a session");
+        if std::env::var("FAKE_PI_SUPPORTS_FORK").as_deref() == Ok("1") {
+            println!("  --fork <path|id>  Fork a session into the current directory");
+        }
+        return;
+    }
+
     if args.first().map(String::as_str) == Some("update") {
         if std::env::var("FAKE_PI_UPDATE_FAIL").as_deref() == Ok("1") {
             eprintln!("simulated remote pi update failure");
@@ -297,6 +307,7 @@ async fn async_main() {
     let mut is_rpc = false;
     let mut no_session = false;
     let mut session_arg: Option<String> = None;
+    let mut fork_arg: Option<String> = None;
     let mut tools_arg: Option<String> = None;
 
     let mut idx = 0;
@@ -314,6 +325,10 @@ async fn async_main() {
             }
             "--session" => {
                 session_arg = args.get(idx + 1).cloned();
+                idx += 2;
+            }
+            "--fork" => {
+                fork_arg = args.get(idx + 1).cloned();
                 idx += 2;
             }
             "--tools" => {
@@ -349,6 +364,21 @@ async fn async_main() {
 
     let initial_session_file = if no_session {
         None
+    } else if let Some(fork_src) = fork_arg {
+        if std::env::var("FAKE_PI_REJECT_FORK").as_deref() == Ok("1") {
+            eprintln!("error: unknown option '--fork'");
+            std::process::exit(1);
+        }
+        let base_dir = std::env::var("FAKE_PI_SESSIONS_DIR")
+            .map(PathBuf::from)
+            .unwrap_or_else(|_| std::env::temp_dir().join("fake-pi-sessions"));
+        let _ = std::fs::create_dir_all(&base_dir);
+        let file = base_dir.join(format!("forked-{}.jsonl", std::process::id()));
+        let _ = std::fs::write(
+            &file,
+            format!("{{\"type\":\"session\",\"forkedFrom\":\"{fork_src}\"}}\n"),
+        );
+        Some(file.to_string_lossy().into_owned())
     } else if let Some(existing) = session_arg {
         Some(existing)
     } else {

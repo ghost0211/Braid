@@ -49,7 +49,8 @@ use tracing::{debug, warn};
 
 pub use crate::launch::ClaudeConfig;
 use crate::launch::{
-    FORK_SESSION_PREFIX, ResumeMode, build_session_spawn_options, generate_uuid_v4,
+    ClaudeCliCapabilities, FORK_SESSION_PREFIX, ResumeMode,
+    build_session_spawn_options_with_capabilities, generate_uuid_v4, is_unknown_option_error,
     normalize_cache_path_for,
 };
 use crate::mapper::{
@@ -64,7 +65,7 @@ use crate::models::{
 };
 use crate::probe::{
     INSTALL_GUIDANCE, fetch_claude_commands, fetch_claude_models, probe_claude,
-    probe_claude_with_env_check,
+    probe_claude_with_env_check, probe_cli_capabilities,
 };
 use crate::raw_log::RawLogWriter;
 use crate::transport::{ClaudeTransport, ClaudeTransportHandler};
@@ -131,6 +132,7 @@ pub struct ClaudeProvider {
     cached_commands: Mutex<HashMap<String, CachedCommands>>,
     cached_inventory: Arc<Mutex<CachedSystemInventory>>,
     cached_usage: Arc<Mutex<Option<ProviderUsage>>>,
+    cached_cli_caps: Mutex<Option<ClaudeCliCapabilities>>,
     active_transports: Arc<Mutex<Vec<Weak<LiveTransportSlot>>>>,
 }
 
@@ -159,6 +161,7 @@ impl ClaudeProvider {
             cached_commands: Mutex::new(HashMap::new()),
             cached_inventory: Arc::new(Mutex::new(CachedSystemInventory::default())),
             cached_usage: Arc::new(Mutex::new(None)),
+            cached_cli_caps: Mutex::new(None),
             active_transports: Arc::new(Mutex::new(Vec::new())),
         }
     }
@@ -186,6 +189,20 @@ impl ClaudeProvider {
             inv.latest_init_skills.clear();
         }
         *self.cached_usage.lock() = None;
+        *self.cached_cli_caps.lock() = None;
+    }
+
+    async fn resolve_cli_capabilities(
+        &self,
+        executable: &Path,
+        config: &ClaudeConfig,
+    ) -> ClaudeCliCapabilities {
+        if let Some(caps) = *self.cached_cli_caps.lock() {
+            return caps;
+        }
+        let caps = probe_cli_capabilities(executable, config).await;
+        *self.cached_cli_caps.lock() = Some(caps);
+        caps
     }
 
     /// Returns the latest passively observed [`ProviderUsage`] snapshot from active
@@ -222,6 +239,9 @@ impl ClaudeProvider {
                 models,
                 fetched_at: Instant::now(),
             });
+        }
+        if let Some(caps) = outcome.cli_capabilities {
+            *self.cached_cli_caps.lock() = Some(caps);
         }
         outcome.info.id = self.id();
         outcome.info.display_name = self.display_name.clone();
@@ -267,60 +287,104 @@ impl ClaudeProvider {
             .ok_or_else(|| BraidError::new(BraidError::PROVIDER_UNAVAILABLE, INSTALL_GUIDANCE))?;
 
         let initial_mode = normalize_mode(spec.mode.as_deref()).to_string();
-        let transport_slot = Arc::new(LiveTransportSlot::new());
-        let shared = Arc::new(Mutex::new(SessionSharedState::new(
-            sink,
-            initial_mode.clone(),
-        )));
-
-        let options = build_session_spawn_options(
-            &executable,
-            &cfg,
-            &spec,
-            &initial_mode,
-            spec.effort.as_ref(),
-            &resume_mode,
-        )?;
-        let process = spawn_agent_with_options(&options)?;
-        let raw_log = RawLogWriter::new(spec.raw_log_path.clone());
         let cwd_key = normalize_cache_path_for(&spec.cwd, cfg.is_remote());
-        let handler = Arc::new(SessionTransportHandler {
-            shared: Arc::clone(&shared),
-            transport_slot: Arc::clone(&transport_slot),
-            cached_usage: Arc::clone(&self.cached_usage),
-            cached_inventory: Arc::clone(&self.cached_inventory),
-            cwd_key: cwd_key.clone(),
-            is_remote: cfg.is_remote(),
-        });
-        let transport = ClaudeTransport::spawn(
-            process,
-            raw_log,
-            Arc::clone(&handler) as Arc<dyn ClaudeTransportHandler>,
-        )
-        .map_err(BraidError::from)?;
+        let mut cli_caps = self.resolve_cli_capabilities(&executable, &cfg).await;
 
-        transport_slot.set(Some(transport.clone()));
-        self.track_transport_slot(&transport_slot);
+        let mut attempts = 0u8;
+        let (transport_slot, shared, setup) = loop {
+            attempts += 1;
+            let options = build_session_spawn_options_with_capabilities(
+                &executable,
+                &cfg,
+                &spec,
+                &initial_mode,
+                spec.effort.as_ref(),
+                &resume_mode,
+                cli_caps,
+            )?;
 
-        let init_result = initialize_live_session(
-            &transport,
-            &cfg,
-            &spec,
-            &initial_mode,
-            &resume_mode,
-            &shared,
-            &self.cached_models,
-            &self.cached_commands,
-            &self.cached_inventory,
-        )
-        .await;
+            let transport_slot = Arc::new(LiveTransportSlot::new());
+            let shared = Arc::new(Mutex::new(SessionSharedState::new(
+                sink.clone(),
+                initial_mode.clone(),
+            )));
+            let process = spawn_agent_with_options(&options)?;
+            let raw_log = RawLogWriter::new(spec.raw_log_path.clone());
+            let handler = Arc::new(SessionTransportHandler {
+                shared: Arc::clone(&shared),
+                transport_slot: Arc::clone(&transport_slot),
+                cached_usage: Arc::clone(&self.cached_usage),
+                cached_inventory: Arc::clone(&self.cached_inventory),
+                cwd_key: cwd_key.clone(),
+                is_remote: cfg.is_remote(),
+            });
+            let transport = ClaudeTransport::spawn(
+                process,
+                raw_log,
+                Arc::clone(&handler) as Arc<dyn ClaudeTransportHandler>,
+            )
+            .map_err(BraidError::from)?;
 
-        let setup = match init_result {
-            Ok(setup) => setup,
-            Err(err) => {
-                transport_slot.set(None);
-                transport.shutdown(SESSION_SHUTDOWN_GRACE).await;
-                return Err(err);
+            transport_slot.set(Some(transport.clone()));
+
+            let init_result = initialize_live_session(
+                &transport,
+                &cfg,
+                &spec,
+                &initial_mode,
+                &resume_mode,
+                &shared,
+                &self.cached_models,
+                &self.cached_commands,
+                &self.cached_inventory,
+            )
+            .await;
+
+            match init_result {
+                Ok(setup) => {
+                    self.track_transport_slot(&transport_slot);
+                    break (transport_slot, shared, setup);
+                }
+                Err(err) => {
+                    transport_slot.set(None);
+                    transport.shutdown(SESSION_SHUTDOWN_GRACE).await;
+                    if attempts <= 2 {
+                        if cli_caps.forward_subagent_text
+                            && is_unknown_option_error(&err.message, "--forward-subagent-text")
+                        {
+                            warn!(
+                                error = %err.message,
+                                "Claude CLI rejected --forward-subagent-text; retrying without it"
+                            );
+                            cli_caps.forward_subagent_text = false;
+                            *self.cached_cli_caps.lock() = Some(cli_caps);
+                            continue;
+                        }
+                        if cli_caps.effort
+                            && spec.effort.is_some()
+                            && is_unknown_option_error(&err.message, "--effort")
+                        {
+                            warn!(
+                                error = %err.message,
+                                "Claude CLI rejected --effort; retrying without startup --effort"
+                            );
+                            cli_caps.effort = false;
+                            *self.cached_cli_caps.lock() = Some(cli_caps);
+                            continue;
+                        }
+                        if matches!(resume_mode, ResumeMode::Fork { .. })
+                            && is_unknown_option_error(&err.message, "--fork-session")
+                        {
+                            cli_caps.fork_session = false;
+                            *self.cached_cli_caps.lock() = Some(cli_caps);
+                            return Err(BraidError::new(
+                                BraidError::NOT_IMPLEMENTED,
+                                "当前 Claude Code CLI 版本不支持 `--fork-session` 原生分叉，请升级 Claude Code 后重试。",
+                            ));
+                        }
+                    }
+                    return Err(err);
+                }
             }
         };
 
@@ -366,6 +430,9 @@ impl Provider for ClaudeProvider {
                 models,
                 fetched_at: Instant::now(),
             });
+        }
+        if let Some(caps) = outcome.cli_capabilities {
+            *self.cached_cli_caps.lock() = Some(caps);
         }
         outcome.info.id = self.id();
         outcome.info.display_name = self.display_name.clone();
@@ -582,10 +649,17 @@ impl Provider for ClaudeProvider {
         }
 
         let cfg = self.config();
-        if cfg.resolved_executable().is_none() {
+        let Some(executable) = cfg.resolved_executable() else {
             return Err(BraidError::new(
                 BraidError::PROVIDER_UNAVAILABLE,
                 INSTALL_GUIDANCE,
+            ));
+        };
+        let cli_caps = self.resolve_cli_capabilities(&executable, &cfg).await;
+        if !cli_caps.fork_session {
+            return Err(BraidError::new(
+                BraidError::NOT_IMPLEMENTED,
+                "当前 Claude Code CLI 版本不支持 `--fork-session` 原生分叉，请升级 Claude Code 后重试。",
             ));
         }
 

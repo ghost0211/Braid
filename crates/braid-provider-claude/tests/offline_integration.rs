@@ -1180,8 +1180,16 @@ async fn inventory_caches_system_init_mcp_servers_and_skills_without_spawning_ex
         .unwrap();
     let _events = recv_until_turn_completed(&mut rx).await;
 
-    let spawns_before_inventory = std::fs::read_to_string(&argv_log).unwrap().lines().count();
-    assert_eq!(spawns_before_inventory, 1);
+    let raw_spawns_before = std::fs::read_to_string(&argv_log).unwrap();
+    let session_spawns_before = raw_spawns_before
+        .lines()
+        .filter(|line| line.trim() != "[\"--help\"]")
+        .count();
+    assert_eq!(
+        session_spawns_before, 1,
+        "expected exactly one Claude session spawn (excluding --help probe): {raw_spawns_before}"
+    );
+    let spawns_before_inventory = raw_spawns_before.lines().count();
 
     // 3. Query inventory: returns cached MCP servers, skills, and merged commands with ZERO new spawns.
     let warm_inv = provider.inventory(Some(tmp.path())).await.unwrap();
@@ -1249,4 +1257,101 @@ async fn inventory_caches_system_init_mcp_servers_and_skills_without_spawning_ex
     );
 
     session.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn capability_gating_enables_forward_subagent_text_and_falls_back_on_unknown_options() {
+    let tmp = tempfile::tempdir().unwrap();
+    let argv_log = tmp.path().join("caps-argv.jsonl");
+
+    // 1. Modern 2.1.35x CLI advertises all three flags; --forward-subagent-text and --effort are sent.
+    let modern = ClaudeProvider::with_config(
+        ClaudeConfig::new()
+            .with_executable(fake_claude_bin())
+            .with_env(vec![
+                ("FAKE_CLAUDE_VERSION".into(), "2.1.357".into()),
+                (
+                    "FAKE_CLAUDE_HELP_FLAGS".into(),
+                    "--forward-subagent-text,--effort,--fork-session".into(),
+                ),
+                (
+                    "FAKE_CLAUDE_ARGV_LOG".into(),
+                    argv_log.to_string_lossy().into_owned(),
+                ),
+            ]),
+    );
+    let info = modern.probe_isolated().await;
+    assert_eq!(info.status, ProviderStatus::Ready);
+    let (tx, _rx) = mpsc::unbounded_channel();
+    let session = modern
+        .start(
+            make_spec(
+                tmp.path().to_path_buf(),
+                tmp.path().join("raw-modern.jsonl"),
+            ),
+            EventSink::new("task-modern".into(), tx),
+        )
+        .await
+        .unwrap();
+    session.shutdown().await.unwrap();
+    let modern_logged = std::fs::read_to_string(&argv_log).unwrap();
+    assert!(
+        modern_logged.contains("--forward-subagent-text"),
+        "{modern_logged}"
+    );
+    assert!(modern_logged.contains("--effort"), "{modern_logged}");
+
+    // 2. CLI that advertises flags in --help yet rejects --forward-subagent-text & --effort at runtime
+    //    auto-retries cleanly without those flags.
+    let fallback_log = tmp.path().join("fallback-argv.jsonl");
+    let fallback = ClaudeProvider::with_config(
+        ClaudeConfig::new()
+            .with_executable(fake_claude_bin())
+            .with_env(vec![
+                (
+                    "FAKE_CLAUDE_HELP_FLAGS".into(),
+                    "--forward-subagent-text,--effort,--fork-session".into(),
+                ),
+                (
+                    "FAKE_CLAUDE_REJECT_FLAGS".into(),
+                    "--forward-subagent-text,--effort".into(),
+                ),
+                (
+                    "FAKE_CLAUDE_ARGV_LOG".into(),
+                    fallback_log.to_string_lossy().into_owned(),
+                ),
+            ]),
+    );
+    let (tx2, _rx2) = mpsc::unbounded_channel();
+    let session2 = fallback
+        .start(
+            make_spec(tmp.path().to_path_buf(), tmp.path().join("raw-fb.jsonl")),
+            EventSink::new("task-fb".into(), tx2),
+        )
+        .await
+        .expect("should auto-fallback when optional flags are rejected");
+    session2.shutdown().await.unwrap();
+    let raw_fb = std::fs::read_to_string(&fallback_log).unwrap();
+    let last_fb = raw_fb.lines().last().unwrap_or("");
+    assert!(!last_fb.contains("--forward-subagent-text"), "{last_fb}");
+    assert!(!last_fb.contains("--effort"), "{last_fb}");
+
+    // 3. Legacy CLI lacking --fork-session returns structured NOT_IMPLEMENTED error.
+    let legacy = ClaudeProvider::with_config(
+        ClaudeConfig::new()
+            .with_executable(fake_claude_bin())
+            .with_env(vec![(
+                "FAKE_CLAUDE_HELP_FLAGS".into(),
+                "--output-format".into(),
+            )]),
+    );
+    let err = legacy
+        .fork_session(
+            &make_spec(tmp.path().to_path_buf(), tmp.path().join("raw-leg.jsonl")),
+            "sess-old",
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(err.code, braid_core::error::BraidError::NOT_IMPLEMENTED);
+    assert!(err.message.contains("--fork-session"));
 }
