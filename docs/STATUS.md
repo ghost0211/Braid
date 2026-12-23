@@ -4,11 +4,14 @@
 > 状态：未开始 / 进行中 / 待合并 / 已合并 / 阻塞
 
 ## 当前阶段
-`v0.7.6 / v0.8.0-W1` 开发中（`main` 已合入以下改进，待 Wave 2 `WP-138` / `WP-140` / `WP-142` 完成后统一发版）：
-- **当前皮肤实时显示微调 & 30 套全量高清插画 WebP 壁纸（`38ff701` + WP-136）**：外观页支持按皮肤实时微调毛玻璃模糊（可关至 `0px`）、面板不透明度与背景遮罩暗度及 3 档快捷预设；官方市场全部 30 套壁纸皮肤均已升级为 `1920×1080` WebP 高清精绘插画（`v2.0.0` + `hd` 标签）、`mock-catalog.json` 瘦身至 `410.8 KiB`、Rust 清单前向兼容降级及前后端 `minAppVersion` 安装前版本拦截；
-- **macOS ARM64 自动发版流水线（WP-137）**：`.github/workflows/release.yml` 升级为 `validate` + `build-windows` + `build-macos`（`include_macos` 开关）+ `publish-release` 双平台发布与双平台 `latest.json` 合并；
+`v0.8.0` 全部 7 个工作包（WP-136 ～ WP-142）已合入 `main` 并通过全量 `pnpm check`（待统一升版发版）：
+- **当前皮肤实时显示微调 & 30 套全量高清插画 WebP 壁纸（`38ff701` + WP-136）**：外观页支持按皮肤实时微调毛玻璃模糊（可关至 `0px`）、面板不透明度与背景遮罩暗度及 3 档快捷预设；官方市场全部 30 套壁纸皮肤均已升级为 `1920×1080` WebP 高清精绘插画（`v2.0.0` + `hd` 标签）、`mock-catalog.json` 瘦身至 `416 KiB`、Rust 清单前向兼容降级及前后端 `minAppVersion` 安装前版本拦截；
+- **活场景锚点微动效与静音循环视频壁纸（WP-142，契约 `v1.55`）**：新增与 `cover` 壁纸像素锁定的 6 种零脚本纯 CSS GPU 微动效（`flicker` / `smoke` / `twinkle` / `glow` / `beam` / `shimmer`），升级 `winter-snow`（木屋炉火、烟囱炊烟、月晕、星芒 + 三层飘雪）及 `midnight-sakura`、`old-town-water`、`harbor-dusk`、`cosmic-nebula` 至 `v2.1.0`；受控放行 `.webm`/`.mp4` 静音循环视频壁纸（EBML/`ftyp` 魔数校验、15 MiB 上限、失焦暂停、减少动态展示封面与皮肤工坊导入）；
+- **长会话一键总结续开 + 额度耗尽一键转交（WP-138）**：`Composer` 上方新增零流式重渲染引导条，上下文 ≥ 75% / ≥ 40 轮 / 隔天 12h+ 长会话可一键紧凑续开，命中限额报错（含 OpenCode `-32003` / `quota_exhausted`）或本地额度 ≤ 2% 自动推荐同主机其他有额度 Agent 一键转交；
 - **AI Commit / PR 文案起草增强（WP-139，契约 `v1.53`）**：`ChangesPanel` 新增只读双轨起草助手（隔离只读 AI 单轮优先 + 本地确定性规则兜底，过滤敏感文件 Diff，绝不自动提交/推送/建 PR）；
-- **主流 Agent 最新协议对齐（WP-141）**：对齐 Claude Code `2.1.35x`（`--forward-subagent-text` / `--effort` / `--fork-session`）、Codex `0.180.0`（schema 刷新 / `thread/sample/textDelta` / 审阅 `effort` 回退）、Antigravity `1.6.3`（网络超时错误归类 / `-32002` / `--add-dir` & `--sandbox`）、OpenCode ACP（`-32003` `quota_exhausted`）与 Pi `1.11.0`（`--fork` / `excludeFromContext`）。
+- **SSH 断网/休眠重连恢复 + 超大历史尾部分页减负（WP-140，契约 `v1.54`）**：SSH 瞬断落盘可恢复 Notice 并优雅回退 `Idle` 保留 `provider_session_id`，支持网络恢复/休眠唤醒防抖探活与一键重连；SQLite 新增索引 `Events::tail` 首屏仅加载最近 250 条事件并支持顶部无跳动懒加载更早历史；
+- **主流 Agent 最新协议对齐（WP-141）**：对齐 Claude Code `2.1.35x`（`--forward-subagent-text` / `--effort` / `--fork-session`）、Codex `0.180.0`（schema 刷新 / `thread/sample/textDelta` / 审阅 `effort` 回退）、Antigravity `1.6.3`（网络超时错误归类 / `-32002` / `--add-dir` & `--sandbox`）、OpenCode ACP（`-32003` `quota_exhausted`）与 Pi `1.11.0`（`--fork` / `excludeFromContext`）；
+- **macOS ARM64 自动发版流水线（WP-137）**：`.github/workflows/release.yml` 升级为 `validate` + `build-windows` + `build-macos`（`include_macos` 开关）+ `publish-release` 双平台发布与双平台 `latest.json` 合并。
 
 `v0.7.5` 摘要：在 `v0.7.4` 基础上合入皮肤标签筛选、运行中项目自定义特效、三层受控非项目文件只读预览（含多选添加项目目录）及 **WP-135**「冬日飘雪」动态皮肤：
 - **皮肤标签筛选与个人标签管理**：官方市场全部 32 套皮肤补齐风格分类标签，皮肤市场与已安装皮肤均新增多标签交集筛选条、标签计数、卡片标签点击直筛、刷新反馈与个人自定义标签弹窗（本地持久化、更新皮肤不丢失）；
@@ -168,8 +171,11 @@ SP-01 结论已同步：ADR-001 改为默认共享进程池；WP-12、WP-13 任�
 | WP-135 | 「冬日飘雪」动态皮肤与原生 `snow` 三层景深动态背景 | v0.7.5-Skins | 已合并 | wp/135-winter-snow-skin | 兼容追加契约 `v1.51`（仅 `skins.rs`，零迁移、零新增依赖）：新增零脚本三层景深 59 片飘雪 `snow` 动态背景与 1280×800 明暗双套 `winter-snow` 皮肤（官方市场 31 → 32 套，含 8 个积雪 SVG 图标插槽并接入 `folderRunning` 与 `shimmer` 项目运行特效） |
 | WP-136 | 皮肤前向兼容护栏、剩余 18 套皮肤高清化与 `mock-catalog.json` 瘦身 | v0.8.0-W1 | 已合并 | wp/136-skin-compat-hd-wallpapers | 零契约变更、零迁移：Rust 清单未知未来枚举优雅降级（保留全部安全红线）、前后端 `minAppVersion` 下载前拦截、剩余 18 套皮肤升至 `1920×1080` WebP（官方市场 30/30 壁纸皮肤全高清 `v2.0.0` + `hd` 标签）、`mock-catalog.json` 从 4.7 MiB 瘦身至 410.8 KiB |
 | WP-137 | macOS ARM64 自动发版 CI 流水线（双平台 Release 与 `latest.json`） | v0.8.0-W1 | 已合并 | wp/137-macos-release-ci | 零契约变更：`.github/workflows/release.yml` 升级为 `validate` + `build-windows` + `build-macos`（`include_macos` 开关）+ `publish-release` 合并双平台 `latest.json` 与 `SHA256SUMS.txt`；向后兼容扩展 `scripts/build-macos.sh` 并同步 `docs/release.md` |
+| WP-138 | 长会话一键总结续开 + 额度耗尽一键转交 | v0.8.0-W2 | 已合并 | wp/138-session-continuation-quota-handoff | 零契约变更：`handoff.rs` 优先保留 `TurnSteered` 约束、中断半截输出、`-32003`/`quota_exhausted` 与未修复失败测试；`Composer` 上方新增零流式重渲染 `ContinuationBanner`（≥75%/≥40 轮/隔天 12h+）与 `QuotaHandoffBanner`（限额报错/本地额度 ≤2% 智能推荐同主机 Agent）并联动 `HandoffDialog` 预设模式 |
 | WP-139 | AI Commit / PR 文案起草增强 | v0.8.0-W1 | 已合并 | wp/139-ai-commit-pr-draft | 兼容追加契约 `v1.53`（独立 `git_draft.rs`，零迁移、零新增依赖）：只读双轨起草引擎（隔离只读 AI 单轮 + 本地规则兜底，过滤敏感 Diff，绝不自动提交/推送/建 PR），桌面端 `ChangesPanel` 接入 `AiGitDraftDialog` 与提交/PR 表单回填 |
+| WP-140 | SSH 断网/休眠唤醒重连恢复 + 超大历史会话尾部分页减负 | v0.8.0-W2 | 已合并 | wp/140-ssh-reconnect-large-session-paging | 兼容追加契约 `v1.54`（`TaskEventsTailPage`、`task_events_tail`、`ssh_host_reconnect`，零迁移）：SSH 瞬断转可恢复 Notice 回退 `Idle` 保留会话 ID，支持 `online`/长时唤醒防抖探活与 `SshReconnectBar`；SQLite `Events::tail` 首屏 250 条尾部加载与顶部无跳动 `LoadEarlierBar` 懒加载 |
 | WP-141 | 主流 Agent 最新协议对齐（5 家内置 CLI） | v0.8.0-W1 | 已合并 | wp/141-agent-protocol-alignment | 零契约变更、纯 Provider/ACP 层：Claude 2.1.35x（`--forward-subagent-text`/`--effort`/`--fork-session`）、Codex 0.180.0（schema/`thread/sample/textDelta`/审阅 `effort` 回退）、agy 1.6.3（网络超时归类/`-32002`/`--add-dir`/`--sandbox`）、OpenCode ACP（`-32003` `quota_exhausted`）与 Pi 1.11.0（`--fork`/`excludeFromContext`） |
+| WP-142 | 皮肤场景锚点微动效（灯火/炊烟/星芒/波光）与静音循环视频壁纸 | v0.8.0-W2 | 已合并 | wp/142-live-scene-effects-and-video-wallpapers | 兼容追加契约 `v1.55`（仅 `skins.rs`，零迁移）：6 种与 `cover` 像素锁定的零脚本 GPU 微动效，升级 `winter-snow`（14 锚点：炉火/炊烟/月晕/星芒 + 三层飘雪）及 4 套高清皮肤至 `v2.1.0`；受控放行 `.webm`/`.mp4` 静音循环视频壁纸（EBML/`ftyp` 魔数与 15 MiB 校验、失焦暂停、减少动态展示封面与工坊导入） |
 
 ## Backlog
 （联调中发现、暂不处理的问题）
