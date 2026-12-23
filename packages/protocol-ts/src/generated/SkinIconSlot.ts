@@ -3,4 +3,4 @@
 /**
  * Customizable icon slots that a skin package may override via sanitized `.svg`, `.png`, `.webp`, or `.gif` assets.
  */
-export type SkinIconSlot = "appLogo" | "navNewChat" | "navCompare" | "navWorkflows" | "navSchedules" | "navBoard" | "navUsage" | "navApprovals" | "navSettings" | "providerAgy" | "providerCodex" | "providerClaude" | "providerOpencode" | "providerPi" | "providerKimi" | "providerMinimax" | "providerAcp" | "composerSend" | "emptyStateEmblem" | "statusRunning" | "navThemeToggle" | "navQuota" | "folderClosed" | "folderOpen" | "folderRemote" | "folderScheduled";
+export type SkinIconSlot = "appLogo" | "navNewChat" | "navCompare" | "navWorkflows" | "navSchedules" | "navBoard" | "navUsage" | "navApprovals" | "navSettings" | "providerAgy" | "providerCodex" | "providerClaude" | "providerOpencode" | "providerPi" | "providerKimi" | "providerMinimax" | "providerAcp" | "composerSend" | "emptyStateEmblem" | "statusRunning" | "navThemeToggle" | "navQuota" | "folderClosed" | "folderOpen" | "folderRemote" | "folderScheduled" | "folderRunning";

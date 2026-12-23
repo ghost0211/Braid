@@ -150,6 +150,7 @@
   "effects": {
     "runningEffect": "pulse",
     "dockStyle": "pill",
-    "folderStyle": "tinted"
+    "folderStyle": "tinted",
+    "projectRunningEffect": "shimmer"
   }
 }

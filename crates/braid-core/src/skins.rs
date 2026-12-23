@@ -3796,7 +3796,7 @@ mod tests {
     use super::*;
     use braid_protocol::{
         SkinAssetInput, SkinBackgroundFit, SkinBackgroundMotionKind, SkinDockStyle,
-        SkinFolderStyle, SkinIconSlot, SkinRunningEffect,
+        SkinFolderStyle, SkinIconSlot, SkinProjectRunningEffect, SkinRunningEffect,
     };
 
     fn minimal_png() -> Vec<u8> {
@@ -4504,12 +4504,14 @@ mod tests {
                 "folderClosed": "assets/icons/folder.png",
                 "folderOpen": "assets/icons/folder.png",
                 "folderRemote": "assets/icons/folder.png",
-                "folderScheduled": "assets/icons/folder.png"
+                "folderScheduled": "assets/icons/folder.png",
+                "folderRunning": "assets/icons/run.gif"
             },
             "effects": {
                 "runningEffect": "sparkle",
                 "dockStyle": "glow",
-                "folderStyle": "badge"
+                "folderStyle": "badge",
+                "projectRunningEffect": "aurora"
             }
         }))
         .expect("parse expressive manifest");
@@ -4564,6 +4566,10 @@ mod tests {
         assert_eq!(effects.running_effect, Some(SkinRunningEffect::Sparkle));
         assert_eq!(effects.dock_style, Some(SkinDockStyle::Glow));
         assert_eq!(effects.folder_style, Some(SkinFolderStyle::Badge));
+        assert_eq!(
+            effects.project_running_effect,
+            Some(SkinProjectRunningEffect::Aurora)
+        );
         let motion = detail
             .manifest
             .background
@@ -4588,6 +4594,14 @@ mod tests {
                 .get(&SkinIconSlot::FolderScheduled)
                 .map(String::as_str),
             Some("assets/icons/folder.png")
+        );
+        assert_eq!(
+            detail
+                .manifest
+                .icons
+                .get(&SkinIconSlot::FolderRunning)
+                .map(String::as_str),
+            Some("assets/icons/run.gif")
         );
 
         let gif_asset = read_skin_asset(&store, "expressive-skin", "assets/icons/run.gif")

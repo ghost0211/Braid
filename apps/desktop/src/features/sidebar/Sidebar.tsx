@@ -28,6 +28,7 @@ import {
   IconButton,
   ProviderDot,
   ScrollArea,
+  StatusIcon,
   taskStatusLabels,
   toast,
 } from "../../components/ui";
@@ -222,11 +223,34 @@ export function Sidebar() {
     return counts;
   }, [schedules]);
 
+  const runningTaskCountByWorkspace = useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const task of tasks) {
+      if (
+        task.archived ||
+        (task.status !== "running" && task.status !== "starting")
+      ) {
+        continue;
+      }
+      counts.set(task.workspaceId, (counts.get(task.workspaceId) ?? 0) + 1);
+    }
+    return counts;
+  }, [tasks]);
+
   const groups = useMemo(
     () => groupTasks(tasks, workspaces, sidebarFilters, locale),
     [tasks, workspaces, sidebarFilters, locale],
   );
   const scratchGroup = groups.find((group) => group.id === scratchGroupId);
+  const scratchRunningCount = useMemo(
+    () =>
+      (scratchGroup?.tasks ?? []).filter(
+        (task) =>
+          !task.archived &&
+          (task.status === "running" || task.status === "starting"),
+      ).length,
+    [scratchGroup],
+  );
   const scratchExpanded = !collapsedGroups.includes(scratchGroupId);
   const hiddenScratchCount =
     (scratchGroup?.tasks.length ?? 0) - SCRATCH_DEFAULT_VISIBLE;
@@ -648,6 +672,13 @@ export function Sidebar() {
           const activeScheduleCount = group.workspace
             ? (enabledScheduleCountByWorkspace.get(group.workspace.id) ?? 0)
             : 0;
+          const runningTaskCount = group.workspace
+            ? (runningTaskCountByWorkspace.get(group.workspace.id) ?? 0)
+            : group.tasks.filter(
+                (task) =>
+                  !task.archived &&
+                  (task.status === "running" || task.status === "starting"),
+              ).length;
           return (
             <section
               key={group.id}
@@ -660,6 +691,7 @@ export function Sidebar() {
                   expanded={expanded}
                   hostName={hostName ?? undefined}
                   activeScheduleCount={activeScheduleCount}
+                  runningTaskCount={runningTaskCount}
                   bulkActions={bulkActionsFor("workspace", group.id)}
                   onToggle={(event) =>
                     activateRow("workspace", group.id, event, () =>
@@ -668,19 +700,48 @@ export function Sidebar() {
                   }
                 />
               ) : (
-                <div className="sidebar-project-row">
+                <div
+                  className="sidebar-project-row"
+                  data-running={runningTaskCount > 0 || undefined}
+                  data-running-count={
+                    runningTaskCount > 0 ? runningTaskCount : undefined
+                  }
+                >
                   <button
                     type="button"
                     className="sidebar-project-toggle"
                     aria-expanded={expanded}
-                    title={group.label}
+                    title={
+                      runningTaskCount > 0
+                        ? `${group.label} · ${t("sidebar.workspace.runningTasksHint", { count: runningTaskCount })}`
+                        : group.label
+                    }
                     onClick={() => {
                       if (!busy) setSelection(null);
                       toggleGroup(group.id);
                     }}
                   >
-                    <ProjectFolderIcon expanded={expanded} size={14} />
+                    <ProjectFolderIcon
+                      expanded={expanded}
+                      running={runningTaskCount > 0}
+                      size={14}
+                    />
                     <span className="sidebar-project-name">{group.label}</span>
+                    {runningTaskCount > 0 && (
+                      <span
+                        className="sidebar-project-running"
+                        title={t("sidebar.workspace.runningTasksHint", {
+                          count: runningTaskCount,
+                        })}
+                      >
+                        <StatusIcon status="running" />
+                        {runningTaskCount > 1 && (
+                          <span className="sidebar-project-running-count">
+                            {runningTaskCount}
+                          </span>
+                        )}
+                      </span>
+                    )}
                   </button>
                 </div>
               )}
@@ -743,7 +804,13 @@ export function Sidebar() {
               }
             />
           )}
-          <div className="sidebar-scratch-header">
+          <div
+            className="sidebar-scratch-header"
+            data-running={scratchRunningCount > 0 || undefined}
+            data-running-count={
+              scratchRunningCount > 0 ? scratchRunningCount : undefined
+            }
+          >
             <button
               type="button"
               className="sidebar-project-toggle sidebar-scratch-toggle"
@@ -763,6 +830,22 @@ export function Sidebar() {
                 <ChevronRight size={13} aria-hidden="true" />
               )}
               <span className="sidebar-project-name">{scratchGroup.label}</span>
+              {scratchRunningCount > 0 && (
+                <span
+                  className="sidebar-project-running"
+                  data-testid="scratch-running-indicator"
+                  title={t("sidebar.workspace.runningTasksHint", {
+                    count: scratchRunningCount,
+                  })}
+                >
+                  <StatusIcon status="running" />
+                  {scratchRunningCount > 1 && (
+                    <span className="sidebar-project-running-count">
+                      {scratchRunningCount}
+                    </span>
+                  )}
+                </span>
+              )}
               <span className="sidebar-scratch-count">
                 {scratchGroup.tasks.length}
               </span>

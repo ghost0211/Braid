@@ -1,6 +1,7 @@
 import type { SkinIconSlot } from "@braid/protocol-ts";
 import { Folder, FolderClock, FolderOpen } from "lucide-react";
 import { type SVGProps, useLayoutEffect, useRef, useState } from "react";
+import { useSkinsStore } from "../../stores/skins";
 import { useWorkspacesStore } from "../../stores/workspaces";
 import { SkinIcon } from "../skins/SkinIcon";
 
@@ -49,6 +50,7 @@ interface ProjectFolderIconProps {
   expanded: boolean;
   scheduled?: boolean;
   remote?: boolean;
+  running?: boolean;
   size?: number;
   className?: string;
 }
@@ -57,7 +59,10 @@ function folderSlot(
   expanded: boolean,
   scheduled: boolean,
   remote: boolean,
+  running: boolean,
+  hasRunningSlotAsset: boolean,
 ): SkinIconSlot {
+  if (running && hasRunningSlotAsset) return "folderRunning";
   if (scheduled) return "folderScheduled";
   if (remote) return "folderRemote";
   return expanded ? "folderOpen" : "folderClosed";
@@ -68,11 +73,15 @@ export function ProjectFolderIcon({
   expanded,
   scheduled = false,
   remote = false,
+  running = false,
   size = 14,
   className,
 }: ProjectFolderIconProps) {
   const hostRef = useRef<HTMLSpanElement>(null);
   const [detectedRemote, setDetectedRemote] = useState(false);
+  const hasRunningSlotAsset = useSkinsStore((state) =>
+    Boolean(state.iconAssets.folderRunning),
+  );
 
   useLayoutEffect(() => {
     if (remote) {
@@ -92,7 +101,13 @@ export function ProjectFolderIcon({
   }, [remote]);
 
   const isRemote = remote || detectedRemote;
-  const slot = folderSlot(expanded, scheduled, isRemote);
+  const slot = folderSlot(
+    expanded,
+    scheduled,
+    isRemote,
+    running,
+    hasRunningSlotAsset,
+  );
 
   const fallback = scheduled ? (
     expanded ? (
@@ -130,6 +145,7 @@ export function ProjectFolderIcon({
       className={`project-folder-icon ${className ?? ""}`.trim()}
       data-folder-slot={slot}
       data-folder-remote={isRemote || undefined}
+      data-folder-running={running || undefined}
     >
       <SkinIcon slot={slot} fallback={fallback} size={size} />
     </span>

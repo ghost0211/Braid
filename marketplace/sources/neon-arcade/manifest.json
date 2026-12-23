@@ -102,6 +102,7 @@
   "effects": {
     "runningEffect": "beam",
     "dockStyle": "glow",
-    "folderStyle": "badge"
+    "folderStyle": "badge",
+    "projectRunningEffect": "border"
   }
 }

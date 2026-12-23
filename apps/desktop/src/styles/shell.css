@@ -586,6 +586,35 @@
   white-space: nowrap;
 }
 
+.sidebar-project-running {
+  margin-left: auto;
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 18px;
+  padding: 0 5px;
+  border-radius: var(--radius-pill);
+  background: color-mix(in srgb, var(--status-running) 14%, transparent);
+  color: var(--status-running);
+  font-size: var(--text-xs);
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+
+.sidebar-project-running-count {
+  line-height: 1;
+}
+
+.sidebar-scratch-header {
+  position: relative;
+  border-radius: var(--radius-control);
+}
+
+.sidebar-scratch-toggle .sidebar-project-running {
+  margin-left: 0;
+}
+
 .sidebar-scratch-dock {
   position: relative;
   display: flex;

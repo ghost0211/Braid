@@ -697,6 +697,7 @@ describe("WP-121 Skin engine runtime, icons, security, and Appearance UI", () =>
       runningEffect: "sparkle",
       dockStyle: "glow",
       folderStyle: "badge",
+      projectRunningEffect: "shimmer",
     };
     input.manifest.background = {
       ...input.manifest.background,
@@ -724,6 +725,9 @@ describe("WP-121 Skin engine runtime, icons, security, and Appearance UI", () =>
     expect(document.documentElement.dataset.skinRunningEffect).toBe("sparkle");
     expect(document.documentElement.dataset.skinDockStyle).toBe("glow");
     expect(document.documentElement.dataset.skinFolderStyle).toBe("badge");
+    expect(document.documentElement.dataset.skinProjectRunningEffect).toBe(
+      "shimmer",
+    );
     expect(useSkinsStore.getState().backgroundMotion).toEqual({
       kind: "petals",
       intensity: 0.6,
@@ -758,6 +762,9 @@ describe("WP-121 Skin engine runtime, icons, security, and Appearance UI", () =>
     expect(document.documentElement.dataset.skinRunningEffect).toBeUndefined();
     expect(document.documentElement.dataset.skinDockStyle).toBeUndefined();
     expect(document.documentElement.dataset.skinFolderStyle).toBeUndefined();
+    expect(
+      document.documentElement.dataset.skinProjectRunningEffect,
+    ).toBeUndefined();
     expect(document.documentElement.dataset.skinBgMotion).toBeUndefined();
     expect(screen.queryByTestId("skin-dynamic-backdrop")).toBeNull();
   });
@@ -809,6 +816,9 @@ describe("WP-121 Skin engine runtime, icons, security, and Appearance UI", () =>
         <span data-testid="remote">
           <ProjectFolderIcon expanded={false} remote />
         </span>
+        <span data-testid="running">
+          <ProjectFolderIcon expanded={false} running />
+        </span>
       </div>,
     );
     expect(
@@ -830,6 +840,16 @@ describe("WP-121 Skin engine runtime, icons, security, and Appearance UI", () =>
         .querySelector("[data-folder-slot]")
         ?.getAttribute("data-folder-slot"),
     ).toBe("folderRemote");
+    // Without a custom folderRunning icon asset, running preserves the closed folder slot & sets data-folder-running.
+    const defaultRunningHost = screen
+      .getByTestId("running")
+      .querySelector("[data-folder-slot]");
+    expect(defaultRunningHost?.getAttribute("data-folder-slot")).toBe(
+      "folderClosed",
+    );
+    expect(defaultRunningHost?.getAttribute("data-folder-running")).toBe(
+      "true",
+    );
 
     const input = makeRichSkinInput("folder-icon-pack");
     input.manifest.icons = {
@@ -837,6 +857,7 @@ describe("WP-121 Skin engine runtime, icons, security, and Appearance UI", () =>
       folderOpen: "assets/icons/folder.svg",
       folderRemote: "assets/icons/folder.svg",
       folderScheduled: "assets/icons/folder.svg",
+      folderRunning: "assets/icons/folder.svg",
     };
     input.assets.push({
       relativePath: "assets/icons/folder.svg",
@@ -863,6 +884,9 @@ describe("WP-121 Skin engine runtime, icons, security, and Appearance UI", () =>
         <span data-testid="remote">
           <ProjectFolderIcon expanded={false} remote />
         </span>
+        <span data-testid="running">
+          <ProjectFolderIcon expanded={false} running />
+        </span>
       </div>,
     );
     for (const slot of [
@@ -870,6 +894,7 @@ describe("WP-121 Skin engine runtime, icons, security, and Appearance UI", () =>
       "folderOpen",
       "folderScheduled",
       "folderRemote",
+      "folderRunning",
     ]) {
       const host = document.querySelector(`[data-folder-slot="${slot}"]`);
       expect(host, slot).not.toBeNull();

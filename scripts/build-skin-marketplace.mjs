@@ -5216,6 +5216,14 @@ function validateManifest(skinId, manifest, sourceDir) {
     ];
     const dockStyles = ["default", "pill", "indicator", "glow", "floating"];
     const folderStyles = ["default", "tinted", "badge", "minimal"];
+    const projectRunningEffects = [
+      "pulse",
+      "bar",
+      "shimmer",
+      "border",
+      "aurora",
+      "minimal",
+    ];
     const effects = manifest.effects;
     if (
       effects.runningEffect &&
@@ -5228,6 +5236,14 @@ function validateManifest(skinId, manifest, sourceDir) {
     }
     if (effects.folderStyle && !folderStyles.includes(effects.folderStyle)) {
       fail(`unsupported effects.folderStyle '${effects.folderStyle}'`);
+    }
+    if (
+      effects.projectRunningEffect &&
+      !projectRunningEffects.includes(effects.projectRunningEffect)
+    ) {
+      fail(
+        `unsupported effects.projectRunningEffect '${effects.projectRunningEffect}'`,
+      );
     }
   }
   const referenced = new Set();

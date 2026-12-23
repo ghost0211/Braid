@@ -152,6 +152,7 @@
   "effects": {
     "runningEffect": "spinner",
     "dockStyle": "indicator",
-    "folderStyle": "minimal"
+    "folderStyle": "minimal",
+    "projectRunningEffect": "bar"
   }
 }

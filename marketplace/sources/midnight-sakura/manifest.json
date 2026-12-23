@@ -97,6 +97,7 @@
   "effects": {
     "runningEffect": "sparkle",
     "dockStyle": "glow",
-    "folderStyle": "tinted"
+    "folderStyle": "tinted",
+    "projectRunningEffect": "shimmer"
   }
 }

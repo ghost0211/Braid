@@ -152,6 +152,7 @@
   "effects": {
     "runningEffect": "wave",
     "dockStyle": "pill",
-    "folderStyle": "tinted"
+    "folderStyle": "tinted",
+    "projectRunningEffect": "shimmer"
   }
 }

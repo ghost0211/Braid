@@ -28,6 +28,7 @@ import {
   DropdownMenu,
   IconButton,
   Input,
+  StatusIcon,
   toast,
 } from "../../components/ui";
 import { type MessageKey, useT } from "../../i18n";
@@ -63,6 +64,7 @@ interface WorkspaceRowMenuProps {
   expanded: boolean;
   hostName?: string;
   activeScheduleCount?: number;
+  runningTaskCount?: number;
   onToggle: (event: MouseEvent<HTMLButtonElement>) => void;
   bulkActions?: readonly BulkMenuAction[];
 }
@@ -105,6 +107,7 @@ export function WorkspaceRowMenu({
   expanded,
   hostName,
   activeScheduleCount = 0,
+  runningTaskCount = 0,
   onToggle,
   bulkActions,
 }: WorkspaceRowMenuProps) {
@@ -143,12 +146,24 @@ export function WorkspaceRowMenu({
 
   const isRemote = Boolean(workspace.sshHostId);
   const hasActiveSchedules = activeScheduleCount > 0;
+  const hasRunningTasks = runningTaskCount > 0;
   const baseTitle = workspace.sshHostId
     ? `${hostName} · ${workspace.path}`
     : workspace.path;
-  const projectTitle = hasActiveSchedules
-    ? `${baseTitle} · ${t("sidebar.workspace.activeSchedulesHint", { count: activeScheduleCount })}`
-    : baseTitle;
+  const titleParts = [baseTitle];
+  if (hasRunningTasks) {
+    titleParts.push(
+      t("sidebar.workspace.runningTasksHint", { count: runningTaskCount }),
+    );
+  }
+  if (hasActiveSchedules) {
+    titleParts.push(
+      t("sidebar.workspace.activeSchedulesHint", {
+        count: activeScheduleCount,
+      }),
+    );
+  }
+  const projectTitle = titleParts.join(" · ");
   const activeTaskCount = tasks.filter(
     (task) =>
       task.workspaceId === workspace.id &&
@@ -408,6 +423,8 @@ export function WorkspaceRowMenu({
             data-pinned={workspace.pinned || undefined}
             data-archived={workspace.archived || undefined}
             data-scheduled={hasActiveSchedules || undefined}
+            data-running={hasRunningTasks || undefined}
+            data-running-count={hasRunningTasks ? runningTaskCount : undefined}
             data-bulk-selected={Boolean(bulkActions) || undefined}
             data-workspace-id={workspace.id}
           >
@@ -422,6 +439,7 @@ export function WorkspaceRowMenu({
               <ProjectFolderIcon
                 expanded={expanded}
                 scheduled={hasActiveSchedules}
+                running={hasRunningTasks}
                 size={14}
               />
               <span className="sidebar-project-name">{workspace.name}</span>
@@ -444,6 +462,22 @@ export function WorkspaceRowMenu({
               {workspace.archived && (
                 <span className="sidebar-archived-tag">
                   {t("common.archived")}
+                </span>
+              )}
+              {hasRunningTasks && (
+                <span
+                  className="sidebar-project-running"
+                  data-testid={`project-running-${workspace.id}`}
+                  title={t("sidebar.workspace.runningTasksHint", {
+                    count: runningTaskCount,
+                  })}
+                >
+                  <StatusIcon status="running" />
+                  {runningTaskCount > 1 && (
+                    <span className="sidebar-project-running-count">
+                      {runningTaskCount}
+                    </span>
+                  )}
                 </span>
               )}
             </button>

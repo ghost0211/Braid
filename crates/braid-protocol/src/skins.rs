@@ -81,6 +81,8 @@ pub enum SkinIconSlot {
     FolderRemote,
     /// Sidebar project folder: workspace with active schedules.
     FolderScheduled,
+    /// Sidebar project folder: workspace with running sessions.
+    FolderRunning,
 }
 
 /// Image sizing behavior for a skin background layer.
@@ -237,6 +239,25 @@ pub enum SkinDockStyle {
     Floating,
 }
 
+/// Visual effect applied to sidebar project rows that have active running sessions.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub enum SkinProjectRunningEffect {
+    /// Soft breathing glow & tinted surface (default).
+    #[default]
+    Pulse,
+    /// Luminous animated vertical bar along the left edge.
+    Bar,
+    /// Diagonal glossy shimmer sweep across the project row.
+    Shimmer,
+    /// Illuminated accent border with gentle breathing halo.
+    Border,
+    /// Drifting multi-stop aurora gradient tint across the row.
+    Aurora,
+    /// Subtle badge & folder tint only (no row animation).
+    Minimal,
+}
+
 /// Optional expressive runtime effects for running indicators, folders, and the left dock.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
@@ -253,6 +274,10 @@ pub struct SkinEffectsConfig {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional = nullable)]
     pub folder_style: Option<SkinFolderStyle>,
+    /// Sidebar project row effect when the project has running sessions.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
+    pub project_running_effect: Option<SkinProjectRunningEffect>,
 }
 
 /// Optional Shiki syntax-highlighting theme IDs for dark and light modes.
@@ -580,6 +605,7 @@ mod tests {
                 running_effect: Some(SkinRunningEffect::Wave),
                 dock_style: Some(SkinDockStyle::Glow),
                 folder_style: Some(SkinFolderStyle::Badge),
+                project_running_effect: Some(SkinProjectRunningEffect::Aurora),
             }),
         };
 
@@ -598,6 +624,7 @@ mod tests {
         assert_eq!(val["effects"]["runningEffect"], "wave");
         assert_eq!(val["effects"]["dockStyle"], "glow");
         assert_eq!(val["effects"]["folderStyle"], "badge");
+        assert_eq!(val["effects"]["projectRunningEffect"], "aurora");
 
         let back: SkinManifest = serde_json::from_value(val).expect("deserialize manifest");
         assert_eq!(back, manifest);
@@ -634,6 +661,14 @@ mod tests {
         assert_eq!(
             serde_json::to_value(SkinDockStyle::Floating).unwrap(),
             "floating"
+        );
+        assert_eq!(
+            serde_json::to_value(SkinProjectRunningEffect::Shimmer).unwrap(),
+            "shimmer"
+        );
+        assert_eq!(
+            serde_json::to_value(SkinIconSlot::FolderRunning).unwrap(),
+            "folderRunning"
         );
 
         let asset = SkinAssetData {

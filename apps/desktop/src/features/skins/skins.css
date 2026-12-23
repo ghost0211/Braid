@@ -1573,6 +1573,192 @@
   opacity: 0.72;
 }
 
+/* 7.2b Active project running effects (customizable via data-skin-project-running-effect) */
+:root .sidebar-project-row[data-running="true"] .sidebar-project-toggle,
+:root .sidebar-scratch-header[data-running="true"] .sidebar-scratch-toggle {
+  color: var(--text-primary);
+}
+
+:root .sidebar-project-row[data-running="true"] .project-folder-icon {
+  color: var(--status-running);
+  opacity: 1;
+  filter: drop-shadow(
+    0 0 4px color-mix(in srgb, var(--status-running) 42%, transparent)
+  );
+}
+
+/* Default / pulse: soft breathing tinted surface & subtle inset ring */
+:root:not([data-skin-project-running-effect])
+  .sidebar-project-row[data-running="true"],
+:root:not([data-skin-project-running-effect])
+  .sidebar-scratch-header[data-running="true"],
+:root[data-skin-project-running-effect="pulse"]
+  .sidebar-project-row[data-running="true"],
+:root[data-skin-project-running-effect="pulse"]
+  .sidebar-scratch-header[data-running="true"] {
+  background: color-mix(in srgb, var(--status-running) 10%, transparent);
+  box-shadow: inset 0 0 0 1px
+    color-mix(in srgb, var(--status-running) 26%, transparent);
+  animation: skin-project-running-pulse 2400ms ease-in-out infinite;
+}
+
+/* bar: luminous animated vertical energy bar along the left edge */
+:root[data-skin-project-running-effect="bar"]
+  .sidebar-project-row[data-running="true"],
+:root[data-skin-project-running-effect="bar"]
+  .sidebar-scratch-header[data-running="true"] {
+  background: linear-gradient(
+    90deg,
+    color-mix(in srgb, var(--status-running) 15%, transparent),
+    transparent 76%
+  );
+}
+
+:root[data-skin-project-running-effect="bar"]
+  .sidebar-project-row[data-running="true"]::before,
+:root[data-skin-project-running-effect="bar"]
+  .sidebar-scratch-header[data-running="true"]::before {
+  content: "";
+  position: absolute;
+  left: 1px;
+  top: 4px;
+  bottom: 4px;
+  width: 3px;
+  border-radius: var(--radius-pill);
+  pointer-events: none;
+  background: linear-gradient(180deg, var(--status-running), var(--accent));
+  box-shadow: 0 0 8px color-mix(in srgb, var(--status-running) 55%, transparent);
+  animation: skin-project-running-bar 1800ms ease-in-out infinite;
+}
+
+/* shimmer: glossy diagonal light sweep gliding across the project row */
+:root[data-skin-project-running-effect="shimmer"]
+  .sidebar-project-row[data-running="true"],
+:root[data-skin-project-running-effect="shimmer"]
+  .sidebar-scratch-header[data-running="true"] {
+  overflow: hidden;
+  background: color-mix(in srgb, var(--status-running) 9%, transparent);
+  box-shadow: inset 0 0 0 1px
+    color-mix(in srgb, var(--status-running) 22%, transparent);
+}
+
+:root[data-skin-project-running-effect="shimmer"]
+  .sidebar-project-row[data-running="true"]::after,
+:root[data-skin-project-running-effect="shimmer"]
+  .sidebar-scratch-header[data-running="true"]::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  background: linear-gradient(
+    105deg,
+    transparent 20%,
+    color-mix(in srgb, var(--status-running) 24%, transparent) 50%,
+    transparent 80%
+  );
+  transform: translateX(-100%);
+  animation: skin-project-running-shimmer 2600ms ease-in-out infinite;
+}
+
+/* border: illuminated accent border with gentle breathing halo */
+:root[data-skin-project-running-effect="border"]
+  .sidebar-project-row[data-running="true"],
+:root[data-skin-project-running-effect="border"]
+  .sidebar-scratch-header[data-running="true"] {
+  background: color-mix(in srgb, var(--status-running) 8%, transparent);
+  box-shadow:
+    inset 0 0 0 1px color-mix(in srgb, var(--status-running) 56%, transparent),
+    0 0 10px color-mix(in srgb, var(--status-running) 20%, transparent);
+  animation: skin-project-running-border 2200ms ease-in-out infinite;
+}
+
+/* aurora: drifting multi-stop translucent gradient across the row */
+:root[data-skin-project-running-effect="aurora"]
+  .sidebar-project-row[data-running="true"],
+:root[data-skin-project-running-effect="aurora"]
+  .sidebar-scratch-header[data-running="true"] {
+  overflow: hidden;
+  background-image: linear-gradient(
+    110deg,
+    color-mix(in srgb, var(--status-running) 16%, transparent) 0%,
+    color-mix(in srgb, var(--accent) 18%, transparent) 50%,
+    color-mix(in srgb, var(--status-done) 14%, transparent) 100%
+  );
+  background-size: 220% 100%;
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 26%, transparent);
+  animation: skin-project-running-aurora 4200ms ease-in-out infinite;
+}
+
+/* minimal: calm row with crisp folder tint & right-side running badge only */
+:root[data-skin-project-running-effect="minimal"]
+  .sidebar-project-row[data-running="true"]
+  .sidebar-project-running,
+:root[data-skin-project-running-effect="minimal"]
+  .sidebar-scratch-header[data-running="true"]
+  .sidebar-project-running {
+  background: transparent;
+  padding: 0 2px;
+}
+
+@keyframes skin-project-running-pulse {
+  0%,
+  100% {
+    background: color-mix(in srgb, var(--status-running) 7%, transparent);
+    box-shadow: inset 0 0 0 1px
+      color-mix(in srgb, var(--status-running) 20%, transparent);
+  }
+  50% {
+    background: color-mix(in srgb, var(--status-running) 16%, transparent);
+    box-shadow: inset 0 0 0 1px
+      color-mix(in srgb, var(--status-running) 42%, transparent);
+  }
+}
+
+@keyframes skin-project-running-bar {
+  0%,
+  100% {
+    opacity: 0.65;
+    transform: scaleY(0.76);
+  }
+  50% {
+    opacity: 1;
+    transform: scaleY(1);
+  }
+}
+
+@keyframes skin-project-running-shimmer {
+  0% {
+    transform: translateX(-100%);
+  }
+  100% {
+    transform: translateX(100%);
+  }
+}
+
+@keyframes skin-project-running-border {
+  0%,
+  100% {
+    box-shadow:
+      inset 0 0 0 1px color-mix(in srgb, var(--status-running) 42%, transparent),
+      0 0 4px color-mix(in srgb, var(--status-running) 12%, transparent);
+  }
+  50% {
+    box-shadow:
+      inset 0 0 0 1px color-mix(in srgb, var(--status-running) 72%, transparent),
+      0 0 12px color-mix(in srgb, var(--status-running) 30%, transparent);
+  }
+}
+
+@keyframes skin-project-running-aurora {
+  0%,
+  100% {
+    background-position: 0% 50%;
+  }
+  50% {
+    background-position: 100% 50%;
+  }
+}
+
 /* 7.3 Left dock rail styles & bottom quota/theme slots */
 .app-rail-quota-slot {
   position: relative;
@@ -1980,6 +2166,22 @@
     animation: none;
     transform: none;
     opacity: 0.45;
+  }
+
+  .sidebar-project-row[data-running="true"],
+  .sidebar-scratch-header[data-running="true"],
+  .sidebar-project-row[data-running="true"]::before,
+  .sidebar-scratch-header[data-running="true"]::before,
+  .sidebar-project-row[data-running="true"]::after,
+  .sidebar-scratch-header[data-running="true"]::after {
+    animation: none;
+  }
+
+  :root[data-skin-project-running-effect="shimmer"]
+    .sidebar-project-row[data-running="true"]::after,
+  :root[data-skin-project-running-effect="shimmer"]
+    .sidebar-scratch-header[data-running="true"]::after {
+    display: none;
   }
 }
 

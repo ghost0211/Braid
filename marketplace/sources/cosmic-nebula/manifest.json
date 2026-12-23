@@ -103,6 +103,7 @@
   "effects": {
     "runningEffect": "orbit",
     "dockStyle": "glow",
-    "folderStyle": "tinted"
+    "folderStyle": "tinted",
+    "projectRunningEffect": "shimmer"
   }
 }

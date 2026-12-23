@@ -154,6 +154,7 @@
   "effects": {
     "runningEffect": "pulse",
     "dockStyle": "indicator",
-    "folderStyle": "minimal"
+    "folderStyle": "minimal",
+    "projectRunningEffect": "bar"
   }
 }

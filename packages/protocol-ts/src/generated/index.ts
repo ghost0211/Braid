@@ -138,6 +138,7 @@ export type { SkinFontFace } from "./SkinFontFace.js";
 export type { SkinIconSlot } from "./SkinIconSlot.js";
 export type { SkinManifest } from "./SkinManifest.js";
 export type { SkinPolarity } from "./SkinPolarity.js";
+export type { SkinProjectRunningEffect } from "./SkinProjectRunningEffect.js";
 export type { SkinRegistryCatalog } from "./SkinRegistryCatalog.js";
 export type { SkinRegistrySource } from "./SkinRegistrySource.js";
 export type { SkinRegistrySourceError } from "./SkinRegistrySourceError.js";

@@ -103,6 +103,7 @@
   "effects": {
     "runningEffect": "sparkle",
     "dockStyle": "floating",
-    "folderStyle": "badge"
+    "folderStyle": "badge",
+    "projectRunningEffect": "border"
   }
 }

@@ -5,6 +5,7 @@ import type {
   SkinDockStyle,
   SkinFolderStyle,
   SkinIconSlot,
+  SkinProjectRunningEffect,
   SkinRunningEffect,
   SkinSettings,
   SkinSummary,
@@ -39,6 +40,7 @@ interface SkinsState {
   runningEffect: SkinRunningEffect;
   dockStyle: SkinDockStyle;
   folderStyle: SkinFolderStyle;
+  projectRunningEffect: SkinProjectRunningEffect;
   backgroundMotion: SkinBackgroundMotion | null;
   loading: boolean;
   ready: boolean;
@@ -86,6 +88,7 @@ export const useSkinsStore = create<SkinsState>((set, get) => {
       runningEffect: applied.runningEffect,
       dockStyle: applied.dockStyle,
       folderStyle: applied.folderStyle,
+      projectRunningEffect: applied.projectRunningEffect,
       backgroundMotion: applied.backgroundMotion,
     });
   }
@@ -101,6 +104,7 @@ export const useSkinsStore = create<SkinsState>((set, get) => {
     runningEffect: "spinner",
     dockStyle: "default",
     folderStyle: "default",
+    projectRunningEffect: "pulse",
     backgroundMotion: null,
     loading: false,
     ready: false,
@@ -205,6 +209,7 @@ export const useSkinsStore = create<SkinsState>((set, get) => {
         runningEffect: applied.runningEffect,
         dockStyle: applied.dockStyle,
         folderStyle: applied.folderStyle,
+        projectRunningEffect: applied.projectRunningEffect,
         backgroundMotion: applied.backgroundMotion,
       }),
 
@@ -222,6 +227,7 @@ export const useSkinsStore = create<SkinsState>((set, get) => {
         runningEffect: "spinner",
         dockStyle: "default",
         folderStyle: "default",
+        projectRunningEffect: "pulse",
         backgroundMotion: null,
         loading: false,
         ready: false,

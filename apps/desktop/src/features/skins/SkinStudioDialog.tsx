@@ -13,6 +13,7 @@ import type {
   SkinIconSlot,
   SkinManifest,
   SkinPolarity,
+  SkinProjectRunningEffect,
   SkinRunningEffect,
   SkinSettings,
   SkinSummary,
@@ -223,6 +224,7 @@ export const ALL_SKIN_ICON_SLOTS: readonly SkinIconSlot[] = [
   "folderOpen",
   "folderRemote",
   "folderScheduled",
+  "folderRunning",
 ] as const;
 
 const BG_LAYERS: ReadonlyArray<{ key: BgLayerKey; labelKey: MessageKey }> = [
@@ -258,6 +260,7 @@ interface StudioDraft {
   runningEffect: SkinRunningEffect;
   dockStyle: SkinDockStyle;
   folderStyle: SkinFolderStyle;
+  projectRunningEffect: SkinProjectRunningEffect;
   motionKind: SkinBackgroundMotionKind;
   motionIntensity: number;
   motionSpeed: number;
@@ -334,6 +337,7 @@ function createInitialDraft(
       runningEffect: "spinner",
       dockStyle: "default",
       folderStyle: "default",
+      projectRunningEffect: "pulse",
       motionKind: "none",
       motionIntensity: 0.5,
       motionSpeed: 1,
@@ -384,6 +388,7 @@ function createInitialDraft(
     runningEffect: m.effects?.runningEffect ?? "spinner",
     dockStyle: m.effects?.dockStyle ?? "default",
     folderStyle: m.effects?.folderStyle ?? "default",
+    projectRunningEffect: m.effects?.projectRunningEffect ?? "pulse",
     motionKind: m.background?.motion?.kind ?? "none",
     motionIntensity: m.background?.motion?.intensity ?? 0.5,
     motionSpeed: m.background?.motion?.speed ?? 1,
@@ -453,12 +458,14 @@ function buildManifestFromDraft(draft: StudioDraft): SkinManifest {
   const hasEffects =
     draft.runningEffect !== "spinner" ||
     draft.dockStyle !== "default" ||
-    draft.folderStyle !== "default";
+    draft.folderStyle !== "default" ||
+    draft.projectRunningEffect !== "pulse";
   const effects = hasEffects
     ? {
         runningEffect: draft.runningEffect,
         dockStyle: draft.dockStyle,
         folderStyle: draft.folderStyle,
+        projectRunningEffect: draft.projectRunningEffect,
       }
     : null;
 
@@ -1244,6 +1251,19 @@ export function SkinStudioDialog({
     [t],
   );
 
+  const projectRunningEffectOptions = useMemo(
+    () =>
+      ["pulse", "bar", "shimmer", "border", "aurora", "minimal"].map(
+        (value) => ({
+          value,
+          label: t(
+            `skins.studio.effects.projectRunning.${value}` as MessageKey,
+          ),
+        }),
+      ),
+    [t],
+  );
+
   const motionKindOptions = useMemo(
     () =>
       ["none", "aurora", "particles", "petals", "grid", "ripples"].map(
@@ -2025,6 +2045,23 @@ export function SkinStudioDialog({
                           setDraft((prev) => ({
                             ...prev,
                             folderStyle: value as SkinFolderStyle,
+                          }))
+                        }
+                      />
+                    </div>
+                    <div className="skin-studio-field">
+                      <span className="skin-studio-label">
+                        {t("skins.studio.effects.projectRunningLabel")}
+                      </span>
+                      <Select
+                        label={t("skins.studio.effects.projectRunningLabel")}
+                        value={draft.projectRunningEffect}
+                        options={projectRunningEffectOptions}
+                        onValueChange={(value) =>
+                          setDraft((prev) => ({
+                            ...prev,
+                            projectRunningEffect:
+                              value as SkinProjectRunningEffect,
                           }))
                         }
                       />

@@ -530,3 +530,70 @@ test("switches project folder icon to clock variants only when the project has e
   expect(iconKind("ws-scheduled")).toBe("closed");
   expect(projectToggle("ws-scheduled").title).toBe(scheduledWs.path);
 });
+
+test("highlights projects with running sessions even when collapsed and clears effect once sessions complete", () => {
+  const activeWs = makeWorkspace({ id: "ws-active", name: "运行中项目" });
+  const idleWs = makeWorkspace({ id: "ws-idle", name: "空闲项目" });
+
+  useWorkspacesStore.setState({
+    workspaces: [activeWs, idleWs],
+    activeWorkspaceId: "ws-active",
+  });
+  useTasksStore.setState({
+    tasks: [
+      makeTask({
+        id: "task-run-1",
+        workspaceId: "ws-active",
+        status: "running",
+      }),
+      makeTask({
+        id: "task-run-2",
+        workspaceId: "ws-active",
+        status: "starting",
+      }),
+      makeTask({
+        id: "task-done-1",
+        workspaceId: "ws-idle",
+        status: "idle",
+      }),
+    ],
+  });
+
+  render(
+    <TooltipProvider>
+      <Sidebar />
+      <ToastViewport />
+    </TooltipProvider>,
+  );
+
+  // Collapse the active project -> running effect and count badge stay clearly visible!
+  fireEvent.click(projectToggle("ws-active"));
+  expect(projectToggle("ws-active").getAttribute("aria-expanded")).toBe(
+    "false",
+  );
+
+  const activeRow = document.querySelector<HTMLElement>(
+    '.sidebar-project-row[data-workspace-id="ws-active"]',
+  );
+  const idleRow = document.querySelector<HTMLElement>(
+    '.sidebar-project-row[data-workspace-id="ws-idle"]',
+  );
+  expect(activeRow?.dataset.running).toBe("true");
+  expect(activeRow?.dataset.runningCount).toBe("2");
+  expect(idleRow?.dataset.running).toBeUndefined();
+
+  const runningBadge = screen.getByTestId("project-running-ws-active");
+  expect(runningBadge.textContent).toContain("2");
+  expect(projectToggle("ws-active").title).toContain("2 个会话正在运行");
+
+  // Completing all running sessions removes the running highlight immediately.
+  act(() => {
+    useTasksStore.setState({
+      tasks: useTasksStore
+        .getState()
+        .tasks.map((task) => ({ ...task, status: "idle" })),
+    });
+  });
+  expect(activeRow?.dataset.running).toBeUndefined();
+  expect(screen.queryByTestId("project-running-ws-active")).toBeNull();
+});

@@ -104,6 +104,7 @@
   "effects": {
     "runningEffect": "orbit",
     "dockStyle": "indicator",
-    "folderStyle": "minimal"
+    "folderStyle": "minimal",
+    "projectRunningEffect": "aurora"
   }
 }

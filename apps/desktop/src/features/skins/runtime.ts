@@ -6,6 +6,7 @@ import type {
   SkinDockStyle,
   SkinFolderStyle,
   SkinIconSlot,
+  SkinProjectRunningEffect,
   SkinRunningEffect,
 } from "@braid/protocol-ts";
 import { api } from "../../lib/ipc";
@@ -37,16 +38,18 @@ export interface AppliedSkinRuntimeState {
   runningEffect: SkinRunningEffect;
   dockStyle: SkinDockStyle;
   folderStyle: SkinFolderStyle;
+  projectRunningEffect: SkinProjectRunningEffect;
   backgroundMotion: SkinBackgroundMotion | null;
 }
 
 const DEFAULT_RUNTIME_EFFECTS: Pick<
   AppliedSkinRuntimeState,
-  "runningEffect" | "dockStyle" | "folderStyle"
+  "runningEffect" | "dockStyle" | "folderStyle" | "projectRunningEffect"
 > = {
   runningEffect: "spinner",
   dockStyle: "default",
   folderStyle: "default",
+  projectRunningEffect: "pulse",
 };
 
 function clampNumber(
@@ -74,7 +77,11 @@ function buildAppliedState(
   detail: SkinDetail | null,
   base: Omit<
     AppliedSkinRuntimeState,
-    "runningEffect" | "dockStyle" | "folderStyle" | "backgroundMotion"
+    | "runningEffect"
+    | "dockStyle"
+    | "folderStyle"
+    | "projectRunningEffect"
+    | "backgroundMotion"
   >,
 ): AppliedSkinRuntimeState {
   const effects = detail?.manifest.effects;
@@ -85,6 +92,9 @@ function buildAppliedState(
       effects?.runningEffect ?? DEFAULT_RUNTIME_EFFECTS.runningEffect,
     dockStyle: effects?.dockStyle ?? DEFAULT_RUNTIME_EFFECTS.dockStyle,
     folderStyle: effects?.folderStyle ?? DEFAULT_RUNTIME_EFFECTS.folderStyle,
+    projectRunningEffect:
+      effects?.projectRunningEffect ??
+      DEFAULT_RUNTIME_EFFECTS.projectRunningEffect,
     backgroundMotion: resolveBackgroundMotion(bg?.motion),
   };
 }
@@ -245,6 +255,7 @@ function clearSkinDomAttributes(root: HTMLElement) {
   delete root.dataset.skinRunningEffect;
   delete root.dataset.skinDockStyle;
   delete root.dataset.skinFolderStyle;
+  delete root.dataset.skinProjectRunningEffect;
   delete root.dataset.skinBgMotion;
 }
 
@@ -431,6 +442,9 @@ function renderActiveSkinToDom(): AppliedSkinRuntimeState {
   }
   if (effects?.folderStyle) {
     root.dataset.skinFolderStyle = effects.folderStyle;
+  }
+  if (effects?.projectRunningEffect) {
+    root.dataset.skinProjectRunningEffect = effects.projectRunningEffect;
   }
   const resolvedMotion = resolveBackgroundMotion(bg?.motion);
   if (resolvedMotion) {

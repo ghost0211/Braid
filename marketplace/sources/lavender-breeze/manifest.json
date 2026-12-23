@@ -152,6 +152,7 @@
   "effects": {
     "runningEffect": "pulse",
     "dockStyle": "floating",
-    "folderStyle": "badge"
+    "folderStyle": "badge",
+    "projectRunningEffect": "aurora"
   }
 }
