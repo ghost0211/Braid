@@ -10,6 +10,27 @@
   margin-top: 16px;
 }
 
+.handoff-mode-banner {
+  margin-top: 12px;
+  padding: 7px 10px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-control);
+  font-size: var(--text-sm);
+  line-height: 1.45;
+}
+
+.handoff-mode-banner[data-mode="continue"] {
+  border-color: color-mix(in srgb, var(--accent) 35%, var(--border));
+  background: color-mix(in srgb, var(--accent) 9%, var(--bg-subtle));
+  color: var(--text-primary);
+}
+
+.handoff-mode-banner[data-mode="quota"] {
+  border-color: color-mix(in srgb, var(--status-approval) 45%, var(--border));
+  background: var(--status-approval-bg);
+  color: var(--status-approval-text);
+}
+
 .handoff-options {
   display: grid;
   grid-template-columns: repeat(4, minmax(0, 1fr));

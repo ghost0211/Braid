@@ -2054,6 +2054,40 @@ export const en: Record<MessageKey, string> = {
   "conversation.subagent.expandAria": "Expand subagent details",
   "conversation.subagent.collapseAria": "Collapse subagent details",
   "conversation.subagent.runningHint": "Running subagent…",
+  "conversation.continuation.aria": "Long session continuation suggestion",
+  "conversation.continuation.bannerContext":
+    "Context is at {percent}% · Start a fresh session with key notes to keep speed and accuracy",
+  "conversation.continuation.bannerTurns":
+    "{count} turns in this session · Summarize key notes into a clean session to continue",
+  "conversation.continuation.bannerStale":
+    "{count} turns and {hours}h since the last message · Summarize key notes to resume cleanly",
+  "conversation.continuation.actionContinue": "Summarize & Continue",
+  "conversation.continuation.actionDismiss": "Dismiss",
+  "conversation.continuation.titleSuffix": "· Cont.",
+  "conversation.continuation.dialogTitle": "Summarize & Continue Session",
+  "conversation.continuation.dialogDesc":
+    'Build a compact summary from "{title}" and continue cleanly with the same agent and directory.',
+  "conversation.continuation.dialogBanner":
+    "Preset: Same-agent compact continuation — keeps goal, constraints, recent 5 turns, plan, diff, and open issues.",
+  "conversation.continuation.dialogSubmit": "Continue in New Session",
+  "conversation.continuation.defaultNote":
+    "This is a compact continuation of a long session with the same agent. Please continue seamlessly from the summary above.",
+  "conversation.quotaHandoff.aria": "Quota exhaustion handoff suggestion",
+  "conversation.quotaHandoff.bannerError":
+    "{provider} hit a rate or quota limit · Hand off seamlessly to another ready agent",
+  "conversation.quotaHandoff.bannerErrorRpc":
+    "{provider} quota exhausted ({code}) · Hand off seamlessly to another ready agent",
+  "conversation.quotaHandoff.bannerLowQuota":
+    "{provider} has only {percent}% quota left · Consider handing off to another ready agent",
+  "conversation.quotaHandoff.handoffTo": "Continue with {provider}",
+  "conversation.quotaHandoff.chooseOther": "Choose another agent…",
+  "conversation.quotaHandoff.dismiss": "Dismiss quota handoff notice",
+  "conversation.quotaHandoff.dialogTitle": "Hand Off Due to Quota Limit",
+  "conversation.quotaHandoff.dialogBanner":
+    "Preset: Quota handoff from {provider} — carries portable context and changes so the next agent can resume seamlessly.",
+  "conversation.quotaHandoff.dialogSubmit": "Hand Off & Continue",
+  "conversation.quotaHandoff.defaultNote":
+    "Handed off due to quota/rate limit on the previous model. Please continue seamlessly from the current progress.",
 
   // Changes, Files, Info, Review, Worktree
   "changes.kind.added": "Added",

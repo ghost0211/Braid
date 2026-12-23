@@ -1952,6 +1952,40 @@ export const zhCN = {
   "conversation.subagent.expandAria": "展开子代理详情",
   "conversation.subagent.collapseAria": "收起子代理详情",
   "conversation.subagent.runningHint": "正在执行子代理…",
+  "conversation.continuation.aria": "长会话续开建议",
+  "conversation.continuation.bannerContext":
+    "上下文已用 {percent}% · 建议携带要点新开会话以保持速度与准确度",
+  "conversation.continuation.bannerTurns":
+    "当前会话已累计 {count} 轮 · 建议总结要点新开会话继续",
+  "conversation.continuation.bannerStale":
+    "已有 {count} 轮对话且距上次消息已 {hours} 小时 · 建议总结要点轻装续聊",
+  "conversation.continuation.actionContinue": "一键总结续开",
+  "conversation.continuation.actionDismiss": "暂不提示",
+  "conversation.continuation.titleSuffix": "· 续",
+  "conversation.continuation.dialogTitle": "总结要点并续开会话",
+  "conversation.continuation.dialogDesc":
+    "基于「{title}」生成紧凑交接摘要，锁定原 Agent 与目录以新会话轻装继续。",
+  "conversation.continuation.dialogBanner":
+    "已预设「同 Agent 紧凑续开」：保留原始目标、追加约束、近 5 轮要点、计划、Diff 与未决问题。",
+  "conversation.continuation.dialogSubmit": "续开并打开",
+  "conversation.continuation.defaultNote":
+    "这是长会话的同 Agent 紧凑续开，请基于以上要点无缝继续推进。",
+  "conversation.quotaHandoff.aria": "额度耗尽转交建议",
+  "conversation.quotaHandoff.bannerError":
+    "{provider} 已命中限额/配额错误 · 可无缝转交给其他就绪 Agent 继续",
+  "conversation.quotaHandoff.bannerErrorRpc":
+    "{provider} 配额已耗尽（{code}）· 可无缝转交给其他就绪 Agent 继续",
+  "conversation.quotaHandoff.bannerLowQuota":
+    "{provider} 剩余额度仅 {percent}% · 建议提前转交给其他就绪 Agent 继续",
+  "conversation.quotaHandoff.handoffTo": "转交给 {provider} 继续",
+  "conversation.quotaHandoff.chooseOther": "选择其他 Agent…",
+  "conversation.quotaHandoff.dismiss": "关闭限额转交提示",
+  "conversation.quotaHandoff.dialogTitle": "因限额转交给其他 Agent",
+  "conversation.quotaHandoff.dialogBanner":
+    "已预设「额度耗尽转交」：来自 {provider}，将携带完整便携上下文与改动无缝接续。",
+  "conversation.quotaHandoff.dialogSubmit": "转交并继续",
+  "conversation.quotaHandoff.defaultNote":
+    "因原模型限额转交，请从当前进度无缝继续。",
 
   // Changes, Files, Info, Review, Worktree
   "changes.kind.added": "新增",

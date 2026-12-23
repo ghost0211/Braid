@@ -7,7 +7,7 @@ use std::path::Path;
 use braid_git::{DiffTarget, Git};
 use braid_protocol::{
     ContentBlock, FileChangeKind, FileLocation, HandoffPreview, HandoffSections, PlanEntry,
-    PlanStatus, Task, TaskEvent, ToolKind, ToolOutput, ToolStatus, Workspace,
+    PlanStatus, StopReason, Task, TaskEvent, ToolKind, ToolOutput, ToolStatus, Workspace,
 };
 use braid_store::Store;
 use tracing::warn;
@@ -27,15 +27,37 @@ const MAX_CONSTRAINTS: usize = 30;
 const RECENT_TURNS_LIMIT: usize = 5;
 const MAX_TURN_USER_CHARS: usize = 240;
 const MAX_TURN_AGENT_CHARS: usize = 320;
-const MAX_TEST_OUTPUT_CHARS: usize = 600;
+const MAX_TEST_OUTPUT_CHARS: usize = 800;
 const MAX_TOOL_HISTORY_ITEMS: usize = 40;
 const MAX_TOOL_LINE_CHARS: usize = 160;
 const MAX_OPEN_ISSUES: usize = 15;
 const MAX_RECENT_ERRORS: usize = 5;
 const MAX_FAILED_TOOLS_IN_ISSUES: usize = 3;
 
+fn strip_handoff_suffixes(raw: &str) -> &str {
+    let mut current = raw.trim();
+    loop {
+        if let Some(base) = current.strip_suffix(" · 转交") {
+            current = base.trim_end();
+        } else if let Some(base) = current.strip_suffix(" · 续") {
+            current = base.trim_end();
+        } else {
+            break;
+        }
+    }
+    if current.is_empty() {
+        raw.trim()
+    } else {
+        current
+    }
+}
+
+fn format_derived_title(raw: &str, suffix: &str) -> String {
+    format!("{} · {suffix}", strip_handoff_suffixes(raw))
+}
+
 pub(crate) fn title(source: &Task) -> String {
-    format!("{} · 转交", source.title)
+    format_derived_title(&source.title, "转交")
 }
 
 pub(crate) fn can_create_worktree(workspace: &Workspace, git: Option<&Git>) -> bool {
@@ -122,16 +144,23 @@ struct ToolRecord {
     exit_code: Option<i32>,
 }
 
+#[derive(Debug)]
+struct ConstraintRecord {
+    text: String,
+    is_steered: bool,
+}
+
 #[derive(Debug, Default)]
 struct HistoryCollector {
     goal: Option<String>,
     goal_key: Option<String>,
     turns: Vec<TurnRecord>,
-    constraints: Vec<String>,
-    constraint_keys: HashSet<String>,
+    constraints: Vec<ConstraintRecord>,
+    constraint_index: HashMap<String, usize>,
     plan: Vec<PlanEntry>,
     latest_reply: String,
     pending: HashMap<String, String>,
+    pending_order: Vec<String>,
     tools: Vec<ToolRecord>,
     tool_index: HashMap<String, usize>,
     errors: Vec<String>,
@@ -158,7 +187,7 @@ impl HistoryCollector {
                     }
                     self.goal = Some(text);
                 } else {
-                    self.push_constraint(trimmed);
+                    self.push_constraint(trimmed, false);
                 }
             }
             TaskEvent::TurnSteered { text } => {
@@ -170,12 +199,15 @@ impl HistoryCollector {
                     turn.steered
                         .push(truncate_chars(trimmed, MAX_TURN_USER_CHARS));
                 }
-                self.push_constraint(trimmed);
+                self.push_constraint(trimmed, true);
             }
             TaskEvent::PlanUpdated { entries } => {
                 self.plan = entries;
             }
             TaskEvent::MessageDelta { item_id, text } => {
+                if !self.pending.contains_key(&item_id) {
+                    self.pending_order.push(item_id.clone());
+                }
                 append_excerpt(
                     self.pending.entry(item_id).or_default(),
                     &text,
@@ -183,6 +215,7 @@ impl HistoryCollector {
                 );
             }
             TaskEvent::MessageDone { item_id } => {
+                self.pending_order.retain(|existing| existing != &item_id);
                 if let Some(text) = self
                     .pending
                     .remove(&item_id)
@@ -194,8 +227,9 @@ impl HistoryCollector {
                     self.latest_reply = text;
                 }
             }
-            TaskEvent::TurnCompleted { .. } => {
-                self.pending.clear();
+            TaskEvent::TurnCompleted { stop_reason, .. } => {
+                let interrupted = matches!(stop_reason, StopReason::Error | StopReason::Cancelled);
+                self.flush_pending(interrupted);
             }
             TaskEvent::ToolCallStarted {
                 item_id,
@@ -281,10 +315,13 @@ impl HistoryCollector {
                     }
                 }
             }
-            TaskEvent::Error { message, .. } => {
-                let cleaned = compact_single_line(&message, 240);
+            TaskEvent::Error { message, raw, .. } => {
+                let mut cleaned = compact_single_line(&message, 240);
                 if cleaned.is_empty() {
                     return;
+                }
+                if let Some(tag) = quota_error_tag(raw.as_deref(), &cleaned) {
+                    cleaned = format!("{cleaned} {tag}");
                 }
                 let key = normalize_dedup_key(&cleaned);
                 if self.error_keys.insert(key) {
@@ -298,7 +335,32 @@ impl HistoryCollector {
         }
     }
 
-    fn push_constraint(&mut self, text: &str) {
+    fn flush_pending(&mut self, interrupted: bool) {
+        let mut latest_pending: Option<String> = None;
+        for item_id in self.pending_order.drain(..) {
+            if let Some(text) = self
+                .pending
+                .remove(&item_id)
+                .filter(|value| !value.trim().is_empty())
+            {
+                latest_pending = Some(text);
+            }
+        }
+        self.pending.clear();
+        let Some(mut text) = latest_pending else {
+            return;
+        };
+        if interrupted {
+            let trimmed = text.trim_end();
+            text = format!("{trimmed}（输出因中断截断）");
+        }
+        if let Some(turn) = self.turns.last_mut() {
+            turn.agent_reply.clone_from(&text);
+        }
+        self.latest_reply = text;
+    }
+
+    fn push_constraint(&mut self, text: &str, is_steered: bool) {
         let trimmed = text.trim();
         if trimmed.is_empty() {
             return;
@@ -308,17 +370,29 @@ impl HistoryCollector {
         if self.goal_key.as_deref() == Some(key.as_str()) {
             return;
         }
-        if self.constraint_keys.insert(key) {
-            self.constraints.push(excerpt);
+        if let Some(&idx) = self.constraint_index.get(&key) {
+            if is_steered {
+                self.constraints[idx].is_steered = true;
+            }
+            return;
         }
+        let idx = self.constraints.len();
+        self.constraint_index.insert(key, idx);
+        self.constraints.push(ConstraintRecord {
+            text: excerpt,
+            is_steered,
+        });
     }
 
     fn finish(
-        self,
+        mut self,
         fallback_title: &str,
         diff_section: Option<String>,
         diff_summary_block: Option<String>,
     ) -> (String, HandoffSections) {
+        // Retain partial streaming output if the session ended abruptly without TurnCompleted.
+        self.flush_pending(true);
+
         let goal_text = self
             .goal
             .as_deref()
@@ -326,11 +400,7 @@ impl HistoryCollector {
             .filter(|goal| !goal.is_empty())
             .unwrap_or(fallback_title);
 
-        let user_constraints = if self.constraints.len() > MAX_CONSTRAINTS {
-            self.constraints[self.constraints.len() - MAX_CONSTRAINTS..].to_vec()
-        } else {
-            self.constraints
-        };
+        let user_constraints = select_constraints(&self.constraints, MAX_CONSTRAINTS);
 
         let recent_turns = build_recent_turns(&self.turns);
         let plan_section = build_plan_section(&self.plan);
@@ -359,6 +429,11 @@ impl HistoryCollector {
                 "\n最近一次 Agent 回复\n\n{}",
                 self.latest_reply.trim()
             );
+        }
+        if self.turns.len() > 1 && !recent_turns.is_empty() {
+            summary.push_str("\n## 最近 5 轮对话摘要\n\n");
+            summary.push_str(&recent_turns.join("\n\n"));
+            summary.push('\n');
         }
         if let Some(test_result) = &latest_test_result {
             let _ = writeln!(summary, "\n## 最近一次测试结果\n\n{test_result}");
@@ -469,25 +544,72 @@ fn build_recent_turns(turns: &[TurnRecord]) -> Vec<String> {
         .collect()
 }
 
-fn build_latest_test_result(tools: &[ToolRecord]) -> Option<String> {
-    let candidate = tools
-        .iter()
-        .rev()
-        .find(|record| {
-            is_test_or_check_tool(record)
-                && matches!(record.status, ToolStatus::Completed | ToolStatus::Failed)
-        })
-        .or_else(|| {
-            tools
-                .iter()
-                .rev()
-                .find(|record| is_test_or_check_tool(record))
-        })?;
+fn select_constraints(records: &[ConstraintRecord], max_items: usize) -> Vec<String> {
+    if records.len() <= max_items {
+        return records.iter().map(|record| record.text.clone()).collect();
+    }
+    let mut keep = vec![false; records.len()];
+    let mut remaining = max_items;
 
-    let command = format_tool_descriptor(candidate, 180);
-    let failed = matches!(candidate.status, ToolStatus::Failed)
-        || candidate.exit_code.is_some_and(|code| code != 0);
-    let status_label = match candidate.status {
+    // Prioritize mid-turn steered constraints from newest to oldest so long sessions
+    // never evict critical guardrails stated earlier in the conversation.
+    for (idx, record) in records.iter().enumerate().rev() {
+        if record.is_steered && remaining > 0 {
+            keep[idx] = true;
+            remaining -= 1;
+        }
+    }
+    for (idx, record) in records.iter().enumerate().rev() {
+        if !record.is_steered && remaining > 0 {
+            keep[idx] = true;
+            remaining -= 1;
+        }
+    }
+
+    records
+        .iter()
+        .enumerate()
+        .filter(|(idx, _)| keep[*idx])
+        .map(|(_, record)| record.text.clone())
+        .collect()
+}
+
+fn quota_error_tag(raw: Option<&str>, message: &str) -> Option<&'static str> {
+    let raw = raw?.trim();
+    if raw.is_empty() {
+        return None;
+    }
+    let parsed = serde_json::from_str::<serde_json::Value>(raw).ok()?;
+    let is_quota_code = parsed
+        .get("code")
+        .and_then(|value| value.as_str())
+        .is_some_and(|code| code == "quota_exhausted");
+    let is_rpc_32003 = parsed
+        .get("rpcCode")
+        .and_then(|value| value.as_i64())
+        .is_some_and(|code| code == -32003);
+    if !is_quota_code && !is_rpc_32003 {
+        return None;
+    }
+    let lower = message.to_lowercase();
+    let mentions_quota = lower.contains("quota_exhausted") || lower.contains("-32003");
+    if mentions_quota {
+        None
+    } else if is_rpc_32003 {
+        Some("[quota_exhausted / -32003]")
+    } else {
+        Some("[quota_exhausted]")
+    }
+}
+
+fn is_failed_tool(record: &ToolRecord) -> bool {
+    matches!(record.status, ToolStatus::Failed) || record.exit_code.is_some_and(|code| code != 0)
+}
+
+fn format_test_tool_block(record: &ToolRecord) -> String {
+    let command = format_tool_descriptor(record, 180);
+    let failed = is_failed_tool(record);
+    let status_label = match record.status {
         ToolStatus::Failed => "失败",
         ToolStatus::Completed if failed => "失败",
         ToolStatus::Completed => "通过",
@@ -496,10 +618,10 @@ fn build_latest_test_result(tools: &[ToolRecord]) -> Option<String> {
     };
 
     let mut out = format!("命令：{command}\n状态：{status_label}");
-    if let Some(code) = candidate.exit_code {
+    if let Some(code) = record.exit_code {
         let _ = write!(out, "（exit {code}）");
     }
-    if let Some(output) = candidate
+    if let Some(output) = record
         .output_summary
         .as_deref()
         .map(str::trim)
@@ -508,6 +630,52 @@ fn build_latest_test_result(tools: &[ToolRecord]) -> Option<String> {
         let fence = markdown_fence(output);
         let _ = write!(out, "\n\n{fence}text\n{output}\n{fence}");
     }
+    out
+}
+
+fn build_latest_test_result(tools: &[ToolRecord]) -> Option<String> {
+    let (candidate_idx, candidate) = tools
+        .iter()
+        .enumerate()
+        .rev()
+        .find(|(_, record)| {
+            is_test_or_check_tool(record)
+                && matches!(record.status, ToolStatus::Completed | ToolStatus::Failed)
+        })
+        .or_else(|| {
+            tools
+                .iter()
+                .enumerate()
+                .rev()
+                .find(|(_, record)| is_test_or_check_tool(record))
+        })?;
+
+    let mut out = format_test_tool_block(candidate);
+
+    // When the latest test/check command passed, also preserve the most recent
+    // unresolved failed test output from a different command (e.g. cargo test failed,
+    // then pnpm lint ran and passed).
+    if !is_failed_tool(candidate) {
+        let mut passed_commands = HashSet::new();
+        for record in tools[..=candidate_idx].iter().rev() {
+            if !is_test_or_check_tool(record)
+                || !matches!(record.status, ToolStatus::Completed | ToolStatus::Failed)
+            {
+                continue;
+            }
+            let cmd_key = normalize_dedup_key(&format_tool_descriptor(record, 180)).to_lowercase();
+            if is_failed_tool(record) {
+                if !passed_commands.contains(&cmd_key) {
+                    out.push_str("\n\n最近未修复失败测试：\n");
+                    out.push_str(&format_test_tool_block(record));
+                    break;
+                }
+            } else {
+                passed_commands.insert(cmd_key);
+            }
+        }
+    }
+
     Some(out)
 }
 
@@ -1230,5 +1398,221 @@ mod tests {
         assert!(sections.tool_history.is_none());
         assert!(summary.contains("空白任务标题"));
         assert!(summary.contains("暂无已完成的 Agent 回复。"));
+    }
+
+    #[test]
+    fn preserves_steered_constraints_partial_output_and_quota_error_in_long_sessions() {
+        let mut collector = HistoryCollector::default();
+        for turn in 1..=42 {
+            let turn_id = format!("t-{turn}");
+            collector.push(TaskEvent::TurnStarted {
+                turn_id: turn_id.clone(),
+                content: text_blocks(&format!("第 {turn} 轮需求说明")),
+            });
+            if turn == 2 {
+                collector.push(TaskEvent::TurnSteered {
+                    text: "必须保持零契约变更，绝不修改 SQLite".into(),
+                });
+            }
+            if turn == 5 {
+                // Re-stating an earlier prompt as TurnSteered upgrades its priority.
+                collector.push(TaskEvent::TurnSteered {
+                    text: "第 3 轮需求说明".into(),
+                });
+            }
+            if turn < 42 {
+                let item_id = format!("m-{turn}");
+                collector.push(TaskEvent::MessageDelta {
+                    item_id: item_id.clone(),
+                    text: format!("第 {turn} 轮完成。"),
+                });
+                collector.push(TaskEvent::MessageDone { item_id });
+                collector.push(TaskEvent::TurnCompleted {
+                    turn_id,
+                    stop_reason: StopReason::EndTurn,
+                    usage: None,
+                    duration_ms: 5,
+                });
+            } else {
+                // Simulate mid-stream interruption from OpenCode -32003 quota exhaustion.
+                collector.push(TaskEvent::MessageDelta {
+                    item_id: "m-42".into(),
+                    text: "正在修复最后一个边界用例".into(),
+                });
+                collector.push(TaskEvent::Error {
+                    message: "配额已耗尽".into(),
+                    recoverable: true,
+                    raw: Some(
+                        json!({
+                            "code": "quota_exhausted",
+                            "rpcCode": -32003,
+                            "message": "Monthly quota exceeded"
+                        })
+                        .to_string(),
+                    ),
+                });
+                collector.push(TaskEvent::TurnCompleted {
+                    turn_id,
+                    stop_reason: StopReason::Error,
+                    usage: None,
+                    duration_ms: 8,
+                });
+            }
+        }
+
+        let (summary, sections) = collector.finish("长会话测试", None, None);
+
+        // Capped at MAX_CONSTRAINTS (30), but early steered constraints stay in chronological order.
+        assert_eq!(sections.user_constraints.len(), 30);
+        assert!(
+            sections
+                .user_constraints
+                .iter()
+                .any(|item| item == "必须保持零契约变更，绝不修改 SQLite")
+        );
+        assert!(
+            sections
+                .user_constraints
+                .iter()
+                .any(|item| item == "第 3 轮需求说明")
+        );
+        assert_eq!(
+            sections.user_constraints[0],
+            "必须保持零契约变更，绝不修改 SQLite"
+        );
+        assert_eq!(sections.user_constraints[1], "第 3 轮需求说明");
+        assert_eq!(
+            sections.user_constraints.last().unwrap(),
+            "第 42 轮需求说明"
+        );
+
+        // Recent 5 turns include turn 38..=42 and keep interrupted partial reply.
+        assert_eq!(sections.recent_turns.len(), 5);
+        assert!(sections.recent_turns[0].contains("第 38 轮"));
+        assert!(sections.recent_turns[4].contains("第 42 轮"));
+        assert!(sections.recent_turns[4].contains("正在修复最后一个边界用例（输出因中断截断）"));
+
+        // Structured quota_exhausted / -32003 error tag is preserved in open issues.
+        assert!(
+            sections
+                .open_issues
+                .iter()
+                .any(|issue| issue.contains("quota_exhausted") && issue.contains("-32003"))
+        );
+
+        // Fallback summary also carries recent 5 turns and partial reply.
+        assert!(summary.contains("## 最近 5 轮对话摘要"));
+        assert!(summary.contains("第 38 轮"));
+        assert!(summary.contains("正在修复最后一个边界用例（输出因中断截断）"));
+    }
+
+    #[test]
+    fn keeps_unresolved_failed_test_output_when_other_check_passes_later() {
+        let mut collector = HistoryCollector::default();
+        collector.push(TaskEvent::ToolCallStarted {
+            item_id: "t-old-pass".into(),
+            kind: ToolKind::Execute,
+            title: "Run cargo test -p braid-protocol".into(),
+            input: None,
+            locations: vec![],
+            parent_item_id: None,
+        });
+        collector.push(TaskEvent::ToolCallUpdated {
+            item_id: "t-old-pass".into(),
+            status: ToolStatus::Failed,
+            title: None,
+            output: Some(ToolOutput::Terminal {
+                output: "stale failure".into(),
+                exit_code: Some(101),
+            }),
+            locations: None,
+        });
+        collector.push(TaskEvent::ToolCallStarted {
+            item_id: "t-fixed".into(),
+            kind: ToolKind::Execute,
+            title: "Run cargo test -p braid-protocol".into(),
+            input: None,
+            locations: vec![],
+            parent_item_id: None,
+        });
+        collector.push(TaskEvent::ToolCallUpdated {
+            item_id: "t-fixed".into(),
+            status: ToolStatus::Completed,
+            title: None,
+            output: Some(ToolOutput::Terminal {
+                output: "test result: ok".into(),
+                exit_code: Some(0),
+            }),
+            locations: None,
+        });
+
+        let (_, fixed_sections) = collector.finish("已修复", None, None);
+        let fixed_result = fixed_sections.latest_test_result.as_deref().unwrap();
+        assert!(fixed_result.contains("状态：通过"));
+        assert!(!fixed_result.contains("stale failure"));
+
+        // Different command fails and then another check passes -> unresolved failure stays visible.
+        let mut collector = HistoryCollector::default();
+        collector.push(TaskEvent::ToolCallStarted {
+            item_id: "t-cargo-fail".into(),
+            kind: ToolKind::Execute,
+            title: "cargo test -p braid-core".into(),
+            input: None,
+            locations: vec![],
+            parent_item_id: None,
+        });
+        collector.push(TaskEvent::ToolCallUpdated {
+            item_id: "t-cargo-fail".into(),
+            status: ToolStatus::Failed,
+            title: None,
+            output: Some(ToolOutput::Terminal {
+                output: "assertion failed: handoff summary".into(),
+                exit_code: Some(101),
+            }),
+            locations: None,
+        });
+        collector.push(TaskEvent::ToolCallStarted {
+            item_id: "t-lint-pass".into(),
+            kind: ToolKind::Execute,
+            title: "pnpm lint".into(),
+            input: None,
+            locations: vec![],
+            parent_item_id: None,
+        });
+        collector.push(TaskEvent::ToolCallUpdated {
+            item_id: "t-lint-pass".into(),
+            status: ToolStatus::Completed,
+            title: None,
+            output: Some(ToolOutput::Terminal {
+                output: "Checked 120 files".into(),
+                exit_code: Some(0),
+            }),
+            locations: None,
+        });
+
+        let (_, mixed_sections) = collector.finish("部分通过", None, None);
+        let mixed_result = mixed_sections.latest_test_result.as_deref().unwrap();
+        assert!(mixed_result.contains("命令：pnpm lint"));
+        assert!(mixed_result.contains("状态：通过"));
+        assert!(mixed_result.contains("最近未修复失败测试："));
+        assert!(mixed_result.contains("cargo test -p braid-core"));
+        assert!(mixed_result.contains("assertion failed: handoff summary"));
+    }
+
+    #[test]
+    fn deduplicates_derived_continuation_and_handoff_title_suffixes() {
+        assert_eq!(
+            super::format_derived_title("登录方案", "续"),
+            "登录方案 · 续"
+        );
+        assert_eq!(
+            super::format_derived_title("登录方案 · 续", "续"),
+            "登录方案 · 续"
+        );
+        assert_eq!(
+            super::format_derived_title("登录方案 · 转交 · 续", "转交"),
+            "登录方案 · 转交"
+        );
+        assert_eq!(super::format_derived_title(" · 续", "续"), "· 续 · 续");
     }
 }
