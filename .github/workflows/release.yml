@@ -1,4 +1,4 @@
-name: Release Windows
+name: Release Desktop
 
 on:
   push:
@@ -15,6 +15,11 @@ on:
         required: false
         default: true
         type: boolean
+      include_macos:
+        description: "Build and publish macOS Apple Silicon artifacts (set false to run Windows-only)"
+        required: false
+        default: true
+        type: boolean
 
 permissions:
   contents: write
@@ -24,8 +29,148 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  release-windows:
-    name: Build & Publish Windows Release
+  validate:
+    name: Validate Release Metadata
+    runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.meta.outputs.tag }}
+      semver: ${{ steps.meta.outputs.semver }}
+      base_version: ${{ steps.meta.outputs.base_version }}
+      prerelease: ${{ steps.meta.outputs.prerelease }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Resolve and validate release metadata
+        id: meta
+        shell: bash
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          REF_NAME: ${{ github.ref_name }}
+          INPUT_TAG: ${{ inputs.tag }}
+          INPUT_PRERELEASE: ${{ inputs.prerelease }}
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import base64
+          import json
+          import os
+          import re
+          import sys
+          from pathlib import Path
+
+          event_name = os.environ.get("EVENT_NAME", "").strip()
+          if event_name == "workflow_dispatch":
+              tag = os.environ.get("INPUT_TAG", "").strip()
+          else:
+              tag = os.environ.get("REF_NAME", "").strip()
+
+          match = re.fullmatch(r"v(\d+\.\d+\.\d+)(?:-([0-9A-Za-z.-]+))?", tag)
+          if not match:
+              raise SystemExit(
+                  f"Invalid release tag '{tag}'. Expected format: "
+                  "v<major>.<minor>.<patch> or v<major>.<minor>.<patch>-<prerelease>."
+              )
+
+          base_version = match.group(1)
+          pre_suffix = match.group(2)
+          semver = tag[1:]
+
+          tauri_conf = json.loads(
+              Path("apps/desktop/src-tauri/tauri.conf.json").read_text(encoding="utf-8")
+          )
+          tauri_version = str(tauri_conf.get("version", ""))
+          if tauri_version != base_version:
+              raise SystemExit(
+                  f"Tag base version ({base_version}) does not match "
+                  f"apps/desktop/src-tauri/tauri.conf.json version ({tauri_version})."
+              )
+
+          bundle_conf = tauri_conf.get("bundle") or {}
+          if bundle_conf.get("createUpdaterArtifacts") is not True:
+              raise SystemExit(
+                  "apps/desktop/src-tauri/tauri.conf.json must enable bundle.createUpdaterArtifacts."
+              )
+
+          updater_conf = (tauri_conf.get("plugins") or {}).get("updater") or {}
+          pubkey = updater_conf.get("pubkey")
+          if not isinstance(pubkey, str) or not pubkey.strip():
+              raise SystemExit(
+                  "apps/desktop/src-tauri/tauri.conf.json is missing plugins.updater.pubkey."
+              )
+          try:
+              decoded_pubkey = base64.b64decode(
+                  "".join(pubkey.split()), validate=True
+              ).decode("utf-8", errors="replace")
+          except Exception as exc:
+              raise SystemExit(
+                  f"apps/desktop/src-tauri/tauri.conf.json plugins.updater.pubkey is not valid Base64: {exc}"
+              ) from exc
+          if "PLACEHOLDER_REPLACE_WITH_PRODUCTION_MINISIGN_PUBKEY" in decoded_pubkey:
+              raise SystemExit(
+                  "apps/desktop/src-tauri/tauri.conf.json still contains the placeholder updater "
+                  "pubkey. Replace it with the production minisign public key before releasing "
+                  "(see docs/release.md)."
+              )
+
+          desktop_pkg = json.loads(
+              Path("apps/desktop/package.json").read_text(encoding="utf-8")
+          )
+          pkg_version = str(desktop_pkg.get("version", ""))
+          if pkg_version != base_version:
+              raise SystemExit(
+                  f"Tag base version ({base_version}) does not match "
+                  f"apps/desktop/package.json version ({pkg_version})."
+              )
+
+          cargo_text = Path("Cargo.toml").read_text(encoding="utf-8")
+          cargo_section = re.search(
+              r"(?ms)^\[workspace\.package\]\s*(.*?)(?=^\[|\Z)", cargo_text
+          )
+          cargo_version_match = (
+              re.search(r'(?m)^\s*version\s*=\s*"([^"]+)"', cargo_section.group(1))
+              if cargo_section
+              else None
+          )
+          if not cargo_version_match:
+              raise SystemExit(
+                  "Failed to parse [workspace.package] version from Cargo.toml."
+              )
+          cargo_version = cargo_version_match.group(1)
+          if cargo_version != base_version:
+              raise SystemExit(
+                  f"Tag base version ({base_version}) does not match "
+                  f"Cargo.toml workspace version ({cargo_version})."
+              )
+
+          if event_name == "workflow_dispatch":
+              input_prerelease = (
+                  os.environ.get("INPUT_PRERELEASE", "").strip().lower() == "true"
+              )
+              is_prerelease = "true" if input_prerelease else "false"
+              if pre_suffix and is_prerelease != "true":
+                  print(
+                      f"::warning::Tag '{tag}' contains prerelease suffix '-{pre_suffix}', "
+                      "but workflow_dispatch prerelease input was set to false."
+                  )
+          else:
+              is_prerelease = "true" if pre_suffix else "false"
+
+          output_path = os.environ["GITHUB_OUTPUT"]
+          with open(output_path, "a", encoding="utf-8") as fh:
+              fh.write(f"tag={tag}\n")
+              fh.write(f"semver={semver}\n")
+              fh.write(f"base_version={base_version}\n")
+              fh.write(f"prerelease={is_prerelease}\n")
+          print(
+              f"Validated release tag={tag} (semver={semver}, base={base_version}, "
+              f"prerelease={is_prerelease})"
+          )
+          PY
+
+  build-windows:
+    name: Build Windows Release
+    needs: validate
     runs-on: windows-latest
     defaults:
       run:
@@ -33,79 +178,6 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
-
-      - name: Resolve and validate release version
-        id: meta
-        env:
-          EVENT_NAME: ${{ github.event_name }}
-          REF_NAME: ${{ github.ref_name }}
-          INPUT_TAG: ${{ inputs.tag }}
-          INPUT_PRERELEASE: ${{ inputs.prerelease }}
-        run: |
-          $ErrorActionPreference = "Stop"
-
-          if ($env:EVENT_NAME -eq "workflow_dispatch") {
-            $tag = $env:INPUT_TAG.Trim()
-          } else {
-            $tag = $env:REF_NAME.Trim()
-          }
-
-          if ($tag -notmatch '^v(?<base>\d+\.\d+\.\d+)(?:-(?<pre>[0-9A-Za-z.-]+))?$') {
-            throw "Invalid release tag '$tag'. Expected format: v<major>.<minor>.<patch> or v<major>.<minor>.<patch>-<prerelease>."
-          }
-
-          $baseVersion = $Matches['base']
-          $preSuffix = $Matches['pre']
-          $semver = $tag.Substring(1)
-
-          $tauriConf = Get-Content -Raw -Encoding utf8 "apps/desktop/src-tauri/tauri.conf.json" | ConvertFrom-Json
-          $tauriVersion = [string]$tauriConf.version
-          if ($tauriVersion -ne $baseVersion) {
-            throw "Tag base version ($baseVersion) does not match apps/desktop/src-tauri/tauri.conf.json version ($tauriVersion)."
-          }
-
-          if (-not $tauriConf.bundle.createUpdaterArtifacts) {
-            throw "apps/desktop/src-tauri/tauri.conf.json must enable bundle.createUpdaterArtifacts."
-          }
-
-          $updaterPubkey = [string]$tauriConf.plugins.updater.pubkey
-          if ([string]::IsNullOrWhiteSpace($updaterPubkey)) {
-            throw "apps/desktop/src-tauri/tauri.conf.json is missing plugins.updater.pubkey."
-          }
-          $decodedPubkey = [System.Text.Encoding]::UTF8.GetString([System.Convert]::FromBase64String($updaterPubkey))
-          if ($decodedPubkey -match 'PLACEHOLDER_REPLACE_WITH_PRODUCTION_MINISIGN_PUBKEY') {
-            throw "apps/desktop/src-tauri/tauri.conf.json still contains the placeholder updater pubkey. Replace it with the production minisign public key before releasing (see docs/release.md)."
-          }
-
-          $desktopPkg = Get-Content -Raw -Encoding utf8 "apps/desktop/package.json" | ConvertFrom-Json
-          $pkgVersion = [string]$desktopPkg.version
-          if ($pkgVersion -ne $baseVersion) {
-            throw "Tag base version ($baseVersion) does not match apps/desktop/package.json version ($pkgVersion)."
-          }
-
-          $cargoToml = Get-Content -Raw -Encoding utf8 "Cargo.toml"
-          if ($cargoToml -notmatch '(?ms)\[workspace\.package\].*?^\s*version\s*=\s*"(?<cargoVer>[^"]+)"') {
-            throw "Failed to parse [workspace.package] version from Cargo.toml."
-          }
-          $cargoVersion = $Matches['cargoVer']
-          if ($cargoVersion -ne $baseVersion) {
-            throw "Tag base version ($baseVersion) does not match Cargo.toml workspace version ($cargoVersion)."
-          }
-
-          if ($env:EVENT_NAME -eq "workflow_dispatch") {
-            $isPrerelease = if ($env:INPUT_PRERELEASE -eq "true") { "true" } else { "false" }
-            if ($preSuffix -and $isPrerelease -ne "true") {
-              Write-Warning "Tag '$tag' contains prerelease suffix '-$preSuffix', but workflow_dispatch prerelease input was set to false."
-            }
-          } else {
-            $isPrerelease = if ($preSuffix) { "true" } else { "false" }
-          }
-
-          "tag=$tag" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
-          "semver=$semver" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
-          "base_version=$baseVersion" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
-          "prerelease=$isPrerelease" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
-          Write-Host "Validated release tag=$tag (semver=$semver, base=$baseVersion, prerelease=$isPrerelease)"
 
       - name: Setup pnpm
         uses: pnpm/action-setup@v4
@@ -148,7 +220,7 @@ jobs:
 
       - name: Build Windows Release NSIS bundle
         env:
-          RELEASE_SEMVER: ${{ steps.meta.outputs.semver }}
+          RELEASE_SEMVER: ${{ needs.validate.outputs.semver }}
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         run: |
@@ -198,7 +270,9 @@ jobs:
           try {
             Write-Host "Building signed Windows NSIS installer with version=$semver (including braid.exe)"
             pnpm --filter @braid/desktop exec tauri build --bundles nsis --config $overrideConfigPath
-            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            if ($LASTEXITCODE -ne 0) {
+              throw "Tauri NSIS build failed with exit code $LASTEXITCODE."
+            }
           } finally {
             if (Test-Path $overrideConfigPath) {
               Remove-Item -Force $overrideConfigPath
@@ -208,19 +282,15 @@ jobs:
             }
           }
 
-      - name: Prepare release artifacts and SHA256SUMS
+      - name: Prepare Windows release artifacts
         env:
-          RELEASE_TAG: ${{ steps.meta.outputs.tag }}
-          RELEASE_SEMVER: ${{ steps.meta.outputs.semver }}
-          BASE_VERSION: ${{ steps.meta.outputs.base_version }}
-          IS_PRERELEASE: ${{ steps.meta.outputs.prerelease }}
-          REPO_SLUG: ${{ github.repository }}
+          RELEASE_TAG: ${{ needs.validate.outputs.tag }}
+          RELEASE_SEMVER: ${{ needs.validate.outputs.semver }}
         run: |
           $ErrorActionPreference = "Stop"
 
           $tag = $env:RELEASE_TAG
           $semver = $env:RELEASE_SEMVER
-          $repo = if ([string]::IsNullOrWhiteSpace($env:REPO_SLUG)) { "ghost0211/Braid" } else { $env:REPO_SLUG }
 
           if ([string]::IsNullOrWhiteSpace($tag) -or [string]::IsNullOrWhiteSpace($semver)) {
             throw "RELEASE_TAG or RELEASE_SEMVER environment variable is empty."
@@ -297,115 +367,433 @@ jobs:
           $portableZipDest = Join-Path $artifactsDir $portableZipName
           Compress-Archive -Path $portableDir -DestinationPath $portableZipDest -CompressionLevel Optimal
 
-          $releaseLabel = if ($env:IS_PRERELEASE -eq "true") { "Pre-release 测试版" } else { "正式版" }
-          $pubDate = (Get-Date).ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ssZ")
-          $downloadUrl = "https://github.com/$repo/releases/download/$tag/$setupFileName"
-          $updaterNotes = "Braid $tag（$releaseLabel）。可通过应用内自动更新直接升级，完整更新说明见 GitHub Release：https://github.com/$repo/releases/tag/$tag"
-
-          $latestManifest = [ordered]@{
-            version = $semver
-            notes = $updaterNotes
-            pub_date = $pubDate
-            platforms = [ordered]@{
-              "windows-x86_64" = [ordered]@{
-                signature = $signatureContent
-                url = $downloadUrl
-              }
-            }
-          }
-          $latestJsonPath = Join-Path $artifactsDir "latest.json"
-          [System.IO.File]::WriteAllText(
-            $latestJsonPath,
-            ($latestManifest | ConvertTo-Json -Depth 6) + "`n",
-            [System.Text.UTF8Encoding]::new($false)
-          )
-
-          $hashLines = foreach ($file in @($setupDest, $setupSigDest, $portableZipDest, $latestJsonPath)) {
-            $hash = (Get-FileHash -Path $file -Algorithm SHA256).Hash.ToLowerInvariant()
-            $name = Split-Path -Leaf $file
-            "$hash  $name"
-          }
-          [System.IO.File]::WriteAllText(
-            (Join-Path $artifactsDir "SHA256SUMS.txt"),
-            ($hashLines -join "`n") + "`n",
-            [System.Text.UTF8Encoding]::new($false)
-          )
-
-          $releaseNotes = @(
-            "## Windows 安装与使用说明（$releaseLabel）"
-            ""
-            "- **应用内自动更新**：已安装 Braid ``v0.1.0-alpha.2`` 及以上 NSIS 版本时，可在标题栏「帮助 → 检查更新…」一键检测签名更新并覆盖升级；也支持自动检测预发布滚动清单。"
-            "- **未签名 SmartScreen 提示**：当前版本尚未接入商业代码签名证书，首次运行安装包或可执行文件时若出现「Windows 已保护你的电脑」，请点击 **更多信息** → **仍要运行**。"
-            "- **每用户免管理员安装（随包内置 ``braid.exe``）**：推荐下载 ``$setupFileName``，默认安装到当前用户目录（``%LOCALAPPDATA%\Braid``），无需管理员权限；也可直接解压 ``$portableZipName`` 运行 ``braid-desktop.exe``。两个包均在同目录附带 ``braid.exe``（本机 CLI 与 MCP 编排服务），在「设置 → 远控与移动端」启用本机 MCP 后可一键复制客户端配置。"
-            "- **升级保留历史数据**：任务记录、工作区与日志保存在 ``%APPDATA%\Braid\``，覆盖安装升级不会清空历史数据（如需隔离环境，可设置环境变量 ``BRAID_DATA_DIR``）。"
-            "- **运行前置条件**：Braid 负责本地并行编排外部 Coding Agent，请先在本机安装并登录任一受支持的 CLI（``agy`` / ``codex`` / ``claude`` / ``opencode`` / ``pi`` / ``kimi`` / ``mcode`` 等），且确保系统具备 WebView2 Runtime（Windows 11 默认内置）。"
-            "- **校验文件完整性**：下载后可对照 ``SHA256SUMS.txt`` 使用 ``certutil -hashfile <文件名> SHA256`` 或 PowerShell ``Get-FileHash`` 核对。"
-            ""
-            "---"
-          ) -join "`n"
-          [System.IO.File]::WriteAllText(
-            (Join-Path $artifactsDir "RELEASE_NOTES.md"),
-            $releaseNotes + "`n",
-            [System.Text.UTF8Encoding]::new($false)
-          )
-
           Get-ChildItem -Path $artifactsDir | Format-Table Name, Length -AutoSize
-          Get-Content -Path (Join-Path $artifactsDir "SHA256SUMS.txt")
-          Write-Host "Generated updater latest.json:"
-          Get-Content -Path $latestJsonPath
+
+      - name: Upload Windows release artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-release-artifacts
+          path: release-artifacts/
+          if-no-files-found: error
+          retention-days: 7
+
+  build-macos:
+    name: Build macOS Apple Silicon Release
+    needs: validate
+    if: ${{ needs.validate.result == 'success' && (github.event_name != 'workflow_dispatch' || inputs.include_macos != false) }}
+    runs-on: macos-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Verify Apple Silicon runner
+        run: |
+          set -euo pipefail
+          arch="$(uname -m)"
+          if [ "$arch" != "arm64" ]; then
+            echo "Expected an Apple Silicon (arm64) macOS runner, got '$arch'." >&2
+            exit 1
+          fi
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
+
+      - name: Setup Node.js 24
+        uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+          cache: pnpm
+
+      - name: Setup Rust 1.98.0 toolchain
+        uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: "1.98.0"
+          targets: aarch64-apple-darwin
+          components: rustfmt, clippy
+
+      - name: Cache Cargo artifacts
+        uses: Swatinem/rust-cache@v2
+
+      - name: Install workspace dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Build macOS Apple Silicon DMG and updater artifacts
+        env:
+          BRAID_RELEASE_VERSION: ${{ needs.validate.outputs.semver }}
+          BRAID_RELEASE_TAG: ${{ needs.validate.outputs.tag }}
+          BRAID_CREATE_UPDATER: "1"
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
+          APPLE_API_KEY: ${{ secrets.APPLE_API_KEY }}
+          APPLE_API_KEY_PATH: ${{ secrets.APPLE_API_KEY_PATH }}
+        run: |
+          set -euo pipefail
+
+          if [ -z "${TAURI_SIGNING_PRIVATE_KEY:-}" ]; then
+            echo "Missing required secret TAURI_SIGNING_PRIVATE_KEY. Configure the Tauri updater minisign private key in GitHub Actions Secrets before publishing a release (see docs/release.md)." >&2
+            exit 1
+          fi
+
+          if [ -n "${APPLE_CERTIFICATE:-}" ] && [ -z "${APPLE_CERTIFICATE_PASSWORD:-}" ]; then
+            echo "APPLE_CERTIFICATE is configured but APPLE_CERTIFICATE_PASSWORD is missing." >&2
+            exit 1
+          fi
+
+          # Tauri treats empty environment variables as configured values, so unset
+          # optional Apple secrets that are not present before starting the build.
+          for name in APPLE_CERTIFICATE APPLE_CERTIFICATE_PASSWORD APPLE_SIGNING_IDENTITY APPLE_ID APPLE_PASSWORD APPLE_TEAM_ID APPLE_API_ISSUER APPLE_API_KEY APPLE_API_KEY_PATH; do
+            eval "value=\${$name:-}"
+            if [ -z "$value" ]; then
+              unset "$name"
+            fi
+          done
+
+          pnpm --filter @braid/desktop build:mac
+
+      - name: Collect macOS release artifacts
+        env:
+          RELEASE_TAG: ${{ needs.validate.outputs.tag }}
+        run: |
+          set -euo pipefail
+          rm -rf release-artifacts
+          mkdir -p release-artifacts
+          dmg="target/release/bundle/dmg/Braid-${RELEASE_TAG}-macos-arm64.dmg"
+          archive="target/release/bundle/macos/Braid-${RELEASE_TAG}-macos-arm64.app.tar.gz"
+          signature="${archive}.sig"
+          for file in "$dmg" "$archive" "$signature"; do
+            if [ ! -f "$file" ]; then
+              echo "Missing expected macOS release artifact: $file" >&2
+              exit 1
+            fi
+          done
+          if [ ! -s "$signature" ] || ! grep -q '[^[:space:]]' "$signature"; then
+            echo "Updater signature file is empty: $signature" >&2
+            exit 1
+          fi
+          cp "$dmg" "$archive" "$signature" release-artifacts/
+          ls -l release-artifacts
+
+      - name: Upload macOS release artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: macos-release-artifacts
+          path: release-artifacts/
+          if-no-files-found: error
+          retention-days: 7
+
+  publish-release:
+    name: Publish Desktop Release
+    needs: [validate, build-windows, build-macos]
+    if: ${{ always() && needs.validate.result == 'success' && needs.build-windows.result == 'success' && (needs.build-macos.result == 'success' || needs.build-macos.result == 'skipped') }}
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Download Windows release artifacts
+        uses: actions/download-artifact@v4
+        with:
+          name: windows-release-artifacts
+          path: release-bundle/windows
+
+      - name: Download macOS release artifacts
+        if: ${{ needs.build-macos.result == 'success' }}
+        uses: actions/download-artifact@v4
+        with:
+          name: macos-release-artifacts
+          path: release-bundle/macos
+
+      - name: Merge release artifacts, latest.json and SHA256SUMS
+        env:
+          RELEASE_TAG: ${{ needs.validate.outputs.tag }}
+          RELEASE_SEMVER: ${{ needs.validate.outputs.semver }}
+          BASE_VERSION: ${{ needs.validate.outputs.base_version }}
+          IS_PRERELEASE: ${{ needs.validate.outputs.prerelease }}
+          HAS_MACOS: ${{ needs.build-macos.result == 'success' && 'true' || 'false' }}
+          REPO_SLUG: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import hashlib
+          import json
+          import os
+          import shutil
+          import sys
+          from datetime import datetime, timezone
+          from pathlib import Path
+
+          tag = os.environ.get("RELEASE_TAG", "").strip()
+          semver = os.environ.get("RELEASE_SEMVER", "").strip()
+          base_version = os.environ.get("BASE_VERSION", "").strip()
+          is_prerelease = os.environ.get("IS_PRERELEASE", "").strip() == "true"
+          has_macos = os.environ.get("HAS_MACOS", "").strip() == "true"
+          repo = os.environ.get("REPO_SLUG", "").strip() or "ghost0211/Braid"
+
+          if not tag or not semver or not base_version:
+              raise SystemExit(
+                  "RELEASE_TAG, RELEASE_SEMVER and BASE_VERSION must be non-empty."
+              )
+
+          windows_dir = Path("release-bundle/windows")
+          macos_dir = Path("release-bundle/macos")
+          artifacts_dir = Path("release-artifacts")
+          notes_dir = Path("release-notes")
+
+          if artifacts_dir.exists():
+              shutil.rmtree(artifacts_dir)
+          if notes_dir.exists():
+              shutil.rmtree(notes_dir)
+          artifacts_dir.mkdir(parents=True)
+          notes_dir.mkdir(parents=True)
+
+          def find_one(root: Path, name: str) -> Path:
+              if not root.is_dir():
+                  raise SystemExit(f"Missing artifact directory: {root}")
+              matches = [p for p in root.rglob(name) if p.is_file()]
+              if len(matches) != 1:
+                  found = ", ".join(str(p) for p in matches) or "none"
+                  raise SystemExit(
+                      f"Expected exactly one '{name}' under '{root}', found {len(matches)} ({found})."
+                  )
+              return matches[0]
+
+          win_setup_name = f"Braid-{tag}-windows-x64-setup.exe"
+          win_setup_sig_name = f"{win_setup_name}.sig"
+          win_portable_name = f"Braid-{tag}-windows-x64-portable.zip"
+
+          win_setup_src = find_one(windows_dir, win_setup_name)
+          win_setup_sig_src = find_one(windows_dir, win_setup_sig_name)
+          win_portable_src = find_one(windows_dir, win_portable_name)
+
+          win_signature = win_setup_sig_src.read_text(encoding="utf-8").strip()
+          if not win_signature:
+              raise SystemExit(f"Windows updater signature is empty: {win_setup_sig_src}")
+
+          payload_files = []
+          for src in (win_setup_src, win_setup_sig_src, win_portable_src):
+              dest = artifacts_dir / src.name
+              shutil.copy2(src, dest)
+              payload_files.append(dest)
+
+          mac_dmg_name = f"Braid-{tag}-macos-arm64.dmg"
+          mac_archive_name = f"Braid-{tag}-macos-arm64.app.tar.gz"
+          mac_sig_name = f"{mac_archive_name}.sig"
+          mac_signature = None
+
+          if has_macos:
+              mac_dmg_src = find_one(macos_dir, mac_dmg_name)
+              mac_archive_src = find_one(macos_dir, mac_archive_name)
+              mac_sig_src = find_one(macos_dir, mac_sig_name)
+              mac_signature = mac_sig_src.read_text(encoding="utf-8").strip()
+              if not mac_signature:
+                  raise SystemExit(f"macOS updater signature is empty: {mac_sig_src}")
+              for src in (mac_dmg_src, mac_archive_src, mac_sig_src):
+                  dest = artifacts_dir / src.name
+                  shutil.copy2(src, dest)
+                  payload_files.append(dest)
+
+          release_label = "Pre-release 测试版" if is_prerelease else "正式版"
+          pub_date = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+          release_url = f"https://github.com/{repo}/releases/tag/{tag}"
+          base_download_url = f"https://github.com/{repo}/releases/download/{tag}"
+          updater_notes = (
+              f"Braid {tag}（{release_label}）。可通过应用内自动更新直接升级，"
+              f"完整更新说明见 GitHub Release：{release_url}"
+          )
+
+          platforms = {
+              "windows-x86_64": {
+                  "signature": win_signature,
+                  "url": f"{base_download_url}/{win_setup_name}",
+              }
+          }
+          if has_macos:
+              platforms["darwin-aarch64"] = {
+                  "signature": mac_signature,
+                  "url": f"{base_download_url}/{mac_archive_name}",
+              }
+
+          latest_manifest = {
+              "version": semver,
+              "notes": updater_notes,
+              "pub_date": pub_date,
+              "platforms": platforms,
+          }
+          latest_json_path = artifacts_dir / "latest.json"
+          latest_json_path.write_text(
+              json.dumps(latest_manifest, ensure_ascii=False, indent=2) + "\n",
+              encoding="utf-8",
+          )
+          payload_files.append(latest_json_path)
+
+          def sha256_file(path: Path) -> str:
+              digest = hashlib.sha256()
+              with path.open("rb") as fh:
+                  for chunk in iter(lambda: fh.read(1024 * 1024), b""):
+                      digest.update(chunk)
+              return digest.hexdigest()
+
+          checksum_lines = [
+              f"{sha256_file(path)}  {path.name}" for path in payload_files
+          ]
+          checksums_path = artifacts_dir / "SHA256SUMS.txt"
+          checksums_path.write_text("\n".join(checksum_lines) + "\n", encoding="utf-8")
+
+          mac_notes_zh = []
+          mac_notes_en = []
+          if has_macos:
+              mac_notes_zh = [
+                  (
+                      f"- **macOS（Apple Silicon / arm64）安装包**：下载 ``{mac_dmg_name}``，"
+                      "适用于 macOS 14 及以上 Apple 芯片 Mac。镜像内含 ``Braid.app``、随包内置 ``braid`` CLI "
+                      "以及 Applications 链接，拖入「应用程序」即可安装。"
+                  ),
+                  (
+                      "- **macOS 首次启动提示**：未配置 Apple Developer ID 证书与公证的构建采用临时签名（ad-hoc）。"
+                      "首次打开若被 Gatekeeper 拦截，请执行 ``xattr -cr /Applications/Braid.app`` 后重新打开，"
+                      "或前往「系统设置 → 隐私与安全性 → 仍要打开」。已配置 Apple 证书与公证时不会出现该提示。"
+                  ),
+                  (
+                      "- **macOS 自动更新**：``latest.json`` 已包含 ``darwin-aarch64`` 与 ``windows-x86_64`` 平台项；"
+                      f"对应更新归档为 ``{mac_archive_name}`` 及其签名 ``{mac_sig_name}``。"
+                  ),
+              ]
+              mac_notes_en = [
+                  (
+                      f"- **macOS (Apple Silicon / arm64) installer**: Download ``{mac_dmg_name}`` for "
+                      "Apple silicon Macs running macOS 14 or later. The DMG contains ``Braid.app``, "
+                      "the bundled ``braid`` CLI, and an Applications shortcut."
+                  ),
+                  (
+                      "- **First launch on macOS**: Builds without Apple Developer ID credentials and "
+                      "notarization are ad-hoc signed. If Gatekeeper blocks the first launch, run "
+                      "``xattr -cr /Applications/Braid.app`` and reopen the app, or open "
+                      "System Settings -> Privacy & Security -> Open Anyway. Builds configured with "
+                      "Apple signing/notarization credentials do not show this warning."
+                  ),
+                  (
+                      "- **macOS auto-update**: ``latest.json`` includes both ``darwin-aarch64`` and "
+                      f"``windows-x86_64`` entries; the macOS updater archive is ``{mac_archive_name}`` "
+                      f"with signature ``{mac_sig_name}``."
+                  ),
+              ]
+
+          auto_update_zh = (
+              "- **应用内自动更新**：已安装 Braid 的用户可在标题栏「文件 / 帮助 → 检查更新…」检测签名更新并覆盖升级；"
+              "合并后的 ``latest.json`` 包含 ``windows-x86_64`` 与 ``darwin-aarch64`` 平台项，并支持预发布滚动清单。"
+              if has_macos
+              else (
+                  "- **应用内自动更新**：已安装 Braid 的用户可在标题栏「文件 / 帮助 → 检查更新…」检测签名更新并覆盖升级；"
+                  "本次发布仅包含 Windows 构建（``windows-x86_64``），合并后的 ``latest.json`` 支持预发布滚动清单。"
+              )
+          )
+          notes_lines = [
+              f"# Braid {tag} 发布说明 / Release Notes",
+              "",
+              f"## 中文（{release_label}）",
+              "",
+              auto_update_zh,
+              (
+                  f"- **Windows 安装与 SmartScreen 提示**：推荐下载 ``{win_setup_name}``"
+                  "（NSIS 每用户安装包，默认安装到 ``%LOCALAPPDATA%\\Braid``，无需管理员权限，随包内置 "
+                  "``braid.exe`` CLI / 本机 MCP 服务），也可解压 "
+                  f"``{win_portable_name}`` 直接运行。当前 Windows 包未接入商业代码签名，"
+                  "首次运行若出现 SmartScreen「Windows 已保护你的电脑」，请点击 **更多信息** → **仍要运行**。"
+              ),
+              (
+                  "- **Windows 数据目录**：任务记录、工作区与日志保存在 ``%APPDATA%\\Braid``，"
+                  "覆盖升级不会清空历史数据；可用环境变量 ``BRAID_DATA_DIR`` 指定隔离目录。"
+              ),
+              *mac_notes_zh,
+              (
+                  "- **校验文件完整性**：下载后对照 ``SHA256SUMS.txt`` 校验全部发布文件"
+                  "（Windows 可用 ``certutil -hashfile <文件名> SHA256`` 或 PowerShell ``Get-FileHash``，"
+                  "macOS 可用 ``shasum -a 256 <文件名>``）。"
+              ),
+              "",
+              f"## English ({'Pre-release' if is_prerelease else 'Stable Release'})",
+              "",
+              (
+                  "- **In-app auto-update**: Installed Braid builds can check for signed updates from "
+                  "Help/Files -> Check for Updates and install over the existing app. The merged "
+                  "``latest.json`` supports both stable and rolling pre-release channels."
+              ),
+              (
+                  f"- **Windows installation and SmartScreen**: Download ``{win_setup_name}`` "
+                  "(per-user NSIS installer, installs to ``%LOCALAPPDATA%\\Braid`` without admin rights "
+                  "and bundles ``braid.exe`` for local CLI/MCP), or extract "
+                  f"``{win_portable_name}`` and run it directly. Windows builds are not commercially "
+                  "code-signed yet; if SmartScreen shows 'Windows protected your PC', click "
+                  "**More info** -> **Run anyway**."
+              ),
+              (
+                  "- **Windows data directory**: Task data, workspaces and logs live in "
+                  "``%APPDATA%\\Braid`` and survive in-place upgrades; set ``BRAID_DATA_DIR`` for an "
+                  "isolated data directory."
+              ),
+              *mac_notes_en,
+              (
+                  "- **Verify downloads**: Compare every published file against ``SHA256SUMS.txt`` "
+                  "(use ``certutil -hashfile <file> SHA256`` or ``Get-FileHash`` on Windows, and "
+                  "``shasum -a 256 <file>`` on macOS)."
+              ),
+              "",
+              "---",
+              f"Published automatically by `.github/workflows/release.yml` for `{repo}` at `{pub_date}`.",
+          ]
+          notes_path = notes_dir / "RELEASE_NOTES.md"
+          notes_path.write_text("\n".join(notes_lines) + "\n", encoding="utf-8")
+
+          print("Merged release artifacts:")
+          for path in sorted(artifacts_dir.iterdir()):
+              print(f"  {path.name} ({path.stat().st_size} bytes)")
+          print("Generated latest.json:")
+          print(latest_json_path.read_text(encoding="utf-8"))
+          PY
 
       - name: Publish GitHub Release
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: ${{ steps.meta.outputs.tag }}
+          tag_name: ${{ needs.validate.outputs.tag }}
           target_commitish: ${{ github.sha }}
-          name: Braid ${{ steps.meta.outputs.tag }}
-          prerelease: ${{ steps.meta.outputs.prerelease == 'true' }}
+          name: Braid ${{ needs.validate.outputs.tag }}
+          prerelease: ${{ needs.validate.outputs.prerelease == 'true' }}
           generate_release_notes: true
-          body_path: release-artifacts/RELEASE_NOTES.md
+          body_path: release-notes/RELEASE_NOTES.md
           fail_on_unmatched_files: true
-          files: |
-            release-artifacts/Braid-*-windows-x64-setup.exe
-            release-artifacts/Braid-*-windows-x64-setup.exe.sig
-            release-artifacts/Braid-*-windows-x64-portable.zip
-            release-artifacts/SHA256SUMS.txt
-            release-artifacts/latest.json
+          files: release-artifacts/*
 
       - name: Publish rolling updater manifest
         env:
-          RELEASE_TAG: ${{ steps.meta.outputs.tag }}
+          RELEASE_TAG: ${{ needs.validate.outputs.tag }}
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           REPO_SLUG: ${{ github.repository }}
         run: |
-          $ErrorActionPreference = "Stop"
-
-          $tag = $env:RELEASE_TAG
-          $latestJsonSource = Resolve-Path "release-artifacts/latest.json"
-          $manifestWorkDir = Join-Path $env:RUNNER_TEMP "braid-updater-manifest"
-
-          if (Test-Path $manifestWorkDir) {
-            Remove-Item -Recurse -Force $manifestWorkDir
+          set -euo pipefail
+          tag="$RELEASE_TAG"
+          manifest_source="$(pwd)/release-artifacts/latest.json"
+          if [ ! -f "$manifest_source" ]; then
+            echo "latest.json not found at $manifest_source" >&2
+            exit 1
+          fi
+          manifest_work_dir="$(mktemp -d "${RUNNER_TEMP:-/tmp}/braid-updater-manifest.XXXXXXXX")"
+          cleanup() {
+            rm -rf "$manifest_work_dir"
           }
-          New-Item -ItemType Directory -Force -Path $manifestWorkDir | Out-Null
-
-          try {
-            Copy-Item -Path $latestJsonSource -Destination (Join-Path $manifestWorkDir "latest.json")
-            Push-Location $manifestWorkDir
-            try {
-              git init -b updater-manifest
-              if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-              git add latest.json
-              if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-              git -c user.name="github-actions[bot]" -c user.email="41898282+github-actions[bot]@users.noreply.github.com" commit -m "chore(updater): publish manifest for $tag"
-              if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-              $remoteUrl = "https://x-access-token:$($env:GITHUB_TOKEN)@github.com/$($env:REPO_SLUG).git"
-              git push --force $remoteUrl HEAD:refs/heads/updater-manifest
-              if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-            } finally {
-              Pop-Location
-            }
-          } finally {
-            if (Test-Path $manifestWorkDir) {
-              Remove-Item -Recurse -Force $manifestWorkDir
-            }
-          }
+          trap cleanup EXIT
+          cp "$manifest_source" "$manifest_work_dir/latest.json"
+          cd "$manifest_work_dir"
+          git init -b updater-manifest
+          git add latest.json
+          git -c user.name="github-actions[bot]" -c user.email="41898282+github-actions[bot]@users.noreply.github.com" commit -m "chore(updater): publish manifest for $tag"
+          remote_url="https://x-access-token:${GITHUB_TOKEN}@github.com/${REPO_SLUG}.git"
+          git push --force "$remote_url" HEAD:refs/heads/updater-manifest
