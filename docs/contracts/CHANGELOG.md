@@ -628,3 +628,12 @@
   - `workflow_template_import(json: string) -> CustomWorkflowTemplate`（TS：`workflowTemplateImport`，校验格式、DAG 无环、阶段数 `1..=12` 与模板上限 `50`，分配新 ULID 保存绝不覆盖已有模板）
   - `workflow_run_stage_check(workflowId: string, stageId: string) -> WorkflowRun`（TS：`workflowRunStageCheck`，仅在用户显式触发时复用 `project_config` 安全执行当前阶段目录的 `braid.json` `scripts.check`，将通过状态与脱敏截断输出写入 `WorkflowStageState.{checkPassed, checkSummary}` 并在推进下游阶段时自动注入下游提示词）
 - **影响的工作包**：WP-132、`crates/braid-protocol/src/{workflow.rs, bin/export-types.rs}`、`packages/protocol-ts`、`crates/braid-core/src/{workflow.rs, core.rs}`、`apps/desktop/src-tauri/src/commands/{workflow.rs, mod.rs}` 与前端 `lib/ipc/{types,tauri,mock}.ts`、`stores/workflows.ts`、`features/workflows/**`、`features/sidebar/TaskRow.tsx` 及 `i18n/{zh-CN,en}.ts`。均为向后兼容追加。
+
+## v1.51 · 2026-12-23 · WP-135 原生飘雪动态背景（兼容追加）
+
+依据 `02-architecture.md` 第 10 节流程，仅在独立模块 `crates/braid-protocol/src/skins.rs` 中向后兼容追加一个枚举值（不触碰 `ipc.rs` / `events.rs`，零 SQLite 迁移，零新增依赖）。
+
+- **动机**：既有 `particles` / `petals` 仅 10–14 个强调色粒子/花瓣，无法表现真实的冬季飘雪；新增原生零脚本 `snow` 动态背景，支持三层景深视差（远/中/近 59 片雪花）、线性下落 + 独立左右摇摆 + 整体风向偏移，强度同时控制密度与亮度，浅色主题自动加雪花描边，失焦暂停、`prefers-reduced-motion` 降级为静态雪景。
+- **改动**：`SkinBackgroundMotionKind` 末尾追加 `Snow`（序列化 `"snow"`）；已运行 `pnpm gen:types` 同步 `packages/protocol-ts`（`SkinBackgroundMotionKind = ... | "snow"`）。`braid-core` 的 `intensity` / `speed` 范围校验与既有变体一致，无需改动。
+- **兼容性**：旧版 manifest 全部照常解析；**旧版客户端（≤ v0.7.4）安装带 `"snow"` 的皮肤时会因未知枚举值被 serde 拒绝**（仅影响该皮肤安装，不影响其他功能）。
+- **影响的工作包**：WP-135、`braid-protocol` / `@braid/protocol-ts`、前端 `features/skins/{SkinDynamicBackdrop.tsx, skins.css, SkinStudioDialog.tsx, SkinDiscoverPanel.tsx}`、`i18n/{zh-CN,en}.ts`、`scripts/build-skin-marketplace.mjs` 与官方市场 `winter-snow` 皮肤。

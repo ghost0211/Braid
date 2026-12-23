@@ -113,7 +113,139 @@ const PETAL_KEYS = [
   "f9",
 ] as const;
 
-function renderMotionLayers(kind: string) {
+type SnowDepth = "far" | "mid" | "near";
+
+interface Snowflake {
+  key: string;
+  depth: SnowDepth;
+  /** Horizontal start position in percent of the backdrop width. */
+  x: number;
+  /** Resting vertical position (percent) used when motion is reduced. */
+  restY: number;
+  /** Flake diameter in pixels. */
+  size: number;
+  /** Fall duration multiplier applied to `--skin-motion-medium`. */
+  fall: number;
+  /** Sway duration multiplier applied to `--skin-motion-fast`. */
+  sway: number;
+  /** Starting phase (`0..1`) of the fall cycle, converted to a negative delay. */
+  phase: number;
+  /** Horizontal sway amplitude in pixels. */
+  drift: number;
+  /** Peak flake opacity before intensity scaling. */
+  opacity: number;
+  /** Density rank (`0..1`); flakes with a rank above the intensity threshold are skipped. */
+  rank: number;
+}
+
+const SNOW_DEPTHS: ReadonlyArray<{
+  depth: SnowDepth;
+  count: number;
+  minSize: number;
+  maxSize: number;
+  fall: number;
+  drift: number;
+  opacity: number;
+}> = [
+  {
+    depth: "far",
+    count: 30,
+    minSize: 1.6,
+    maxSize: 2.6,
+    fall: 1.15,
+    drift: 10,
+    opacity: 0.55,
+  },
+  {
+    depth: "mid",
+    count: 20,
+    minSize: 2.8,
+    maxSize: 4.4,
+    fall: 0.82,
+    drift: 22,
+    opacity: 0.8,
+  },
+  {
+    depth: "near",
+    count: 9,
+    minSize: 5.5,
+    maxSize: 8,
+    fall: 0.56,
+    drift: 38,
+    opacity: 0.92,
+  },
+];
+
+/** Deterministic low-discrepancy sequence so the snowfall is identical across renders. */
+function fract(value: number): number {
+  return value - Math.floor(value);
+}
+
+function buildSnowflakes(): readonly Snowflake[] {
+  const flakes: Snowflake[] = [];
+  let serial = 0;
+  for (const spec of SNOW_DEPTHS) {
+    for (let i = 0; i < spec.count; i += 1) {
+      serial += 1;
+      const a = fract(serial * 0.6180339887);
+      const b = fract(serial * 0.7548776662 + 0.31);
+      const c = fract(serial * 0.569840291 + 0.17);
+      const d = fract(serial * 0.4142135623 + 0.53);
+      flakes.push({
+        key: `${spec.depth}-${i}`,
+        depth: spec.depth,
+        x: Math.round(a * 1000) / 10,
+        restY: Math.round(b * 960) / 10,
+        size:
+          Math.round((spec.minSize + (spec.maxSize - spec.minSize) * c) * 10) /
+          10,
+        fall: Math.round(spec.fall * (0.85 + d * 0.3) * 100) / 100,
+        sway: Math.round((0.32 + c * 0.28) * 100) / 100,
+        phase: b,
+        drift: Math.round(spec.drift * (0.7 + a * 0.6)),
+        opacity: spec.opacity,
+        rank: d,
+      });
+    }
+  }
+  return flakes;
+}
+
+const SNOWFLAKES = buildSnowflakes();
+
+function renderSnowLayer(intensity: number) {
+  // Intensity scales both density (number of flakes) and brightness.
+  const threshold = 0.3 + intensity * 0.7;
+  const brightness = 0.5 + intensity * 0.5;
+  return (
+    <div className="skin-motion-layer skin-motion-layer--snow">
+      {SNOWFLAKES.filter((flake) => flake.rank <= threshold).map((flake) => (
+        <span
+          key={flake.key}
+          className={`skin-motion-snowflake skin-motion-snowflake--${flake.depth}`}
+          style={
+            {
+              "--skin-snow-x": `${flake.x}%`,
+              "--skin-snow-rest-y": `${flake.restY}%`,
+              "--skin-snow-size": `${flake.size}px`,
+              "--skin-snow-fall": flake.fall,
+              "--skin-snow-sway": flake.sway,
+              "--skin-snow-phase": flake.phase,
+              "--skin-snow-drift": `${flake.drift}px`,
+              "--skin-snow-opacity":
+                Math.round(flake.opacity * brightness * 100) / 100,
+            } as CSSProperties
+          }
+        />
+      ))}
+    </div>
+  );
+}
+
+function renderMotionLayers(kind: string, intensity: number) {
+  if (kind === "snow") {
+    return renderSnowLayer(intensity);
+  }
   if (kind === "aurora") {
     return (
       <div className="skin-motion-layer skin-motion-layer--aurora">
@@ -215,7 +347,7 @@ export function SkinDynamicBackdrop() {
       aria-hidden="true"
       style={style}
     >
-      {renderMotionLayers(motion.kind)}
+      {renderMotionLayers(motion.kind, intensity)}
     </div>
   );
 }

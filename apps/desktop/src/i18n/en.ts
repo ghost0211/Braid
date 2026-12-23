@@ -4185,6 +4185,7 @@ export const en: Record<MessageKey, string> = {
   "skins.studio.effects.motion.petals": "Falling petals (petals)",
   "skins.studio.effects.motion.grid": "Neon grid (grid)",
   "skins.studio.effects.motion.ripples": "Water ripples (ripples)",
+  "skins.studio.effects.motion.snow": "Snowfall (snow)",
   "skins.studio.effects.motionTitle": "Dynamic Backdrop Intensity & Speed",
   "skins.studio.effects.motionHint":
     "Can layer together with static wallpapers and pauses automatically under reduced motion or on window blur.",

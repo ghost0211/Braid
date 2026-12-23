@@ -45,6 +45,7 @@ Official static catalog consumed by Braid's online community skin store
 | `amber-crt` | Vintage amber-phosphor terminal | Dark | Scanlines, curved bezel, faux TUI window and glowing cursor, monospace UI, custom `statusRunning` icon |
 | `steampunk-brass` | Victorian brass engine room | Dark | Interlocking gears, riveted copper pipes, pressure gauge and steam, serif typography |
 | `cosmic-nebula` | Deep-space nebula observatory | Dark | fBm nebula clouds, starfield, comet and ringed gas giant, violet glass panels |
+| `winter-snow` | Blue-hour winter valley with live snowfall | Dark + Light | Snow-laden pines, warm-lit cabin and moonlit drifts; native `snow` motion (3-layer parallax snowfall), folder/running snow icons |
 
 ## Layout
 

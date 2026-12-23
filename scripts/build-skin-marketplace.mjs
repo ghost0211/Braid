@@ -60,6 +60,7 @@ const SKIN_ORDER = [
   "amber-crt",
   "steampunk-brass",
   "cosmic-nebula",
+  "winter-snow",
 ];
 
 // ---------------------------------------------------------------------------
@@ -4972,6 +4973,319 @@ function paintCosmicNebula(width, height) {
   return c;
 }
 
+function paintWinterSnow(width, height) {
+  const c = new Canvas(width, height);
+  // Blue-hour sky: deep indigo zenith fading to icy blue and a faint rose horizon.
+  c.verticalGradient([
+    [0, hexToRgb("#0c1a31")],
+    [0.32, hexToRgb("#1b3253")],
+    [0.56, hexToRgb("#46668f")],
+    [0.66, hexToRgb("#8ea4c4")],
+    [0.72, hexToRgb("#c7b3c4")],
+    [1, hexToRgb("#d8e2ef")],
+  ]);
+  const snow = hexToRgb("#eef4fb");
+  const snowShade = hexToRgb("#b9cbe0");
+  const pineDark = hexToRgb("#16283f");
+  const pineFar = hexToRgb("#3a5476");
+  const warm = hexToRgb("#ffcf7a");
+  // Faint stars in the upper sky.
+  for (let i = 0; i < 90; i += 1) {
+    const x = Math.floor(width * hash01(i * 3 + 13001));
+    const y = Math.floor(height * 0.42 * hash01(i * 3 + 13002));
+    c.blendPixel(x, y, [235, 242, 255], 0.25 + hash01(i * 3 + 13003) * 0.5);
+  }
+  // Moon with halo.
+  const mx = width * 0.8;
+  const my = height * 0.17;
+  const mr = height * 0.042;
+  c.radialGlow(mx, my, mr * 7, [200, 220, 255], 0.22, 2);
+  fillDisc(c, mx, my, mr, [246, 248, 255], 0.95);
+  fillDisc(c, mx + mr * 0.35, my - mr * 0.15, mr * 0.22, [214, 222, 240], 0.5);
+  fillDisc(c, mx - mr * 0.3, my + mr * 0.35, mr * 0.15, [214, 222, 240], 0.45);
+  // Distant snowy mountain range with shaded flanks.
+  const ridge = [];
+  const peaks = 9;
+  for (let i = 0; i <= peaks * 2; i += 1) {
+    const t = i / (peaks * 2);
+    const isPeak = i % 2 === 1;
+    const jitter = hash01(i + 13101);
+    const y = isPeak
+      ? height * (0.4 + jitter * 0.12)
+      : height * (0.56 + jitter * 0.05);
+    ridge.push([width * (t * 1.1 - 0.05), y]);
+  }
+  c.fillPolygon(
+    [...ridge, [width * 1.05, height * 0.75], [-width * 0.05, height * 0.75]],
+    hexToRgb("#a9bcd6"),
+    0.9,
+  );
+  for (let i = 1; i < ridge.length - 1; i += 2) {
+    const [px, py] = ridge[i];
+    const [rx, ry] = ridge[i + 1];
+    // Shadowed right flank + bright snow cap.
+    c.fillPolygon(
+      [
+        [px, py],
+        [rx, ry],
+        [px + (rx - px) * 0.2, height * 0.72],
+      ],
+      hexToRgb("#7f97b8"),
+      0.55,
+    );
+    const [lx, ly] = ridge[i - 1];
+    c.fillPolygon(
+      [
+        [px, py],
+        [px + (lx - px) * 0.28, py + (ly - py) * 0.28],
+        [px + (rx - px) * 0.18, py + (ry - py) * 0.3],
+      ],
+      snow,
+      0.85,
+    );
+  }
+  // Rolling snow hills.
+  const hill = (baseY, amp, freq, phase, color, alpha) => {
+    const pts = [];
+    for (let i = 0; i <= 64; i += 1) {
+      const x = (width * i) / 64;
+      pts.push([
+        x,
+        height * baseY +
+          Math.sin((i / 64) * Math.PI * freq + phase) * height * amp,
+      ]);
+    }
+    pts.push([width, height], [0, height]);
+    c.fillPolygon(pts, color, alpha);
+  };
+  hill(0.66, 0.02, 2.2, 0.4, hexToRgb("#cfdcec"), 0.96);
+  // Far pine treeline along the first hill.
+  const pine = (x, baseY, h, color, alpha, snowAlpha) => {
+    const tiers = 4;
+    for (let k = 0; k < tiers; k += 1) {
+      const top = baseY - h + (h * k) / (tiers + 0.6);
+      const bottom = top + h * 0.42;
+      const half = h * (0.14 + k * 0.07);
+      c.fillPolygon(
+        [
+          [x, top],
+          [x + half, bottom],
+          [x - half, bottom],
+        ],
+        color,
+        alpha,
+      );
+      if (snowAlpha > 0) {
+        c.fillPolygon(
+          [
+            [x, top],
+            [x + half * 0.5, top + (bottom - top) * 0.46],
+            [x + half * 0.16, top + (bottom - top) * 0.36],
+            [x - half * 0.22, top + (bottom - top) * 0.46],
+            [x - half * 0.46, top + (bottom - top) * 0.4],
+          ],
+          snow,
+          snowAlpha,
+        );
+      }
+    }
+    fillRectAlpha(
+      c,
+      x - h * 0.025,
+      baseY - h * 0.06,
+      x + h * 0.025,
+      baseY,
+      color,
+      alpha,
+    );
+  };
+  for (let i = 0; i < 46; i += 1) {
+    const x = width * (i / 46 + hash01(i + 13201) * 0.015);
+    const baseY =
+      height * 0.66 +
+      Math.sin((x / width) * Math.PI * 2.2 + 0.4) * height * 0.02 +
+      height * 0.012;
+    const h = height * (0.06 + hash01(i + 13202) * 0.05);
+    pine(x, baseY, h, pineFar, 0.85, 0.55);
+  }
+  hill(0.76, 0.025, 1.6, 2.1, hexToRgb("#dde7f3"), 0.98);
+  // Warm-lit cabin on the mid hill.
+  const cx = width * 0.6;
+  const cy = height * 0.77;
+  const cw = width * 0.085;
+  const ch = height * 0.07;
+  c.radialGlow(cx, cy, height * 0.22, warm, 0.18, 2);
+  fillRectAlpha(
+    c,
+    cx - cw / 2,
+    cy - ch,
+    cx + cw / 2,
+    cy,
+    hexToRgb("#4a3427"),
+    0.97,
+  );
+  for (let i = 1; i < 5; i += 1) {
+    const ly = cy - ch + (ch * i) / 5;
+    c.drawLine(cx - cw / 2, ly, cx + cw / 2, ly, hexToRgb("#33241b"), 0.6, 1);
+  }
+  // Chimney + smoke.
+  fillRectAlpha(
+    c,
+    cx + cw * 0.18,
+    cy - ch - height * 0.07,
+    cx + cw * 0.3,
+    cy - ch - height * 0.02,
+    hexToRgb("#3d2c22"),
+    0.97,
+  );
+  for (let i = 0; i < 9; i += 1) {
+    const t = i / 9;
+    c.softEllipse(
+      cx + cw * 0.24 + Math.sin(t * 5) * width * 0.01 + t * width * 0.03,
+      cy - ch - height * (0.09 + t * 0.16),
+      height * (0.012 + t * 0.022),
+      height * (0.009 + t * 0.016),
+      0.3,
+      [214, 222, 236],
+      0.32 * (1 - t),
+    );
+  }
+  // Snow-laden roof.
+  c.fillPolygon(
+    [
+      [cx - cw * 0.66, cy - ch + 1],
+      [cx, cy - ch - height * 0.06],
+      [cx + cw * 0.66, cy - ch + 1],
+    ],
+    hexToRgb("#5a3b2c"),
+    0.97,
+  );
+  c.fillPolygon(
+    [
+      [cx - cw * 0.7, cy - ch - 1],
+      [cx, cy - ch - height * 0.07],
+      [cx + cw * 0.7, cy - ch - 1],
+      [cx + cw * 0.62, cy - ch + height * 0.012],
+      [cx, cy - ch - height * 0.045],
+      [cx - cw * 0.62, cy - ch + height * 0.012],
+    ],
+    snow,
+    0.97,
+  );
+  // Glowing windows + door.
+  for (const wx of [-0.28, 0.2]) {
+    const x0 = cx + cw * wx - cw * 0.1;
+    const y0 = cy - ch * 0.68;
+    c.radialGlow(x0 + cw * 0.1, y0 + ch * 0.18, ch * 0.9, warm, 0.45, 2);
+    fillRectAlpha(c, x0, y0, x0 + cw * 0.2, y0 + ch * 0.36, warm, 0.95);
+    c.drawLine(
+      x0 + cw * 0.1,
+      y0,
+      x0 + cw * 0.1,
+      y0 + ch * 0.36,
+      hexToRgb("#4a3427"),
+      0.8,
+      1,
+    );
+    c.drawLine(
+      x0,
+      y0 + ch * 0.18,
+      x0 + cw * 0.2,
+      y0 + ch * 0.18,
+      hexToRgb("#4a3427"),
+      0.8,
+      1,
+    );
+  }
+  fillRectAlpha(
+    c,
+    cx - cw * 0.04,
+    cy - ch * 0.55,
+    cx + cw * 0.08,
+    cy,
+    hexToRgb("#2c1f17"),
+    0.95,
+  );
+  // Warm light spilling onto the snow.
+  c.softEllipse(
+    cx,
+    cy + height * 0.03,
+    cw * 1.4,
+    height * 0.025,
+    0,
+    warm,
+    0.22,
+  );
+  // Foreground snowfield with soft drift shading.
+  hill(0.86, 0.018, 1.1, 0.9, snow, 0.98);
+  for (let i = 0; i < 5; i += 1) {
+    const y = height * (0.89 + i * 0.024);
+    c.softEllipse(
+      width * (0.15 + hash01(i + 13301) * 0.7),
+      y,
+      width * (0.18 + hash01(i + 13302) * 0.12),
+      height * 0.012,
+      0,
+      snowShade,
+      0.35,
+    );
+  }
+  // Footpath winding toward the cabin.
+  const path = [];
+  for (let i = 0; i <= 30; i += 1) {
+    const t = i / 30;
+    path.push([
+      cx + (width * 0.38 - cx) * t + Math.sin(t * Math.PI * 1.4) * width * 0.05,
+      cy + (height * 1.02 - cy) * t,
+    ]);
+  }
+  for (let i = 0; i < path.length - 1; i += 1) {
+    const t = i / path.length;
+    c.drawLine(
+      path[i][0],
+      path[i][1],
+      path[i + 1][0],
+      path[i + 1][1],
+      snowShade,
+      0.55,
+      Math.max(1, Math.round(1 + t * height * 0.02)),
+    );
+  }
+  // Large snow-laden pines framing both edges.
+  pine(width * 0.06, height * 0.98, height * 0.62, pineDark, 0.97, 0.9);
+  pine(width * 0.17, height * 1.02, height * 0.42, pineDark, 0.96, 0.88);
+  pine(width * 0.93, height * 0.99, height * 0.56, pineDark, 0.97, 0.9);
+  pine(width * 0.83, height * 1.0, height * 0.34, pineDark, 0.95, 0.88);
+  // Static falling snow (gives depth in still previews; live snowfall is the `snow` motion layer).
+  for (let i = 0; i < 300; i += 1) {
+    const x = width * hash01(i * 3 + 13401);
+    const y = height * hash01(i * 3 + 13402);
+    const r = (0.5 + hash01(i * 3 + 13403) ** 3 * 2.4) * (height / 500);
+    c.softEllipse(
+      x,
+      y,
+      r,
+      r,
+      0,
+      [255, 255, 255],
+      0.55 + hash01(i + 13404) * 0.35,
+    );
+  }
+  for (let i = 0; i < 9; i += 1) {
+    const x = width * hash01(i * 2 + 13501);
+    const y = height * hash01(i * 2 + 13502);
+    c.radialGlow(
+      x,
+      y,
+      height * (0.012 + hash01(i + 13503) * 0.012),
+      [255, 255, 255],
+      0.55,
+      1.4,
+    );
+  }
+  return c;
+}
+
 function paintGenericPreview(width, height, swatches) {
   const c = new Canvas(width, height);
   const [bg, panel, text, accent, status] = swatches.map(hexToRgb);
@@ -5052,6 +5366,7 @@ const PAINTERS = {
   "amber-crt": paintAmberCrt,
   "steampunk-brass": paintSteampunkBrass,
   "cosmic-nebula": paintCosmicNebula,
+  "winter-snow": paintWinterSnow,
 };
 
 // ---------------------------------------------------------------------------
@@ -5186,6 +5501,7 @@ function validateManifest(skinId, manifest, sourceDir) {
       "petals",
       "grid",
       "ripples",
+      "snow",
     ];
     if (!motionKinds.includes(motion.kind)) {
       fail(`unsupported background.motion.kind '${motion.kind}'`);
@@ -5400,6 +5716,14 @@ function mimeForPath(relPath) {
 // Build pipeline
 // ---------------------------------------------------------------------------
 
+/**
+ * Optional per-skin cover wallpaper resolution overrides (default 800x500).
+ * Live-motion showcase skins render sharper wallpapers so large windows do not upscale.
+ */
+const WALLPAPER_SIZES = {
+  "winter-snow": [1280, 800],
+};
+
 function ensureGeneratedAssets(skinId, manifest, sourceDir) {
   const painter = PAINTERS[skinId];
   if (manifest.background) {
@@ -5413,8 +5737,9 @@ function ensureGeneratedAssets(skinId, manifest, sourceDir) {
       const outPath = path.join(sourceDir, layer.asset);
       fs.mkdirSync(path.dirname(outPath), { recursive: true });
       const isTile = layer.fit === "tile";
-      const width = isTile ? 192 : 800;
-      const height = isTile ? 192 : 500;
+      const [coverW, coverH] = WALLPAPER_SIZES[skinId] ?? [800, 500];
+      const width = isTile ? 192 : coverW;
+      const height = isTile ? 192 : coverH;
       const canvas = painter(width, height);
       fs.writeFileSync(outPath, encodePng(width, height, canvas.rgb));
     }

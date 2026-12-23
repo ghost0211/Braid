@@ -3,4 +3,4 @@
 /**
  * Built-in zero-script GPU dynamic background preset kind.
  */
-export type SkinBackgroundMotionKind = "none" | "aurora" | "particles" | "petals" | "grid" | "ripples";
+export type SkinBackgroundMotionKind = "none" | "aurora" | "particles" | "petals" | "grid" | "ripples" | "snow";
