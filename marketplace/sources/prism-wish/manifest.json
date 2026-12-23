@@ -3,12 +3,13 @@
   "id": "prism-wish",
   "name": "Prism Wish",
   "author": "Lumina Atelier",
-  "version": "1.0.0",
+  "version": "2.0.0",
   "description": "Dreamy magical-girl pastel sky with prism sparkles, moonlit wishes, and wand-and-heart icon slots.",
   "tags": [
     "dark",
     "light",
     "background",
+    "hd",
     "glass",
     "icons",
     "fonts",
@@ -123,15 +124,15 @@
   },
   "background": {
     "app": {
-      "asset": "assets/backgrounds/prism-wish.png",
+      "asset": "assets/backgrounds/prism-wish.webp",
       "fit": "cover",
       "position": "center",
-      "opacity": 0.88,
+      "opacity": 0.9,
       "blurPx": 0,
-      "scrimOpacity": 0.17
+      "scrimOpacity": 0.14
     },
     "panelOpacity": 0.66,
-    "panelBlurPx": 11
+    "panelBlurPx": 4
   },
   "fonts": [],
   "icons": {

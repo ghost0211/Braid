@@ -25,9 +25,10 @@ use std::sync::{Arc, LazyLock};
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
 use braid_protocol::{
-    SaveCustomSkinInput, SkinAssetData, SkinBackgroundConfig, SkinBackgroundLayer, SkinCodeTheme,
-    SkinContrastWarning, SkinDetail, SkinFontFace, SkinManifest, SkinPolarity, SkinSettings,
-    SkinSummary, SkinVariants,
+    SaveCustomSkinInput, SkinAssetData, SkinBackgroundConfig, SkinBackgroundFit,
+    SkinBackgroundLayer, SkinBackgroundMotionKind, SkinCodeTheme, SkinContrastWarning, SkinDetail,
+    SkinDockStyle, SkinFolderStyle, SkinFontFace, SkinIconSlot, SkinManifest, SkinPolarity,
+    SkinProjectRunningEffect, SkinRunningEffect, SkinSettings, SkinSummary, SkinVariants,
 };
 use braid_store::Store;
 use parking_lot::Mutex as SyncMutex;
@@ -646,12 +647,10 @@ fn load_installed_detail_sync(themes_dir: &Path, skin_id: &str) -> Result<SkinDe
 
     let manifest_path = skin_dir.join("manifest.json");
     let manifest_raw = read_bounded_regular_file(&manifest_path, MAX_SVG_CSS_BYTES)?;
-    let parsed_manifest: SkinManifest = serde_json::from_slice(&manifest_raw).map_err(|err| {
-        BraidError::new(
-            BraidError::INVALID_PATH,
-            format!("Invalid manifest.json in skin '{skin_id}': {err}"),
-        )
-    })?;
+    let parsed_manifest = parse_skin_manifest_bytes(
+        &manifest_raw,
+        &format!("Invalid manifest.json in skin '{skin_id}'"),
+    )?;
     if parsed_manifest.id != skin_id {
         return Err(BraidError::new(
             BraidError::INVALID_PATH,
@@ -1166,12 +1165,8 @@ fn install_validated_files_sync(
         ));
     }
 
-    let parsed_manifest: SkinManifest = serde_json::from_slice(&manifest_bytes).map_err(|err| {
-        BraidError::new(
-            BraidError::INVALID_PATH,
-            format!("Failed to parse manifest.json: {err}"),
-        )
-    })?;
+    let parsed_manifest =
+        parse_skin_manifest_bytes(&manifest_bytes, "Failed to parse manifest.json")?;
 
     let skin_id = validate_skin_id(&parsed_manifest.id)?.to_owned();
     if is_builtin_skin_id(&skin_id) {
@@ -1967,6 +1962,173 @@ fn hex_lower(bytes: &[u8]) -> String {
 // -----------------------------------------------------------------------------
 // Manifest, Token & CSS Security Validation
 // -----------------------------------------------------------------------------
+
+/// Preprocesses raw `manifest.json` JSON before typed deserialization so unknown future enum
+/// variants degrade gracefully with `tracing::warn!` instead of rejecting the entire skin package.
+///
+/// Security checks (`schemaVersion`, path traversal, symlink defense, `custom.css` validation,
+/// SVG sanitization, file size limits, and WCAG contrast inspection) remain strictly enforced.
+fn downgrade_unknown_future_manifest_enums(value: &mut serde_json::Value) {
+    let Some(root) = value.as_object_mut() else {
+        return;
+    };
+    let skin_id = root
+        .get("id")
+        .and_then(serde_json::Value::as_str)
+        .unwrap_or("<unknown>")
+        .to_owned();
+
+    if let Some(bg) = root
+        .get_mut("background")
+        .and_then(serde_json::Value::as_object_mut)
+    {
+        for layer_name in ["app", "sidebar", "conversation"] {
+            if let Some(layer) = bg
+                .get_mut(layer_name)
+                .and_then(serde_json::Value::as_object_mut)
+                && let Some(fit_str) = layer
+                    .get("fit")
+                    .and_then(serde_json::Value::as_str)
+                    .map(str::to_owned)
+                && serde_json::from_value::<SkinBackgroundFit>(serde_json::Value::String(
+                    fit_str.clone(),
+                ))
+                .is_err()
+            {
+                warn!(
+                    skin_id = %skin_id,
+                    layer = layer_name,
+                    fit = %fit_str,
+                    "Downgrading unknown future background.fit value to default"
+                );
+                layer.remove("fit");
+            }
+        }
+
+        let unknown_motion_kind = bg
+            .get("motion")
+            .and_then(serde_json::Value::as_object)
+            .and_then(|motion| motion.get("kind"))
+            .and_then(serde_json::Value::as_str)
+            .filter(|kind| {
+                serde_json::from_value::<SkinBackgroundMotionKind>(serde_json::Value::String(
+                    (*kind).to_owned(),
+                ))
+                .is_err()
+            })
+            .map(str::to_owned);
+        if let Some(kind) = unknown_motion_kind {
+            warn!(
+                skin_id = %skin_id,
+                motion_kind = %kind,
+                "Downgrading unknown future background.motion.kind by removing motion layer"
+            );
+            bg.remove("motion");
+        }
+    }
+
+    if let Some(icons) = root
+        .get_mut("icons")
+        .and_then(serde_json::Value::as_object_mut)
+    {
+        let unknown_slots: Vec<String> = icons
+            .keys()
+            .filter(|key| {
+                serde_json::from_value::<SkinIconSlot>(serde_json::Value::String((*key).clone()))
+                    .is_err()
+            })
+            .cloned()
+            .collect();
+        for slot in unknown_slots {
+            warn!(
+                skin_id = %skin_id,
+                icon_slot = %slot,
+                "Ignoring unknown future icon slot in skin manifest"
+            );
+            icons.remove(&slot);
+        }
+    }
+
+    if let Some(effects) = root
+        .get_mut("effects")
+        .and_then(serde_json::Value::as_object_mut)
+    {
+        let mut stripped = false;
+        if let Some(raw) = effects
+            .get("runningEffect")
+            .and_then(serde_json::Value::as_str)
+            .map(str::to_owned)
+            && serde_json::from_value::<SkinRunningEffect>(serde_json::Value::String(raw.clone()))
+                .is_err()
+        {
+            warn!(
+                skin_id = %skin_id,
+                running_effect = %raw,
+                "Downgrading unknown future effects.runningEffect to default"
+            );
+            effects.remove("runningEffect");
+            stripped = true;
+        }
+        if let Some(raw) = effects
+            .get("dockStyle")
+            .and_then(serde_json::Value::as_str)
+            .map(str::to_owned)
+            && serde_json::from_value::<SkinDockStyle>(serde_json::Value::String(raw.clone()))
+                .is_err()
+        {
+            warn!(
+                skin_id = %skin_id,
+                dock_style = %raw,
+                "Downgrading unknown future effects.dockStyle to default"
+            );
+            effects.remove("dockStyle");
+            stripped = true;
+        }
+        if let Some(raw) = effects
+            .get("folderStyle")
+            .and_then(serde_json::Value::as_str)
+            .map(str::to_owned)
+            && serde_json::from_value::<SkinFolderStyle>(serde_json::Value::String(raw.clone()))
+                .is_err()
+        {
+            warn!(
+                skin_id = %skin_id,
+                folder_style = %raw,
+                "Downgrading unknown future effects.folderStyle to default"
+            );
+            effects.remove("folderStyle");
+            stripped = true;
+        }
+        if let Some(raw) = effects
+            .get("projectRunningEffect")
+            .and_then(serde_json::Value::as_str)
+            .map(str::to_owned)
+            && serde_json::from_value::<SkinProjectRunningEffect>(serde_json::Value::String(
+                raw.clone(),
+            ))
+            .is_err()
+        {
+            warn!(
+                skin_id = %skin_id,
+                project_running_effect = %raw,
+                "Downgrading unknown future effects.projectRunningEffect to default"
+            );
+            effects.remove("projectRunningEffect");
+            stripped = true;
+        }
+        if stripped && effects.is_empty() {
+            root.remove("effects");
+        }
+    }
+}
+
+fn parse_skin_manifest_bytes(raw: &[u8], context: &str) -> Result<SkinManifest> {
+    let mut value: serde_json::Value = serde_json::from_slice(raw)
+        .map_err(|err| BraidError::new(BraidError::INVALID_PATH, format!("{context}: {err}")))?;
+    downgrade_unknown_future_manifest_enums(&mut value);
+    serde_json::from_value(value)
+        .map_err(|err| BraidError::new(BraidError::INVALID_PATH, format!("{context}: {err}")))
+}
 
 fn validate_and_normalize_manifest(
     mut manifest: SkinManifest,
@@ -3794,10 +3956,7 @@ fn build_builtin_detail(id: &str) -> Option<SkinDetail> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use braid_protocol::{
-        SkinAssetInput, SkinBackgroundFit, SkinBackgroundMotionKind, SkinDockStyle,
-        SkinFolderStyle, SkinIconSlot, SkinProjectRunningEffect, SkinRunningEffect,
-    };
+    use braid_protocol::SkinAssetInput;
 
     fn minimal_png() -> Vec<u8> {
         // Minimal valid 1x1 PNG signature + header bytes.
@@ -4845,5 +5004,196 @@ mod tests {
                 .await
                 .is_err()
         );
+    }
+
+    #[tokio::test]
+    async fn forward_compat_downgrades_unknown_future_enums_while_preserving_security_guardrails() {
+        let tmp = tempfile::tempdir().unwrap();
+        let store = Store::open_in(tmp.path().join("store")).await.unwrap();
+        let png = minimal_png();
+        let safe_svg = b"<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 16 16\"><circle cx=\"8\" cy=\"8\" r=\"6\"/></svg>";
+        let dirty_future_svg = b"<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 16 16\"><script>alert(1)</script><rect width=\"10\" height=\"10\" onclick=\"alert(2)\"/></svg>";
+
+        // 1. Archive with unknown future motion.kind, unknown icons slot, unknown effects fields,
+        //    and unknown background.fit installs cleanly with graceful downgrade and SVG sanitization.
+        let future_manifest = serde_json::json!({
+            "schemaVersion": 1,
+            "id": "future-compat-skin",
+            "name": "Future Compat Skin",
+            "version": "3.0.0",
+            "variants": {
+                "dark": {
+                    "--bg-app": "#0e121a",
+                    "--bg-panel": "#161d29",
+                    "--text-primary": "#eef4ff",
+                    "--accent": "#38bdf8",
+                    "--text-on-accent": "#07131e"
+                }
+            },
+            "background": {
+                "app": {
+                    "asset": "assets/bg/app.png",
+                    "fit": "parallax",
+                    "opacity": 0.9,
+                    "blurPx": 0,
+                    "scrimOpacity": 0.12
+                },
+                "panelOpacity": 0.68,
+                "panelBlurPx": 4,
+                "motion": {
+                    "kind": "meteor",
+                    "intensity": 0.6,
+                    "speed": 1.1
+                }
+            },
+            "icons": {
+                "appLogo": "assets/icons/logo.svg",
+                "futureSlot": "assets/icons/future.svg"
+            },
+            "effects": {
+                "runningEffect": "wave",
+                "dockStyle": "glassIsland",
+                "folderStyle": "neonTab",
+                "projectRunningEffect": "hologram"
+            }
+        })
+        .to_string();
+
+        let future_zip = build_zip_bytes(&[
+            ("manifest.json", future_manifest.as_bytes()),
+            ("assets/bg/app.png", &png),
+            ("assets/icons/logo.svg", safe_svg),
+            ("assets/icons/future.svg", dirty_future_svg),
+        ]);
+        let summary = install_skin_archive_bytes(&store, future_zip)
+            .await
+            .expect("future enum manifest should gracefully downgrade and install");
+        assert_eq!(summary.id, "future-compat-skin");
+        assert!(summary.has_background);
+        assert!(summary.has_icons);
+
+        let detail = get_skin(&store, "future-compat-skin")
+            .await
+            .expect("get downgraded skin");
+        let bg = detail
+            .manifest
+            .background
+            .as_ref()
+            .expect("background kept");
+        assert!(
+            bg.motion.is_none(),
+            "unknown motion.kind should degrade by removing motion layer"
+        );
+        assert_eq!(
+            bg.app.as_ref().expect("app layer kept").fit,
+            SkinBackgroundFit::Cover
+        );
+        assert_eq!(detail.manifest.icons.len(), 1);
+        assert_eq!(
+            detail
+                .manifest
+                .icons
+                .get(&SkinIconSlot::AppLogo)
+                .map(String::as_str),
+            Some("assets/icons/logo.svg")
+        );
+        let effects = detail.manifest.effects.as_ref().expect("known effect kept");
+        assert_eq!(effects.running_effect, Some(SkinRunningEffect::Wave));
+        assert!(effects.dock_style.is_none());
+        assert!(effects.folder_style.is_none());
+        assert!(effects.project_running_effect.is_none());
+
+        // Even unreferenced future SVG assets are still sanitized on install!
+        let sanitized_future =
+            read_skin_asset(&store, "future-compat-skin", "assets/icons/future.svg")
+                .await
+                .expect("read sanitized future svg");
+        let decoded_svg = String::from_utf8(
+            BASE64_STANDARD
+                .decode(&sanitized_future.data_base64)
+                .unwrap(),
+        )
+        .unwrap();
+        assert!(!decoded_svg.contains("<script"));
+        assert!(!decoded_svg.contains("onclick"));
+
+        // 2. When ALL effects fields are unknown, effects degrades cleanly to None.
+        let all_unknown_effects = serde_json::json!({
+            "schemaVersion": 1,
+            "id": "future-effects-only",
+            "name": "Future Effects Only",
+            "variants": { "dark": { "--bg-app": "#111316" } },
+            "effects": { "projectRunningEffect": "hologram" }
+        })
+        .to_string();
+        install_skin_from_json(&store, &all_unknown_effects)
+            .await
+            .expect("install skin with all unknown effects");
+        let effects_detail = get_skin(&store, "future-effects-only").await.unwrap();
+        assert!(effects_detail.manifest.effects.is_none());
+
+        // 3. Loading an already-on-disk manifest with future enums (simulating app downgrade) also succeeds.
+        let on_disk_manifest = themes_dir_for_store(&store)
+            .join("future-effects-only")
+            .join("manifest.json");
+        fs::write(&on_disk_manifest, &all_unknown_effects).unwrap();
+        let reloaded = get_skin(&store, "future-effects-only")
+            .await
+            .expect("load_installed_detail_sync should gracefully downgrade on disk");
+        assert!(reloaded.manifest.effects.is_none());
+
+        // 4. Security guardrails remain strictly enforced alongside future enum fields.
+        let zip_slip_with_future = build_zip_bytes(&[
+            ("manifest.json", future_manifest.as_bytes()),
+            ("assets/bg/app.png", &png),
+            ("assets/icons/logo.svg", safe_svg),
+            ("../escape.png", &png),
+        ]);
+        assert!(
+            install_skin_archive_bytes(&store, zip_slip_with_future)
+                .await
+                .is_err()
+        );
+
+        let js_with_future = build_zip_bytes(&[
+            ("manifest.json", future_manifest.as_bytes()),
+            ("assets/bg/app.png", &png),
+            ("assets/icons/logo.svg", safe_svg),
+            ("assets/evil.js", b"alert(1)"),
+        ]);
+        assert!(
+            install_skin_archive_bytes(&store, js_with_future)
+                .await
+                .is_err()
+        );
+
+        let bad_css_manifest = serde_json::json!({
+            "schemaVersion": 1,
+            "id": "future-bad-css",
+            "name": "Future Bad CSS",
+            "variants": { "dark": { "--bg-app": "#111316" } },
+            "effects": { "projectRunningEffect": "hologram" },
+            "customCssPath": "custom.css"
+        })
+        .to_string();
+        let bad_css_zip = build_zip_bytes(&[
+            ("manifest.json", bad_css_manifest.as_bytes()),
+            ("custom.css", b"@import url('https://evil.example/a.css');"),
+        ]);
+        assert!(
+            install_skin_archive_bytes(&store, bad_css_zip)
+                .await
+                .is_err()
+        );
+
+        let bad_schema = serde_json::json!({
+            "schemaVersion": 2,
+            "id": "future-schema-v2",
+            "name": "Future Schema V2",
+            "variants": { "dark": { "--bg-app": "#111316" } },
+            "effects": { "projectRunningEffect": "hologram" }
+        })
+        .to_string();
+        assert!(install_skin_from_json(&store, &bad_schema).await.is_err());
     }
 }

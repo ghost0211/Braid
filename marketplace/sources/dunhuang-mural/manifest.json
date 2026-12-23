@@ -3,12 +3,13 @@
   "id": "dunhuang-mural",
   "name": "Dunhuang Mural",
   "author": "Mogao Atelier",
-  "version": "1.0.0",
+  "version": "2.0.0",
   "description": "Weathered Mogao cave fresco in mineral pigments: lotus caisson ceiling, flying apsara ribbons and auspicious cloud scrolls in ochre, malachite and cinnabar.",
   "tags": [
     "dark",
     "light",
     "background",
+    "hd",
     "glass",
     "icons",
     "fonts",
@@ -125,15 +126,15 @@
   },
   "background": {
     "app": {
-      "asset": "assets/backgrounds/dunhuang-mural.png",
+      "asset": "assets/backgrounds/dunhuang-mural.webp",
       "fit": "cover",
       "position": "center",
-      "opacity": 0.88,
+      "opacity": 0.9,
       "blurPx": 0,
-      "scrimOpacity": 0.2
+      "scrimOpacity": 0.14
     },
-    "panelOpacity": 0.7,
-    "panelBlurPx": 8,
+    "panelOpacity": 0.68,
+    "panelBlurPx": 4,
     "motion": {
       "kind": "petals",
       "intensity": 0.34,

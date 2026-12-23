@@ -3,12 +3,13 @@
   "id": "bauhaus-grid",
   "name": "Bauhaus Grid",
   "author": "Werkbund Studio",
-  "version": "1.0.0",
+  "version": "2.0.0",
   "description": "Bauhaus poster composition on warm paper: primary red, yellow and blue circles, squares and triangles on a strict modular grid, with square-cornered panels.",
   "tags": [
     "dark",
     "light",
     "background",
+    "hd",
     "glass",
     "icons",
     "fonts",
@@ -125,15 +126,15 @@
   },
   "background": {
     "app": {
-      "asset": "assets/backgrounds/bauhaus-grid.png",
+      "asset": "assets/backgrounds/bauhaus-grid.webp",
       "fit": "cover",
       "position": "center",
-      "opacity": 0.86,
+      "opacity": 0.88,
       "blurPx": 0,
-      "scrimOpacity": 0.24
+      "scrimOpacity": 0.16
     },
-    "panelOpacity": 0.74,
-    "panelBlurPx": 6,
+    "panelOpacity": 0.72,
+    "panelBlurPx": 3,
     "motion": {
       "kind": "grid",
       "intensity": 0.28,

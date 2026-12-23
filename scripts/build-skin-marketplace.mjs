@@ -9,6 +9,7 @@
  * Usage: node scripts/build-skin-marketplace.mjs
  * Optional env: BRAID_SKINS_BASE_URL=https://raw.githubusercontent.com/<owner>/<repo>/main/marketplace
  */
+import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
@@ -5790,6 +5791,69 @@ function writePreview(skinId, manifest) {
   fs.writeFileSync(previewPath, encodePng(width, height, canvas.rgb));
 }
 
+const MOCK_INLINE_ASSET_THRESHOLD_BYTES = 48 * 1024;
+const MOCK_THUMBNAIL_WIDTH = 320;
+const MOCK_THUMBNAIL_HEIGHT = 180;
+const MOCK_THUMBNAIL_MAX_BYTES = 12 * 1024;
+
+function isRasterImagePath(relPath) {
+  return /\.(png|jpe?g|webp|avif)$/i.test(relPath);
+}
+
+/**
+ * Downscales large wallpaper assets into compact 320x180 WebP thumbnails (<= 12 KiB)
+ * strictly for `marketplace/mock-catalog.json`, while `.braid-skin` packages retain
+ * full-resolution HD WebP assets.
+ */
+function buildMockThumbnailsWithPython(items) {
+  if (items.length === 0) return new Map();
+  const script = [
+    "import base64, io, json, sys",
+    "from PIL import Image",
+    "req = json.loads(sys.stdin.read())",
+    "out = {}",
+    "for item in req:",
+    "    im = Image.open(item['path']).convert('RGB').resize((item['w'], item['h']), Image.Resampling.LANCZOS)",
+    "    chosen = None",
+    "    for q in (68, 58, 48, 38, 28):",
+    "        buf = io.BytesIO()",
+    "        im.save(buf, format='WEBP', quality=q, method=6)",
+    "        data = buf.getvalue()",
+    "        chosen = data",
+    "        if len(data) <= item['maxBytes']:",
+    "            break",
+    "    out[item['key']] = {",
+    "        'mimeType': 'image/webp',",
+    "        'dataBase64': base64.b64encode(chosen).decode('ascii'),",
+    "        'size': len(chosen),",
+    "    }",
+    "sys.stdout.write(json.dumps(out))",
+  ].join("\n");
+  try {
+    const stdout = execFileSync("python3", ["-c", script], {
+      input: JSON.stringify(items),
+      encoding: "utf8",
+      maxBuffer: 32 * 1024 * 1024,
+      stdio: ["pipe", "pipe", "pipe"],
+    });
+    return new Map(Object.entries(JSON.parse(stdout)));
+  } catch {
+    return null;
+  }
+}
+
+function buildFallbackMockThumbnail(manifest) {
+  const width = 240;
+  const height = 135;
+  const canvas = paintGenericPreview(width, height, manifest.previewSwatches);
+  const png = encodePng(width, height, canvas.rgb);
+  return {
+    mimeType: "image/png",
+    dataBase64: png.toString("base64"),
+    size: png.length,
+  };
+}
+
 function main() {
   fs.mkdirSync(PACKAGES_DIR, { recursive: true });
   fs.mkdirSync(PREVIEWS_DIR, { recursive: true });
@@ -5810,7 +5874,8 @@ function main() {
   }
 
   const registryEntries = [];
-  const mockSkins = [];
+  const preparedMockSkins = [];
+  const thumbnailRequests = [];
 
   for (const skinId of orderedIds) {
     const sourceDir = path.join(SOURCES_DIR, skinId);
@@ -5848,21 +5913,32 @@ function main() {
 
     const customCssPath = manifest.customCssPath;
     let customCss = null;
-    const assets = [];
+    const rawAssets = [];
     for (const rel of files) {
       if (rel === "manifest.json" || rel === customCssPath) continue;
-      const data = fs.readFileSync(path.join(sourceDir, rel));
-      assets.push({
-        relativePath: rel,
-        mimeType: mimeForPath(rel),
-        dataBase64: data.toString("base64"),
-        size: data.length,
-      });
+      const fullPath = path.join(sourceDir, rel);
+      const data = fs.readFileSync(fullPath);
+      const thumbKey = `${skinId}:${rel}`;
+      if (
+        isRasterImagePath(rel) &&
+        data.length > MOCK_INLINE_ASSET_THRESHOLD_BYTES
+      ) {
+        thumbnailRequests.push({
+          key: thumbKey,
+          path: fullPath,
+          w: MOCK_THUMBNAIL_WIDTH,
+          h: MOCK_THUMBNAIL_HEIGHT,
+          maxBytes: MOCK_THUMBNAIL_MAX_BYTES,
+        });
+        rawAssets.push({ rel, thumbKey, data: null });
+      } else {
+        rawAssets.push({ rel, thumbKey: null, data });
+      }
     }
     if (customCssPath) {
       customCss = fs.readFileSync(path.join(sourceDir, customCssPath), "utf8");
     }
-    mockSkins.push({
+    preparedMockSkins.push({
       entry: {
         ...entry,
         // Mock store cards use crisp swatches instead of a remote <img> request.
@@ -5870,12 +5946,38 @@ function main() {
       },
       manifest,
       customCss,
-      assets,
+      rawAssets,
     });
     console.log(
       `built ${skinId.padEnd(18)} v${manifest.version.padEnd(6)} ${(archive.length / 1024).toFixed(1).padStart(7)} KiB  ${sha256.slice(0, 12)}…  (${files.length} files)`,
     );
   }
+
+  const generatedThumbs = buildMockThumbnailsWithPython(thumbnailRequests);
+  const mockSkins = preparedMockSkins.map(
+    ({ entry, manifest, customCss, rawAssets }) => {
+      const assets = rawAssets.map(({ rel, thumbKey, data }) => {
+        if (thumbKey) {
+          const thumb =
+            generatedThumbs?.get(thumbKey) ??
+            buildFallbackMockThumbnail(manifest);
+          return {
+            relativePath: rel,
+            mimeType: thumb.mimeType,
+            dataBase64: thumb.dataBase64,
+            size: thumb.size,
+          };
+        }
+        return {
+          relativePath: rel,
+          mimeType: mimeForPath(rel),
+          dataBase64: data.toString("base64"),
+          size: data.length,
+        };
+      });
+      return { entry, manifest, customCss, assets };
+    },
+  );
 
   const registry = {
     schemaVersion: 1,
@@ -5889,14 +5991,16 @@ function main() {
     schemaVersion: 1,
     skins: mockSkins,
   };
-  fs.writeFileSync(MOCK_CATALOG_PATH, `${JSON.stringify(mockCatalog)}\n`);
+  const mockCatalogJson = `${JSON.stringify(mockCatalog)}\n`;
+  fs.writeFileSync(MOCK_CATALOG_PATH, mockCatalogJson);
 
   const totalBytes = registryEntries.reduce(
     (sum, entry) => sum + (entry.sizeBytes ?? 0),
     0,
   );
+  const mockCatalogBytes = Buffer.byteLength(mockCatalogJson, "utf8");
   console.log(
-    `\nMarketplace ready: ${registryEntries.length} skins, ${(totalBytes / 1024).toFixed(1)} KiB total, registry + mock catalog written.`,
+    `\nMarketplace ready: ${registryEntries.length} skins, ${(totalBytes / 1024).toFixed(1)} KiB packages, ${(mockCatalogBytes / 1024).toFixed(1)} KiB mock-catalog.json (${thumbnailRequests.length} downscaled thumbnails).`,
   );
 }
 

@@ -24,6 +24,7 @@ import { type MessageKey, useT } from "../../i18n";
 import { api } from "../../lib/ipc";
 import { skinTagKey } from "../../stores/skin-tags";
 import { useSkinsStore } from "../../stores/skins";
+import { useUpdaterStore } from "../updater/store";
 import {
   paginateSkins,
   SKIN_PAGE_SIZE,
@@ -128,6 +129,73 @@ function formatBytesCompact(
   return `${sizeBytes} B`;
 }
 
+function parseAppVersionParts(raw: string): {
+  core: number[];
+  pre: string[] | null;
+} | null {
+  const cleaned = raw.trim().replace(/^v/i, "").split("+", 1)[0]?.trim();
+  if (!cleaned) return null;
+  const dashIdx = cleaned.indexOf("-");
+  const coreStr = dashIdx >= 0 ? cleaned.slice(0, dashIdx) : cleaned;
+  const preStr = dashIdx >= 0 ? cleaned.slice(dashIdx + 1) : "";
+  const segments = coreStr.split(".");
+  if (segments.length === 0) return null;
+  const core: number[] = [];
+  for (const seg of segments) {
+    if (!/^\d+$/.test(seg)) return null;
+    core.push(Number.parseInt(seg, 10));
+  }
+  const pre = preStr ? preStr.split(".") : null;
+  return { core, pre };
+}
+
+/**
+ * Returns `true` when `currentVersion` is strictly lower than `minAppVersion`.
+ * Missing, blank, or unparseable `minAppVersion` values are treated as compatible.
+ */
+export function isAppVersionBelowMin(
+  currentVersion: string,
+  minAppVersion: string | null | undefined,
+): boolean {
+  if (!minAppVersion?.trim()) return false;
+  const current = parseAppVersionParts(currentVersion);
+  const required = parseAppVersionParts(minAppVersion);
+  if (!current || !required) return false;
+
+  const len = Math.max(current.core.length, required.core.length);
+  for (let i = 0; i < len; i += 1) {
+    const a = current.core[i] ?? 0;
+    const b = required.core[i] ?? 0;
+    if (a < b) return true;
+    if (a > b) return false;
+  }
+
+  if (current.pre && !required.pre) return true;
+  if (!current.pre && required.pre) return false;
+  if (current.pre && required.pre) {
+    const preLen = Math.max(current.pre.length, required.pre.length);
+    for (let i = 0; i < preLen; i += 1) {
+      const a = current.pre[i];
+      const b = required.pre[i];
+      if (a === undefined) return true;
+      if (b === undefined) return false;
+      if (a === b) continue;
+      const aNum = /^\d+$/.test(a);
+      const bNum = /^\d+$/.test(b);
+      if (aNum && bNum) {
+        return Number.parseInt(a, 10) < Number.parseInt(b, 10);
+      }
+      if (aNum !== bNum) return aNum;
+      return a < b;
+    }
+  }
+  return false;
+}
+
+function formatRequiredVersion(version: string | null | undefined): string {
+  return (version ?? "").trim().replace(/^v/i, "");
+}
+
 function isSafeHttpsPreviewUrl(url: string | null | undefined): url is string {
   if (!url) return false;
   if (typeof URL === "function") {
@@ -150,6 +218,7 @@ export function SkinDiscoverPanel() {
   const t = useT();
   const loadInstalledSkins = useSkinsStore((state) => state.load);
   const selectSkin = useSkinsStore((state) => state.selectSkin);
+  const currentAppVersion = useUpdaterStore((state) => state.currentVersion);
 
   const [catalog, setCatalog] = useState<SkinRegistryCatalog | null>(null);
   const [loading, setLoading] = useState(false);
@@ -263,6 +332,9 @@ export function SkinDiscoverPanel() {
   );
 
   const handleInstallOrUpdate = async (entry: RemoteSkinEntry) => {
+    if (isAppVersionBelowMin(currentAppVersion, entry.minAppVersion)) {
+      return;
+    }
     const key = `${entry.registryId}:${entry.id}`;
     setInstallingKey(key);
     try {
@@ -522,6 +594,20 @@ export function SkinDiscoverPanel() {
               const busy = installingKey === entryKey;
               const sizeLabel = formatBytesCompact(entry.sizeBytes);
               const shortSha = `${entry.sha256.slice(0, 8)}…`;
+              const requiresNewerApp = isAppVersionBelowMin(
+                currentAppVersion,
+                entry.minAppVersion,
+              );
+              const requiredVersion = formatRequiredVersion(
+                entry.minAppVersion,
+              );
+              const incompatibleTitle =
+                requiresNewerApp && requiredVersion
+                  ? t("skins.store.requiresAppVersionHint", {
+                      version: requiredVersion,
+                      current: formatRequiredVersion(currentAppVersion),
+                    })
+                  : undefined;
 
               return (
                 <li
@@ -586,6 +672,18 @@ export function SkinDiscoverPanel() {
                           })}
                         </span>
                       )}
+                      {requiresNewerApp && requiredVersion && (
+                        <span
+                          className="skin-badge skin-badge--warn"
+                          title={incompatibleTitle}
+                          data-testid={`remote-min-version-${entry.id}`}
+                        >
+                          <AlertTriangle size={11} aria-hidden="true" />
+                          {t("skins.store.requiresAppVersion", {
+                            version: requiredVersion,
+                          })}
+                        </span>
+                      )}
                     </div>
                   </button>
 
@@ -625,7 +723,8 @@ export function SkinDiscoverPanel() {
                       {entry.updateAvailable ? (
                         <Button
                           variant="primary"
-                          disabled={busy}
+                          disabled={busy || requiresNewerApp}
+                          title={incompatibleTitle}
                           onClick={() => void handleInstallOrUpdate(entry)}
                         >
                           <ArrowUpCircle size={13} aria-hidden="true" />
@@ -651,7 +750,8 @@ export function SkinDiscoverPanel() {
                       ) : (
                         <Button
                           variant="primary"
-                          disabled={busy}
+                          disabled={busy || requiresNewerApp}
+                          title={incompatibleTitle}
                           onClick={() => void handleInstallOrUpdate(entry)}
                         >
                           <Download size={13} aria-hidden="true" />
@@ -753,6 +853,29 @@ export function SkinDiscoverPanel() {
                   {formatBytesCompact(previewEntry.sizeBytes)}
                 </span>
               )}
+              {isAppVersionBelowMin(
+                currentAppVersion,
+                previewEntry.minAppVersion,
+              ) &&
+                formatRequiredVersion(previewEntry.minAppVersion) && (
+                  <span
+                    className="skin-badge skin-badge--warn"
+                    title={t("skins.store.requiresAppVersionHint", {
+                      version: formatRequiredVersion(
+                        previewEntry.minAppVersion,
+                      ),
+                      current: formatRequiredVersion(currentAppVersion),
+                    })}
+                    data-testid={`preview-min-version-${previewEntry.id}`}
+                  >
+                    <AlertTriangle size={11} aria-hidden="true" />
+                    {t("skins.store.requiresAppVersion", {
+                      version: formatRequiredVersion(
+                        previewEntry.minAppVersion,
+                      ),
+                    })}
+                  </span>
+                )}
               {previewEntry.tags.map((tag) => (
                 <span key={tag} className="skin-badge">
                   {formatSkinTagLabel(tag, t)}
@@ -786,7 +909,26 @@ export function SkinDiscoverPanel() {
               {previewEntry.updateAvailable ? (
                 <Button
                   variant="primary"
-                  disabled={installingKey === previewKey}
+                  disabled={
+                    installingKey === previewKey ||
+                    isAppVersionBelowMin(
+                      currentAppVersion,
+                      previewEntry.minAppVersion,
+                    )
+                  }
+                  title={
+                    isAppVersionBelowMin(
+                      currentAppVersion,
+                      previewEntry.minAppVersion,
+                    )
+                      ? t("skins.store.requiresAppVersionHint", {
+                          version: formatRequiredVersion(
+                            previewEntry.minAppVersion,
+                          ),
+                          current: formatRequiredVersion(currentAppVersion),
+                        })
+                      : undefined
+                  }
                   onClick={() => void handleInstallOrUpdate(previewEntry)}
                 >
                   <ArrowUpCircle size={13} aria-hidden="true" />
@@ -812,7 +954,26 @@ export function SkinDiscoverPanel() {
               ) : (
                 <Button
                   variant="primary"
-                  disabled={installingKey === previewKey}
+                  disabled={
+                    installingKey === previewKey ||
+                    isAppVersionBelowMin(
+                      currentAppVersion,
+                      previewEntry.minAppVersion,
+                    )
+                  }
+                  title={
+                    isAppVersionBelowMin(
+                      currentAppVersion,
+                      previewEntry.minAppVersion,
+                    )
+                      ? t("skins.store.requiresAppVersionHint", {
+                          version: formatRequiredVersion(
+                            previewEntry.minAppVersion,
+                          ),
+                          current: formatRequiredVersion(currentAppVersion),
+                        })
+                      : undefined
+                  }
                   onClick={() => void handleInstallOrUpdate(previewEntry)}
                 >
                   <Download size={13} aria-hidden="true" />

@@ -4274,6 +4274,9 @@ export const en: Record<MessageKey, string> = {
   "skins.store.action.apply": "Apply",
   "skins.store.shaVerified": "SHA-256 verified: {hash}",
   "skins.store.installedVersion": "Installed v{version}",
+  "skins.store.requiresAppVersion": "Requires Braid v{version}+",
+  "skins.store.requiresAppVersionHint":
+    "This skin requires Braid v{version} or newer (current: v{current}). Update Braid before installing.",
   "skins.store.loading": "Fetching community skin catalog on demand…",
   "skins.store.empty": "No community skins match the current filters",
   "skins.store.emptyNoSources":
