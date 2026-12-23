@@ -30,6 +30,8 @@ import type {
   FileDiffSummary,
   FileReadResult,
   GitBranchList,
+  GitDraftInput,
+  GitDraftResult,
   GitStatus,
   HandoffSections,
   LocalMcpStatus,
@@ -510,6 +512,110 @@ function sanitizeSpeed(speed: number | undefined): number {
     return envVal;
   }
   return 1;
+}
+
+function isSensitiveGitDraftPath(path: string): boolean {
+  const normalized = path.replaceAll("\\", "/").toLowerCase();
+  const segments = normalized.split("/").filter(Boolean);
+  if (
+    segments.some((segment) =>
+      [".ssh", ".aws", ".gnupg", ".kube", ".docker", ".git"].includes(segment),
+    )
+  ) {
+    return true;
+  }
+  if (
+    segments.some(
+      (segment) =>
+        segment.startsWith(".env") ||
+        segment.includes("secret") ||
+        segment.includes("credential") ||
+        /^id_(rsa|ed25519|ecdsa|dsa)/.test(segment),
+    )
+  ) {
+    return true;
+  }
+  const leaf = segments[segments.length - 1] ?? "";
+  return /\.(pem|key|p12|pfx|jks|keystore|kdbx|ppk|ovpn)$/.test(leaf);
+}
+
+function mockDraftFileCategory(
+  path: string,
+): "docs" | "test" | "style" | "chore" | "source" {
+  const lower = path.replaceAll("\\", "/").toLowerCase();
+  const leaf = lower.split("/").filter(Boolean).pop() ?? "";
+  if (
+    lower.startsWith("tests/") ||
+    lower.startsWith("test/") ||
+    lower.includes("/tests/") ||
+    lower.includes("/test/") ||
+    lower.includes("/__tests__/") ||
+    leaf.includes(".test.") ||
+    leaf.includes(".spec.") ||
+    leaf.startsWith("test_") ||
+    leaf.endsWith("_test.rs")
+  ) {
+    return "test";
+  }
+  const ext = leaf.includes(".") ? leaf.split(".").pop() : "";
+  if (
+    lower.startsWith("docs/") ||
+    lower.startsWith("doc/") ||
+    lower.includes("/docs/") ||
+    ["md", "mdx", "rst", "adoc", "txt"].includes(ext ?? "") ||
+    /^(readme|license|changelog|contributing)(\.|$)/.test(leaf)
+  ) {
+    return "docs";
+  }
+  if (["css", "scss", "less", "sass", "styl"].includes(ext ?? "")) {
+    return "style";
+  }
+  if (
+    lower.startsWith(".github/") ||
+    lower.includes("/.github/") ||
+    [
+      "package.json",
+      "pnpm-lock.yaml",
+      "package-lock.json",
+      "yarn.lock",
+      "cargo.toml",
+      "cargo.lock",
+      "biome.json",
+      "tsconfig.json",
+      "tauri.conf.json",
+      ".gitignore",
+      ".editorconfig",
+      "dockerfile",
+      "makefile",
+    ].includes(leaf) ||
+    leaf.startsWith("tsconfig.") ||
+    leaf.startsWith("vite.config.") ||
+    ["yaml", "yml", "toml", "lock"].includes(ext ?? "")
+  ) {
+    return "chore";
+  }
+  return "source";
+}
+
+function inferMockGitDraftPrefix(
+  files: readonly FileDiffSummary[],
+  deletionsDominant: boolean,
+): string {
+  if (files.length === 0) return "chore";
+  const categories = files.map((item) => mockDraftFileCategory(item.path));
+  if (categories.every((category) => category === "docs")) return "docs";
+  if (categories.every((category) => category === "test")) return "test";
+  if (categories.every((category) => category === "style")) return "style";
+  if (categories.every((category) => category === "chore")) return "chore";
+  if (
+    files.some(
+      (item, index) =>
+        item.change === "added" && categories[index] === "source",
+    )
+  ) {
+    return "feat";
+  }
+  return deletionsDominant ? "fix" : "feat";
 }
 
 function extractWorkspaceName(rawPath: string): string {
@@ -6588,6 +6694,119 @@ export function createMockApi(options?: MockApiOptions): BraidApi {
       requireTask(taskId);
       mockPrs.set(taskId, input);
       return { url: "https://github.com/demo/braid/pull/42" };
+    },
+    gitDraftGenerate: async (input: GitDraftInput): Promise<GitDraftResult> => {
+      const task = requireTask(input.taskId);
+      if (task.archived) {
+        throw makeError(
+          "conflict",
+          "Archived task does not support Git draft generation",
+        );
+      }
+      const store = diffsByTask.get(task.id);
+      const summaries = store?.summaries ?? [];
+      if (summaries.length === 0) {
+        throw makeError(
+          "conflict",
+          "No changes or pending commits to draft from",
+        );
+      }
+      const language = input.language?.trim().toLowerCase().startsWith("en")
+        ? "en"
+        : "zh";
+      const safeFiles = summaries.filter(
+        (item) => !isSensitiveGitDraftPath(item.path),
+      );
+      const additions = safeFiles.reduce(
+        (sum, item) => sum + item.additions,
+        0,
+      );
+      const deletions = safeFiles.reduce(
+        (sum, item) => sum + item.deletions,
+        0,
+      );
+      const prefix = inferMockGitDraftPrefix(safeFiles, deletions > additions);
+      const summary =
+        task.title.trim() ||
+        (language === "en" ? "update workspace changes" : "更新工作区改动");
+      const title = `${prefix}: ${summary}`;
+      const fileLines = safeFiles.slice(0, 12).map((item) => {
+        const letter =
+          item.change === "added"
+            ? "A"
+            : item.change === "deleted"
+              ? "D"
+              : typeof item.change === "object"
+                ? "R"
+                : "M";
+        return `- \`${item.path}\` (${letter} +${item.additions} −${item.deletions})`;
+      });
+      const totalDiffChars = Object.values(store?.files ?? {}).reduce(
+        (sum, file) => sum + (file.unified?.length ?? 0),
+        0,
+      );
+      const truncatedDiff = totalDiffChars > 16 * 1024;
+      const body =
+        input.kind === "pr"
+          ? language === "en"
+            ? [
+                "## Summary",
+                "",
+                `${summary}.`,
+                "",
+                "## Key Changes",
+                "",
+                `- Changed files: ${safeFiles.length} (+${additions} −${deletions})`,
+                ...(fileLines.length > 0
+                  ? ["", "## Changed Files", "", ...fileLines]
+                  : []),
+                "",
+                "## Verification",
+                "",
+                "- [ ] Run relevant unit tests",
+                "- [ ] Run lint, typecheck, and build",
+              ].join("\n")
+            : [
+                "## 变更概述",
+                "",
+                `${summary}。`,
+                "",
+                "## 主要变更",
+                "",
+                `- 改动文件：${safeFiles.length} 个（+${additions} −${deletions}）`,
+                ...(fileLines.length > 0
+                  ? ["", "## 改动文件", "", ...fileLines]
+                  : []),
+                "",
+                "## 验证检查",
+                "",
+                "- [ ] 运行相关单元测试",
+                "- [ ] 运行 lint、类型检查与构建",
+              ].join("\n")
+          : language === "en"
+            ? [
+                `Summary: ${summary}`,
+                "",
+                `- Changed files: ${safeFiles.length} (+${additions} −${deletions})`,
+                ...fileLines,
+              ].join("\n")
+            : [
+                `变更摘要：${summary}`,
+                "",
+                `- 改动文件：${safeFiles.length} 个（+${additions} −${deletions}）`,
+                ...fileLines,
+              ].join("\n");
+      await new Promise((resolve) => setTimeout(resolve, 180 / speed));
+      return {
+        kind: input.kind,
+        title,
+        body,
+        mode: "heuristic",
+        provider: null,
+        model: null,
+        fileCount: summaries.length,
+        truncatedDiff,
+      };
     },
     voiceConfigGet: async () => structuredClone(voiceConfig),
     voiceConfigSet: async (input) => {

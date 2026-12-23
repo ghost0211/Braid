@@ -4411,4 +4411,32 @@ export const en: Record<MessageKey, string> = {
   "skins.tuning.blurOff": "Off (0px)",
   "skins.tuning.panelOpacity": "Panel Opacity",
   "skins.tuning.bgScrim": "Background Scrim",
+  "changes.aiDraft.actionsAria": "AI draft actions",
+  "changes.aiDraft.commitButton": "AI Draft Commit",
+  "changes.aiDraft.prButton": "AI Draft PR",
+  "changes.aiDraft.dialogTitleCommit": "AI Draft Commit Message",
+  "changes.aiDraft.dialogTitlePr": "AI Draft PR Copy",
+  "changes.aiDraft.description":
+    "Generates an editable draft only; it never commits, pushes, or creates a PR.",
+  "changes.aiDraft.languageLabel": "Draft language",
+  "changes.aiDraft.loading": "Drafting…",
+  "changes.aiDraft.loadFailed": "Draft generation failed",
+  "changes.aiDraft.regenerate": "Regenerate",
+  "changes.aiDraft.retry": "Retry",
+  "changes.aiDraft.copy": "Copy draft",
+  "changes.aiDraft.copied": "Draft copied",
+  "changes.aiDraft.titleLabel": "Title",
+  "changes.aiDraft.bodyLabel": "Body",
+  "changes.aiDraft.badgeAi": "AI draft · {provider}",
+  "changes.aiDraft.badgeHeuristic": "Local rule draft",
+  "changes.aiDraft.truncatedHint": "Diff truncated to 16 KiB",
+  "changes.aiDraft.fileCount": "Based on {count} changed file(s)",
+  "changes.aiDraft.applyCommit": "Fill commit box",
+  "changes.aiDraft.applyPr": "Fill PR draft",
+  "changes.aiDraft.appliedCommit":
+    "Filled the commit box. Review and commit manually.",
+  "changes.aiDraft.appliedPr":
+    "Filled the PR draft. Review and create manually.",
+  "changes.aiDraft.applyFailed":
+    "Could not find the commit/PR form to fill. Open the dialog and try again.",
 };

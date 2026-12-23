@@ -25,6 +25,8 @@ import type {
   FileOpenTarget,
   FileReadResult,
   GitBranchList,
+  GitDraftInput,
+  GitDraftResult,
   GitStatus,
   HandoffPreview,
   HandoffTaskInput,
@@ -372,6 +374,8 @@ export interface BraidApi {
     taskId: TaskId,
     input: import("@braid/protocol-ts").CreatePrInput,
   ): Promise<import("@braid/protocol-ts").CreatePrResult>;
+  /** Generates a read-only commit or PR draft from the task's Git context (v1.53). */
+  gitDraftGenerate(input: GitDraftInput): Promise<GitDraftResult>;
   voiceConfigGet(): Promise<VoiceConfig>;
   voiceConfigSet(config: VoiceConfig): Promise<VoiceConfig>;
   voiceProbe(config?: VoiceConfig | null): Promise<VoiceProbeResult>;

@@ -10,6 +10,7 @@ mod diff;
 mod file;
 mod gateway;
 mod git;
+mod git_draft;
 mod github;
 mod inventory;
 mod provider;
@@ -104,6 +105,7 @@ pub(crate) fn register<R: Runtime>(builder: Builder<R>) -> Builder<R> {
         question::question_list_pending,
         question::question_respond,
         git::git_status,
+        git_draft::git_draft_generate,
         diff::diff_task,
         diff::diff_turn,
         diff::diff_file,

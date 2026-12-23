@@ -3,6 +3,7 @@ import type {
   FileDiff,
   FileDiffSummary,
   FileOpenTarget,
+  GitDraftKind,
   Task,
 } from "@braid/protocol-ts";
 import {
@@ -15,6 +16,7 @@ import {
   RefreshCw,
   RotateCcw,
   ShieldCheck,
+  Sparkles,
 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { reportError } from "../../app/actions";
@@ -40,6 +42,7 @@ import {
   useWorkspacesStore,
 } from "../../stores/workspaces";
 import { useProviderConfigsStore } from "../settings/provider-meta";
+import { AiGitDraftDialog } from "./AiGitDraftDialog";
 import { GitHubPrPanel } from "./GitHubPrPanel";
 import {
   getReadyReviewProviders,
@@ -210,6 +213,7 @@ function TaskChangesPanel({ task }: { task: Task }) {
     null,
   );
   const [reviewDialogOpen, setReviewDialogOpen] = useState(false);
+  const [draftKind, setDraftKind] = useState<GitDraftKind | null>(null);
   const providers = useProvidersStore((s) => s.providers);
   const providerConfigs = useProviderConfigsStore((s) => s.configs);
   const sshHosts = useSshHostsStore((s) => s.hosts);
@@ -488,6 +492,25 @@ function TaskChangesPanel({ task }: { task: Task }) {
           {!isNonGit && <GitHubPrPanel key={gitRevision} task={task} />}
         </div>
       )}
+      <fieldset
+        className="changes-ai-draft-bar"
+        aria-label={tr("changes.aiDraft.actionsAria")}
+      >
+        <Button
+          className="changes-ai-draft-btn"
+          onClick={() => setDraftKind("commit")}
+        >
+          <Sparkles size={12} aria-hidden="true" />
+          {tr("changes.aiDraft.commitButton")}
+        </Button>
+        <Button
+          className="changes-ai-draft-btn"
+          onClick={() => setDraftKind("pr")}
+        >
+          <Sparkles size={12} aria-hidden="true" />
+          {tr("changes.aiDraft.prButton")}
+        </Button>
+      </fieldset>
       <div className="changes-toolbar">
         <Select
           label={tr("changes.scopeAria")}
@@ -810,6 +833,13 @@ function TaskChangesPanel({ task }: { task: Task }) {
           workspace={workspace}
           isNonGit={isNonGit}
           onClose={() => setReviewDialogOpen(false)}
+        />
+      )}
+      {draftKind && (
+        <AiGitDraftDialog
+          task={task}
+          kind={draftKind}
+          onClose={() => setDraftKind(null)}
         />
       )}
     </section>
