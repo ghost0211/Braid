@@ -38,20 +38,39 @@ import {
   formatReviewCommentsForPrompt,
   useReviewCommentsStore,
 } from "../../stores/review-comments";
+import { useSshHostsStore } from "../../stores/ssh-hosts";
 import { useTasksStore } from "../../stores/tasks";
 import {
   useAvailableCommands,
   usePendingPermissions,
   usePendingQuestions,
+  useTranscriptStore,
   useTurns,
   useUserPromptHistory,
 } from "../../stores/transcript";
 import { useSelectedTask, useUiStore } from "../../stores/ui";
-import { isScratchWorkspace } from "../../stores/workspaces";
+import {
+  isScratchWorkspace,
+  useWorkspacesStore,
+} from "../../stores/workspaces";
+import { ContinuationBanner } from "../conversation/ContinuationBanner";
+import {
+  detectContinuation,
+  detectQuotaHandoff,
+  dismissContinuation,
+  dismissQuotaHandoff,
+  isContinuationDismissed,
+  isQuotaHandoffDismissed,
+  isTaskActive,
+} from "../conversation/continuation-detect";
+import { QuotaHandoffBanner } from "../conversation/QuotaHandoffBanner";
 import {
   parseBtwCommand,
   triggerSideQuestion,
 } from "../conversation/SideQuestion";
+import { HandoffDialog } from "../handoff";
+import type { HandoffDialogMode } from "../handoff/HandoffDialog";
+import { useProviderConfigsStore } from "../settings/provider-meta";
 import { ContextWindowRing } from "../usage/ContextWindowRing";
 import { ModelEffortPicker } from "./ModelEffortPicker";
 import {
@@ -115,6 +134,146 @@ function QueueEditor({ item, task, imageSupport, commands }: QueueEditorProps) {
   );
 }
 
+interface HandoffPresetState {
+  mode: Exclude<HandoffDialogMode, "handoff">;
+  targetProvider: string | null;
+}
+
+/**
+ * Self-contained wrapper so streaming `messageDelta` updates never re-render
+ * `TaskComposer` or scan transcript arrays while a task is actively running.
+ */
+function SessionHandoffBanners({
+  task,
+  disabled,
+  onOpenHandoff,
+}: {
+  task: Task;
+  disabled: boolean;
+  onOpenHandoff: (preset: HandoffPresetState) => void;
+}) {
+  const [dismissVersion, setDismissVersion] = useState(0);
+  const eligible = !task.archived && !isTaskActive(task.status);
+
+  const providers = useProvidersStore((state) => state.providers);
+  const usageByProvider = useProvidersStore((state) => state.usage);
+  const configs = useProviderConfigsStore((state) => state.configs);
+  const hosts = useSshHostsStore((state) => state.hosts);
+  const workspace = useWorkspacesStore((state) =>
+    state.workspaces.find(({ id }) => id === task.workspaceId),
+  );
+
+  const lastIssueItem = useTranscriptStore((store) => {
+    if (!eligible) return null;
+    const items = store.tasks[task.id]?.items;
+    if (!items || items.length === 0) return null;
+    for (let i = items.length - 1; i >= 0; i -= 1) {
+      const item = items[i];
+      if (item.kind === "error") return item;
+      if (item.kind === "notice" && item.level !== "info") return item;
+      if (item.kind === "turnSeparator" && item.stopReason === "endTurn") {
+        return null;
+      }
+    }
+    return null;
+  });
+
+  const contextWindow = useTranscriptStore((store) => {
+    if (!eligible) return null;
+    return store.tasks[task.id]?.contextWindow ?? null;
+  });
+
+  const turnCount = useTranscriptStore((store) => {
+    if (!eligible) return 0;
+    const state = store.tasks[task.id];
+    if (!state) return 0;
+    if (state.turns.length > 0) return state.turns.length;
+    let count = 0;
+    for (const item of state.items) {
+      if (item.kind === "user") count += 1;
+    }
+    return count;
+  });
+
+  const lastMessageTs = useTranscriptStore((store) => {
+    if (!eligible) return null;
+    const state = store.tasks[task.id];
+    if (!state) return null;
+    const lastItemTs = state.items.at(-1)?.ts ?? 0;
+    const lastTurn = state.turns.at(-1);
+    const lastTurnTs = lastTurn?.completedAt ?? lastTurn?.startedAt ?? 0;
+    const latest = Math.max(lastItemTs, lastTurnTs);
+    return latest > 0 ? latest : null;
+  });
+
+  if (!eligible) return null;
+  // Tie dismissal reads to local state increments after user dismissal clicks.
+  void dismissVersion;
+
+  const quotaSuggestion = detectQuotaHandoff({
+    task,
+    workspace,
+    providers,
+    configs,
+    hosts,
+    usageByProvider,
+    lastIssueItem,
+  });
+
+  if (
+    quotaSuggestion &&
+    !isQuotaHandoffDismissed(task.id, quotaSuggestion.dismissKey)
+  ) {
+    return (
+      <QuotaHandoffBanner
+        suggestion={quotaSuggestion}
+        disabled={disabled}
+        onHandoff={(targetProviderId) =>
+          onOpenHandoff({
+            mode: "quota",
+            targetProvider: targetProviderId ?? null,
+          })
+        }
+        onDismiss={() => {
+          dismissQuotaHandoff(task.id, quotaSuggestion.dismissKey);
+          setDismissVersion((value) => value + 1);
+        }}
+      />
+    );
+  }
+
+  const continuationSuggestion = detectContinuation({
+    task,
+    contextWindow,
+    turnCount,
+    lastMessageTs,
+  });
+
+  if (
+    continuationSuggestion &&
+    !isContinuationDismissed(task.id, continuationSuggestion)
+  ) {
+    return (
+      <ContinuationBanner
+        suggestion={continuationSuggestion}
+        disabled={disabled}
+        onContinue={() =>
+          onOpenHandoff({
+            mode: "continue",
+            targetProvider: task.provider,
+          })
+        }
+        onDismiss={() => {
+          dismissContinuation(task.id, continuationSuggestion);
+          setDismissVersion((value) => value + 1);
+        }}
+      />
+    );
+  }
+
+  return null;
+}
+
 function TaskComposer({ task }: { task: Task }) {
   const { locale, t } = useI18n();
   const provider = useProvidersStore((state) =>
@@ -148,6 +307,9 @@ function TaskComposer({ task }: { task: Task }) {
   const { models, failed: modelListFailed } = useProviderModels(provider?.id);
   const [error, setError] = useState("");
   const [voiceError, setVoiceError] = useState<string | null>(null);
+  const [handoffPreset, setHandoffPreset] = useState<HandoffPresetState | null>(
+    null,
+  );
   const [changingModel, setChangingModel] = useState(false);
   const [changingPolicy, setChangingPolicy] = useState(false);
   const [pendingEffort, setPendingEffort] = useState<{
@@ -640,6 +802,11 @@ function TaskComposer({ task }: { task: Task }) {
           </IconButton>
         </div>
       )}
+      <SessionHandoffBanners
+        task={task}
+        disabled={!editable || changingModel || changingPolicy || sendingDirect}
+        onOpenHandoff={setHandoffPreset}
+      />
       <ReviewCommentsTray
         taskId={task.id}
         disabled={!editable || changingModel || changingPolicy || sendingDirect}
@@ -784,6 +951,15 @@ function TaskComposer({ task }: { task: Task }) {
           </>
         }
       />
+      {handoffPreset && (
+        <HandoffDialog
+          key={`${task.id}:${handoffPreset.mode}:${handoffPreset.targetProvider ?? ""}`}
+          task={task}
+          mode={handoffPreset.mode}
+          initialTargetProvider={handoffPreset.targetProvider}
+          onClose={() => setHandoffPreset(null)}
+        />
+      )}
     </section>
   );
 }

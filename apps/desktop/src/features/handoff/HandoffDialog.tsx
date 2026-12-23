@@ -8,7 +8,7 @@ import type {
 import { ArrowRight, Check, Copy, Download, RefreshCw } from "lucide-react";
 import { type FormEvent, useEffect, useMemo, useRef, useState } from "react";
 import { Button, Dialog, toast } from "../../components/ui";
-import { type MessageKey, useI18n } from "../../i18n";
+import { type Locale, type MessageKey, useI18n } from "../../i18n";
 import { api } from "../../lib/ipc";
 import { useTaskPinnedContext } from "../../stores/pinned-context";
 import { useProvidersStore } from "../../stores/providers";
@@ -59,6 +59,67 @@ const SECTION_LABEL_KEYS: Record<HandoffSectionKey, MessageKey> = {
   toolHistory: "handoff.sections.toolHistory",
 };
 
+export type HandoffDialogMode = "handoff" | "continue" | "quota";
+
+export interface HandoffDialogProps {
+  task: Task;
+  mode?: HandoffDialogMode;
+  initialTargetProvider?: string | null;
+  initialNote?: string;
+  onClose: () => void;
+}
+
+const PRESET_PORTABLE_SELECTION: Readonly<HandoffSectionSelection> = {
+  ...DEFAULT_HANDOFF_SELECTION,
+  goal: true,
+  pinned: true,
+  userConstraints: true,
+  recentTurns: true,
+  plan: true,
+  diff: true,
+  latestTestResult: true,
+  openIssues: true,
+  toolHistory: false,
+};
+
+// Matches trailing " · 续" / " · 转交" / " · Cont." suffixes to avoid stacking on chained continuations.
+const DERIVED_TITLE_SUFFIX_RE =
+  /(?:\s*\u00b7\s*(?:\u7eed|\u8f6c\u4ea4|Cont\.))+$/i;
+
+function buildContinuationTitle(rawTitle: string, suffix: string): string {
+  const trimmed = rawTitle.trim();
+  const stripped = trimmed.replace(DERIVED_TITLE_SUFFIX_RE, "").trim();
+  const base = stripped || trimmed;
+  return `${base} ${suffix}`;
+}
+
+function applyInitialNote(
+  summary: string,
+  note: string,
+  notesHeading: string,
+  notesPlaceholder: string,
+): string {
+  const trimmedNote = note.trim();
+  if (!trimmedNote) return summary;
+  const placeholderBlock = `<!-- ${notesPlaceholder} -->`;
+  if (summary.includes(placeholderBlock)) {
+    return summary.replace(placeholderBlock, trimmedNote);
+  }
+  const headingLine = `## ${notesHeading}`;
+  if (summary.includes(headingLine)) {
+    const idx = summary.lastIndexOf(headingLine);
+    const afterHeading = summary.slice(idx + headingLine.length);
+    if (afterHeading.includes(trimmedNote)) return summary;
+    const cleanedAfter = afterHeading.replace(/<!--[\s\S]*?-->/, "").trim();
+    const head = summary.slice(0, idx + headingLine.length);
+    return cleanedAfter
+      ? `${head}\n\n${trimmedNote}\n\n${cleanedAfter}`
+      : `${head}\n\n${trimmedNote}`;
+  }
+  if (summary.includes(trimmedNote)) return summary;
+  return `${summary.trimEnd()}\n\n${headingLine}\n\n${trimmedNote}`;
+}
+
 function isActive(task: Task) {
   return (
     task.status === "running" ||
@@ -70,11 +131,11 @@ function isActive(task: Task) {
 /** Previews, edits, exports, and sends the opening prompt to the receiving task. */
 export function HandoffDialog({
   task,
+  mode = "handoff",
+  initialTargetProvider = null,
+  initialNote,
   onClose,
-}: {
-  task: Task;
-  onClose: () => void;
-}) {
+}: HandoffDialogProps) {
   const { locale, t } = useI18n();
   const providers = useProvidersStore((state) => state.providers);
   const configs = useProviderConfigsStore((state) => state.configs);
@@ -103,10 +164,23 @@ export function HandoffDialog({
       : !id.startsWith("ssh:");
   });
   const ready = candidates.filter(({ status }) => status === "ready");
-  const [providerId, setProviderId] = useState("");
+  const sourceProviderName =
+    providers.find(({ id }) => id === task.provider)?.displayName ||
+    task.provider;
+  const effectiveNote = useMemo(() => {
+    if (initialNote !== undefined) return initialNote;
+    if (mode === "continue") return t("conversation.continuation.defaultNote");
+    if (mode === "quota") return t("conversation.quotaHandoff.defaultNote");
+    return "";
+  }, [initialNote, mode, t]);
+  const [providerId, setProviderId] = useState(
+    () => initialTargetProvider ?? (mode === "continue" ? task.provider : ""),
+  );
   const provider =
     ready.find(({ id }) => id === providerId) ??
-    ready.find(({ id }) => id !== task.provider) ??
+    (mode === "continue"
+      ? ready.find(({ id }) => id === task.provider)
+      : ready.find(({ id }) => id !== task.provider)) ??
     ready[0];
   const { models, allModels, failed } = useProviderModels(provider?.id);
   const [modelId, setModelId] = useState("");
@@ -118,7 +192,9 @@ export function HandoffDialog({
   const [title, setTitle] = useState("");
   const [summary, setSummary] = useState("");
   const [selection, setSelection] = useState<HandoffSectionSelection>(() => ({
-    ...DEFAULT_HANDOFF_SELECTION,
+    ...(mode === "handoff"
+      ? DEFAULT_HANDOFF_SELECTION
+      : PRESET_PORTABLE_SELECTION),
   }));
   const [isManuallyEdited, setIsManuallyEdited] = useState(false);
   const [copiedDoc, setCopiedDoc] = useState(false);
@@ -131,9 +207,38 @@ export function HandoffDialog({
   const selectionRef = useRef(selection);
   const pinnedRef = useRef(pinnedItems);
   const localeRef = useRef(locale);
+  const noteRef = useRef(effectiveNote);
+  const modeRef = useRef(mode);
+  const taskTitleRef = useRef(task.title);
+  const tRef = useRef(t);
   selectionRef.current = selection;
   pinnedRef.current = pinnedItems;
   localeRef.current = locale;
+  noteRef.current = effectiveNote;
+  modeRef.current = mode;
+  taskTitleRef.current = task.title;
+  tRef.current = t;
+
+  const assembleSummary = (
+    targetPreview: HandoffPreview,
+    targetPinned: typeof pinnedItems,
+    targetSelection: HandoffSectionSelection,
+    targetLocale: Locale,
+    targetNote: string,
+  ) => {
+    const raw = buildHandoffSummary(
+      targetPreview,
+      targetPinned,
+      targetSelection,
+      targetLocale,
+    );
+    return applyInitialNote(
+      raw,
+      targetNote,
+      t("handoff.builder.notesHeading"),
+      t("handoff.builder.notesPlaceholder"),
+    );
+  };
 
   useEffect(() => () => window.clearTimeout(copyTimer.current), []);
 
@@ -143,15 +248,27 @@ export function HandoffDialog({
       (next) => {
         if (!active) return;
         setPreview(next);
+        const defaultTitle =
+          modeRef.current === "continue"
+            ? buildContinuationTitle(
+                taskTitleRef.current,
+                tRef.current("conversation.continuation.titleSuffix"),
+              )
+            : next.title;
         setTitle((current) =>
-          refresh === 0 ? next.title : current || next.title,
+          refresh === 0 ? defaultTitle : current || defaultTitle,
         );
         if (!next.canCreateWorktree) setWorktreeMode("reuse");
-        const built = buildHandoffSummary(
-          next,
-          pinnedRef.current,
-          selectionRef.current,
-          localeRef.current,
+        const built = applyInitialNote(
+          buildHandoffSummary(
+            next,
+            pinnedRef.current,
+            selectionRef.current,
+            localeRef.current,
+          ),
+          noteRef.current,
+          tRef.current("handoff.builder.notesHeading"),
+          tRef.current("handoff.builder.notesPlaceholder"),
         );
         setSummary(built);
         setIsManuallyEdited(false);
@@ -171,8 +288,23 @@ export function HandoffDialog({
   // Keep auto-assembled summary synchronized if pinned items or locale change before manual edits.
   useEffect(() => {
     if (!preview || isManuallyEdited) return;
-    setSummary(buildHandoffSummary(preview, pinnedItems, selection, locale));
-  }, [preview, pinnedItems, selection, locale, isManuallyEdited]);
+    setSummary(
+      applyInitialNote(
+        buildHandoffSummary(preview, pinnedItems, selection, locale),
+        effectiveNote,
+        t("handoff.builder.notesHeading"),
+        t("handoff.builder.notesPlaceholder"),
+      ),
+    );
+  }, [
+    preview,
+    pinnedItems,
+    selection,
+    locale,
+    isManuallyEdited,
+    effectiveNote,
+    t,
+  ]);
 
   const sectionMeta = useMemo(() => {
     if (!preview) return [];
@@ -213,18 +345,21 @@ export function HandoffDialog({
   function handleSummaryChange(nextValue: string) {
     setSummary(nextValue);
     if (!preview) return;
-    const autoBuilt = buildHandoffSummary(
+    const autoBuilt = assembleSummary(
       preview,
       pinnedItems,
       selection,
       locale,
+      effectiveNote,
     );
     setIsManuallyEdited(nextValue !== autoBuilt);
   }
 
   function rebuildFromSelection() {
     if (!preview) return;
-    setSummary(buildHandoffSummary(preview, pinnedItems, selection, locale));
+    setSummary(
+      assembleSummary(preview, pinnedItems, selection, locale, effectiveNote),
+    );
     setIsManuallyEdited(false);
   }
 
@@ -307,10 +442,27 @@ export function HandoffDialog({
       }}
     >
       <Dialog.Content className="handoff-dialog">
-        <Dialog.Title>{t("handoff.title")}</Dialog.Title>
+        <Dialog.Title>
+          {mode === "continue"
+            ? t("conversation.continuation.dialogTitle")
+            : mode === "quota"
+              ? t("conversation.quotaHandoff.dialogTitle")
+              : t("handoff.title")}
+        </Dialog.Title>
         <Dialog.Description>
-          {t("handoff.desc", { title: task.title })}
+          {mode === "continue"
+            ? t("conversation.continuation.dialogDesc", { title: task.title })
+            : t("handoff.desc", { title: task.title })}
         </Dialog.Description>
+        {mode !== "handoff" && (
+          <div className="handoff-mode-banner" data-mode={mode} role="status">
+            {mode === "continue"
+              ? t("conversation.continuation.dialogBanner")
+              : t("conversation.quotaHandoff.dialogBanner", {
+                  provider: sourceProviderName,
+                })}
+          </div>
+        )}
 
         <form className="handoff-form" onSubmit={(event) => void submit(event)}>
           <div className="handoff-options">
@@ -593,7 +745,13 @@ export function HandoffDialog({
                 {t("common.cancel")}
               </Button>
               <Button type="submit" variant="primary" disabled={!canSubmit}>
-                {pending ? t("handoff.submitting") : t("handoff.submit")}
+                {pending
+                  ? t("handoff.submitting")
+                  : mode === "continue"
+                    ? t("conversation.continuation.dialogSubmit")
+                    : mode === "quota"
+                      ? t("conversation.quotaHandoff.dialogSubmit")
+                      : t("handoff.submit")}
                 <ArrowRight size={14} aria-hidden="true" />
               </Button>
             </div>

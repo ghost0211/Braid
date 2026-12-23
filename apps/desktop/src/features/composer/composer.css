@@ -1164,6 +1164,99 @@
 }
 
 /* Pending inline review comments tray above Composer */
+.composer-handoff-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-bottom: 8px;
+  padding: 7px 10px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-panel);
+  background: var(--bg-elevated);
+  color: var(--text-primary);
+  font-size: var(--text-sm);
+  line-height: 1.45;
+}
+
+.composer-handoff-banner--continue {
+  border-color: color-mix(in srgb, var(--accent) 34%, var(--border));
+  background: color-mix(in srgb, var(--accent) 8%, var(--bg-elevated));
+}
+
+.composer-handoff-banner--quota {
+  border-color: color-mix(in srgb, var(--status-approval) 48%, var(--border));
+  background: color-mix(
+    in srgb,
+    var(--status-approval) 12%,
+    var(--bg-elevated)
+  );
+}
+
+.composer-handoff-banner-body {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  flex: 1 1 240px;
+  min-width: 0;
+}
+
+.composer-handoff-banner-icon {
+  flex: none;
+}
+
+.composer-handoff-banner--continue .composer-handoff-banner-icon {
+  color: var(--accent);
+}
+
+.composer-handoff-banner--quota .composer-handoff-banner-icon {
+  color: var(--status-approval-text);
+}
+
+.composer-handoff-banner-text {
+  min-width: 0;
+  color: var(--text-primary);
+  overflow-wrap: anywhere;
+}
+
+.composer-handoff-banner-actions {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  flex: none;
+  margin-left: auto;
+}
+
+.composer-handoff-banner-primary,
+.composer-handoff-banner-secondary {
+  min-height: 26px;
+  padding: 2px 9px;
+  font-size: var(--text-sm);
+}
+
+.composer-handoff-banner--continue .composer-handoff-banner-primary {
+  border-color: color-mix(in srgb, var(--accent) 45%, var(--border));
+  color: var(--text-primary);
+}
+
+.composer-handoff-banner--quota .composer-handoff-banner-primary {
+  border-color: color-mix(in srgb, var(--status-approval) 48%, var(--border));
+  background: var(--status-approval-bg);
+  color: var(--status-approval-text);
+}
+
+.composer-handoff-banner--quota
+  .composer-handoff-banner-primary:hover:not(:disabled) {
+  background: var(--status-approval-bg-hover);
+}
+
+.composer-handoff-banner-actions .ui-icon-button {
+  width: 24px;
+  min-height: 24px;
+}
+
 .review-comments-tray {
   margin-bottom: 8px;
   border: 1px solid color-mix(in srgb, var(--accent) 32%, var(--border));
