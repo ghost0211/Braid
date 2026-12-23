@@ -4,7 +4,13 @@
 > 状态：未开始 / 进行中 / 待合并 / 已合并 / 阻塞
 
 ## 当前阶段
-`v0.7.5` 已发布：在 `v0.7.4` 基础上合入皮肤标签筛选、运行中项目自定义特效、三层受控非项目文件只读预览（含多选添加项目目录）及 **WP-135**「冬日飘雪」动态皮肤：
+`v0.7.6 / v0.8.0-W1` 开发中（`main` 已合入以下改进，待 Wave 2 `WP-138` / `WP-140` / `WP-142` 完成后统一发版）：
+- **当前皮肤实时显示微调 & 30 套全量高清插画 WebP 壁纸（`38ff701` + WP-136）**：外观页支持按皮肤实时微调毛玻璃模糊（可关至 `0px`）、面板不透明度与背景遮罩暗度及 3 档快捷预设；官方市场全部 30 套壁纸皮肤均已升级为 `1920×1080` WebP 高清精绘插画（`v2.0.0` + `hd` 标签）、`mock-catalog.json` 瘦身至 `410.8 KiB`、Rust 清单前向兼容降级及前后端 `minAppVersion` 安装前版本拦截；
+- **macOS ARM64 自动发版流水线（WP-137）**：`.github/workflows/release.yml` 升级为 `validate` + `build-windows` + `build-macos`（`include_macos` 开关）+ `publish-release` 双平台发布与双平台 `latest.json` 合并；
+- **AI Commit / PR 文案起草增强（WP-139，契约 `v1.53`）**：`ChangesPanel` 新增只读双轨起草助手（隔离只读 AI 单轮优先 + 本地确定性规则兜底，过滤敏感文件 Diff，绝不自动提交/推送/建 PR）；
+- **主流 Agent 最新协议对齐（WP-141）**：对齐 Claude Code `2.1.35x`（`--forward-subagent-text` / `--effort` / `--fork-session`）、Codex `0.180.0`（schema 刷新 / `thread/sample/textDelta` / 审阅 `effort` 回退）、Antigravity `1.6.3`（网络超时错误归类 / `-32002` / `--add-dir` & `--sandbox`）、OpenCode ACP（`-32003` `quota_exhausted`）与 Pi `1.11.0`（`--fork` / `excludeFromContext`）。
+
+`v0.7.5` 摘要：在 `v0.7.4` 基础上合入皮肤标签筛选、运行中项目自定义特效、三层受控非项目文件只读预览（含多选添加项目目录）及 **WP-135**「冬日飘雪」动态皮肤：
 - **皮肤标签筛选与个人标签管理**：官方市场全部 32 套皮肤补齐风格分类标签，皮肤市场与已安装皮肤均新增多标签交集筛选条、标签计数、卡片标签点击直筛、刷新反馈与个人自定义标签弹窗（本地持久化、更新皮肤不丢失）；
 - **运行中项目可定制特效（契约 `v1.51`）**：侧边栏项目行与底部「无项目会话」条在存在运行/启动中会话时实时展示状态与数量（折叠后一目了然）；支持 6 种零脚本 CSS 项目运行特效（`pulse` / `bar` / `shimmer` / `border` / `aurora` / `minimal`）与 `folderRunning` 自定义图标插槽，可在皮肤工坊实时配置并已适配官方市场皮肤；
 - **三层受控非项目文件只读预览与多目录添加项目（契约 `v1.51`）**：本机与 SSH 远程均支持自动预览其他同端已注册项目及本会话明确引用/修改的外部文件，桌面端对陌生外部文件提供「仅本次只读预览」与「外部打开」兜底（全链路强制凭据/敏感目录硬黑名单 + realpath 符号链接校验，远控网关严格隔离）；本地与 SSH 添加项目均支持一次多选批量导入多个项目目录；
@@ -160,6 +166,10 @@ SP-01 结论已同步：ADR-001 改为默认共享进程池；WP-12、WP-13 任�
 | WP-133 | 自然风光与城市风格皮肤市场上架（8 套原创场景皮肤） | v0.7.4-Skins | 已合并 | wp/133-nature-city-skins | 零契约变更、零迁移、零新增依赖：新增 `alpine-dawn`、`autumn-woods`、`lavender-breeze`、`aurora-tundra`、`rain-city`、`old-town-water`、`parisian-morning`、`harbor-dusk` 8 套场景皮肤（官方市场 15 → 23 套），全量接入 `v1.48` 动效与图标插槽并同步 Mock `effects` 透传 |
 | WP-134 | 艺术流派与复古科技风格皮肤市场上架（8 套原创主题皮肤） | v0.7.4-Skins | 已合并 | wp/134-art-retro-skins | 零契约变更、零迁移、零新增依赖：新增 `bauhaus-grid`、`art-deco-noir`、`memphis-pop`、`dunhuang-mural`、`blueprint-draft`、`amber-crt`、`steampunk-brass`、`cosmic-nebula` 8 套主题皮肤（官方市场 23 → 31 套），全量通过 WCAG AA、SHA-256 与 31 包端到端安装测试 |
 | WP-135 | 「冬日飘雪」动态皮肤与原生 `snow` 三层景深动态背景 | v0.7.5-Skins | 已合并 | wp/135-winter-snow-skin | 兼容追加契约 `v1.51`（仅 `skins.rs`，零迁移、零新增依赖）：新增零脚本三层景深 59 片飘雪 `snow` 动态背景与 1280×800 明暗双套 `winter-snow` 皮肤（官方市场 31 → 32 套，含 8 个积雪 SVG 图标插槽并接入 `folderRunning` 与 `shimmer` 项目运行特效） |
+| WP-136 | 皮肤前向兼容护栏、剩余 18 套皮肤高清化与 `mock-catalog.json` 瘦身 | v0.8.0-W1 | 已合并 | wp/136-skin-compat-hd-wallpapers | 零契约变更、零迁移：Rust 清单未知未来枚举优雅降级（保留全部安全红线）、前后端 `minAppVersion` 下载前拦截、剩余 18 套皮肤升至 `1920×1080` WebP（官方市场 30/30 壁纸皮肤全高清 `v2.0.0` + `hd` 标签）、`mock-catalog.json` 从 4.7 MiB 瘦身至 410.8 KiB |
+| WP-137 | macOS ARM64 自动发版 CI 流水线（双平台 Release 与 `latest.json`） | v0.8.0-W1 | 已合并 | wp/137-macos-release-ci | 零契约变更：`.github/workflows/release.yml` 升级为 `validate` + `build-windows` + `build-macos`（`include_macos` 开关）+ `publish-release` 合并双平台 `latest.json` 与 `SHA256SUMS.txt`；向后兼容扩展 `scripts/build-macos.sh` 并同步 `docs/release.md` |
+| WP-139 | AI Commit / PR 文案起草增强 | v0.8.0-W1 | 已合并 | wp/139-ai-commit-pr-draft | 兼容追加契约 `v1.53`（独立 `git_draft.rs`，零迁移、零新增依赖）：只读双轨起草引擎（隔离只读 AI 单轮 + 本地规则兜底，过滤敏感 Diff，绝不自动提交/推送/建 PR），桌面端 `ChangesPanel` 接入 `AiGitDraftDialog` 与提交/PR 表单回填 |
+| WP-141 | 主流 Agent 最新协议对齐（5 家内置 CLI） | v0.8.0-W1 | 已合并 | wp/141-agent-protocol-alignment | 零契约变更、纯 Provider/ACP 层：Claude 2.1.35x（`--forward-subagent-text`/`--effort`/`--fork-session`）、Codex 0.180.0（schema/`thread/sample/textDelta`/审阅 `effort` 回退）、agy 1.6.3（网络超时归类/`-32002`/`--add-dir`/`--sandbox`）、OpenCode ACP（`-32003` `quota_exhausted`）与 Pi 1.11.0（`--fork`/`excludeFromContext`） |
 
 ## Backlog
 （联调中发现、暂不处理的问题）
