@@ -7,7 +7,7 @@ import {
   Loader2,
   RefreshCw,
 } from "lucide-react";
-import { useEffect, useState } from "react";
+import { type ReactNode, useEffect, useState } from "react";
 import { reportError } from "../../app/actions";
 import { Button, Dialog } from "../../components/ui";
 import { type Locale, useI18n } from "../../i18n";
@@ -38,6 +38,164 @@ function formatPublishDate(locale: Locale, date?: string): string | null {
   });
 }
 
+const INLINE_TOKEN_RE =
+  /(\*\*[^*\n]+\*\*|`[^`\n]+`|\[[^\]]+\]\(https:\/\/[^)\s]+\)|https:\/\/[^\s<>()]+[^\s<>().,;:!?"'）)】\]])/g;
+
+function renderInlineNotes(
+  text: string,
+  onOpenLink: (url: string) => void,
+): ReactNode[] {
+  const nodes: ReactNode[] = [];
+  let lastIndex = 0;
+  for (const match of text.matchAll(INLINE_TOKEN_RE)) {
+    const start = match.index ?? 0;
+    const token = match[0];
+    if (start > lastIndex) {
+      nodes.push(text.slice(lastIndex, start));
+    }
+    if (token.startsWith("**") && token.endsWith("**")) {
+      nodes.push(<strong key={`b-${start}`}>{token.slice(2, -2)}</strong>);
+    } else if (token.startsWith("`") && token.endsWith("`")) {
+      nodes.push(
+        <code key={`c-${start}`} className="updater-notes-code">
+          {token.slice(1, -1)}
+        </code>,
+      );
+    } else if (token.startsWith("[")) {
+      const split = token.indexOf("](");
+      const label = token.slice(1, split);
+      const url = token.slice(split + 2, -1);
+      nodes.push(
+        <button
+          key={`l-${start}`}
+          type="button"
+          className="updater-notes-link"
+          onClick={() => onOpenLink(url)}
+        >
+          {label}
+        </button>,
+      );
+    } else if (token.startsWith("https://")) {
+      nodes.push(
+        <button
+          key={`u-${start}`}
+          type="button"
+          className="updater-notes-link"
+          onClick={() => onOpenLink(token)}
+        >
+          {token}
+        </button>,
+      );
+    } else {
+      nodes.push(token);
+    }
+    lastIndex = start + token.length;
+  }
+  if (lastIndex < text.length) {
+    nodes.push(text.slice(lastIndex));
+  }
+  return nodes;
+}
+
+type NotesBlock =
+  | { kind: "heading"; key: string; text: string }
+  | { kind: "list"; key: string; items: Array<{ key: string; text: string }> }
+  | { kind: "paragraph"; key: string; text: string };
+
+function parseReleaseNotes(raw: string): NotesBlock[] {
+  const lines = raw.replace(/\r\n/g, "\n").split("\n");
+  const blocks: NotesBlock[] = [];
+  let listItems: Array<{ key: string; text: string }> = [];
+  let paragraphLines: string[] = [];
+
+  const flushList = (index: number) => {
+    if (listItems.length > 0) {
+      blocks.push({ kind: "list", key: `ul-${index}`, items: listItems });
+      listItems = [];
+    }
+  };
+  const flushParagraph = (index: number) => {
+    if (paragraphLines.length > 0) {
+      blocks.push({
+        kind: "paragraph",
+        key: `p-${index}`,
+        text: paragraphLines.join("\n"),
+      });
+      paragraphLines = [];
+    }
+  };
+
+  for (let i = 0; i < lines.length; i += 1) {
+    const trimmed = lines[i].trim();
+    if (!trimmed) {
+      flushList(i);
+      flushParagraph(i);
+      continue;
+    }
+    const headingMatch = /^#{1,4}\s+(.+)$/.exec(trimmed);
+    if (headingMatch) {
+      flushList(i);
+      flushParagraph(i);
+      blocks.push({
+        kind: "heading",
+        key: `h-${i}`,
+        text: headingMatch[1].trim(),
+      });
+      continue;
+    }
+    const bulletMatch = /^(?:[-*+•]|\d+[.)])\s+(.+)$/.exec(trimmed);
+    if (bulletMatch) {
+      flushParagraph(i);
+      listItems.push({ key: `li-${i}`, text: bulletMatch[1].trim() });
+      continue;
+    }
+    flushList(i);
+    paragraphLines.push(trimmed);
+  }
+  flushList(lines.length);
+  flushParagraph(lines.length);
+  return blocks;
+}
+
+function ReleaseNotesContent({
+  body,
+  onOpenLink,
+}: {
+  body: string;
+  onOpenLink: (url: string) => void;
+}) {
+  const blocks = parseReleaseNotes(body);
+  return (
+    <div className="updater-notes-content">
+      {blocks.map((block) => {
+        if (block.kind === "heading") {
+          return (
+            <h3 key={block.key} className="updater-notes-heading">
+              {renderInlineNotes(block.text, onOpenLink)}
+            </h3>
+          );
+        }
+        if (block.kind === "list") {
+          return (
+            <ul key={block.key} className="updater-notes-list">
+              {block.items.map((item) => (
+                <li key={item.key}>
+                  {renderInlineNotes(item.text, onOpenLink)}
+                </li>
+              ))}
+            </ul>
+          );
+        }
+        return (
+          <p key={block.key} className="updater-notes-paragraph">
+            {renderInlineNotes(block.text, onOpenLink)}
+          </p>
+        );
+      })}
+    </div>
+  );
+}
+
 /** Modal dialog for checking, downloading, and installing Braid desktop updates. */
 export function UpdateDialog() {
   const { locale, t } = useI18n();
@@ -66,9 +224,17 @@ export function UpdateDialog() {
   const busy = status === "downloading" || status === "installing";
   const publishedAt = formatPublishDate(locale, updateInfo?.date);
 
-  function handleOpenReleases() {
-    void openExternalUrl(GITHUB_RELEASES_URL).catch(reportError);
+  function handleOpenUrl(url: string) {
+    void openExternalUrl(url).catch(reportError);
   }
+
+  function handleOpenReleases() {
+    handleOpenUrl(GITHUB_RELEASES_URL);
+  }
+
+  const releaseTagUrl = updateInfo?.version
+    ? `${GITHUB_RELEASES_URL}/tag/v${updateInfo.version.replace(/^v/i, "")}`
+    : GITHUB_RELEASES_URL;
 
   function handleInstallClick() {
     if (activeTaskCount > 0 && !confirmInterrupt) {
@@ -208,14 +374,39 @@ export function UpdateDialog() {
                 )}
               </div>
 
-              {updateInfo.body && (
+              <div className="updater-notes-box">
+                <div className="updater-notes-head">
+                  <span className="updater-notes-title">
+                    {t("updater.notesTitle")}
+                  </span>
+                  <button
+                    type="button"
+                    className="updater-notes-ext-link"
+                    onClick={() => handleOpenUrl(releaseTagUrl)}
+                  >
+                    <span>{t("updater.viewReleasePage")}</span>
+                    <ExternalLink size={12} aria-hidden="true" />
+                  </button>
+                </div>
                 <section
                   className="updater-notes"
                   aria-label={t("updater.notesAria")}
+                  data-selection-zone="updater-notes"
                 >
-                  {updateInfo.body}
+                  {updateInfo.body?.trim() ? (
+                    <ReleaseNotesContent
+                      body={updateInfo.body}
+                      onOpenLink={handleOpenUrl}
+                    />
+                  ) : (
+                    <p className="updater-notes-paragraph">
+                      {t("updater.notesFallback", {
+                        version: updateInfo.version,
+                      })}
+                    </p>
+                  )}
                 </section>
-              )}
+              </div>
 
               {status === "available" && activeTaskCount > 0 && (
                 <div

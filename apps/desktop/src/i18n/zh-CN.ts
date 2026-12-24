@@ -2713,6 +2713,10 @@ export const zhCN = {
     "应用内自动更新仅在 Braid 桌面端应用中可用。你可以前往 GitHub Releases 查看最新安装包。",
   "updater.errorTitle": "检查或安装更新失败",
   "updater.notesAria": "更新说明",
+  "updater.notesTitle": "更新内容",
+  "updater.viewReleasePage": "查看发布页",
+  "updater.notesFallback":
+    "Braid v{version} 已就绪，可点击右上角「查看发布页」了解完整变更。",
   "updater.activeTasksTitle":
     "当前有 {count} 个任务正在运行，重启安装将中断这些任务",
   "updater.activeTasksConfirm":

@@ -326,6 +326,52 @@ describe("Updater store & UpdateDialog", () => {
     await waitFor(() => expect(downloadAndInstall).toHaveBeenCalledTimes(1));
     await waitFor(() => expect(relaunchApp).toHaveBeenCalledTimes(1));
   });
+
+  test("renders structured Markdown release notes with clickable links and a release page shortcut", async () => {
+    const openExternalUrl = vi.fn().mockResolvedValue(undefined);
+    setUpdaterAdapter(
+      createMockAdapter({
+        openExternalUrl,
+        checkUpdate: async () => ({
+          currentVersion: "0.8.1",
+          version: "0.8.2",
+          date: "2026-12-24T04:00:00Z",
+          body: [
+            "### 桌面交互精修",
+            "- **跨面板选区隔离**：支持 `data-selection-zone` 独立划选",
+            "- 详见 https://github.com/ghost0211/Braid/releases/tag/v0.8.2",
+          ].join("\n"),
+          downloadAndInstall: vi.fn().mockResolvedValue(undefined),
+        }),
+      }),
+    );
+
+    renderDialogs();
+    await act(async () => {
+      await useUpdaterStore.getState().checkForUpdates({ openDialog: true });
+    });
+
+    expect(screen.getByText("更新内容")).toBeTruthy();
+    expect(
+      screen.getByRole("heading", { level: 3, name: "桌面交互精修" }),
+    ).toBeTruthy();
+    expect(screen.getByText("跨面板选区隔离").tagName).toBe("STRONG");
+    expect(screen.getByText("data-selection-zone").tagName).toBe("CODE");
+
+    fireEvent.click(
+      screen.getByRole("button", {
+        name: "https://github.com/ghost0211/Braid/releases/tag/v0.8.2",
+      }),
+    );
+    expect(openExternalUrl).toHaveBeenCalledWith(
+      "https://github.com/ghost0211/Braid/releases/tag/v0.8.2",
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: "查看发布页" }));
+    expect(openExternalUrl).toHaveBeenLastCalledWith(
+      `${GITHUB_RELEASES_URL}/tag/v0.8.2`,
+    );
+  });
 });
 
 describe("AboutDialog", () => {

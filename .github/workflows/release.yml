@@ -497,6 +497,7 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
         with:
+          fetch-depth: 0
           persist-credentials: false
 
       - name: Download Windows release artifacts
@@ -527,6 +528,7 @@ jobs:
           import json
           import os
           import shutil
+          import subprocess
           import sys
           from datetime import datetime, timezone
           from pathlib import Path
@@ -605,10 +607,29 @@ jobs:
           pub_date = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
           release_url = f"https://github.com/{repo}/releases/tag/{tag}"
           base_download_url = f"https://github.com/{repo}/releases/download/{tag}"
-          updater_notes = (
-              f"Braid {tag}（{release_label}）。可通过应用内自动更新直接升级，"
-              f"完整更新说明见 GitHub Release：{release_url}"
-          )
+
+          extracted_notes = ""
+          extractor = Path("scripts/extract_release_notes.py")
+          if extractor.is_file():
+              proc = subprocess.run(
+                  [sys.executable, str(extractor), "--tag", tag, "--max-chars", "2400"],
+                  capture_output=True,
+                  text=True,
+                  check=False,
+              )
+              if proc.returncode == 0:
+                  extracted_notes = proc.stdout.strip()
+
+          if extracted_notes:
+              updater_notes = (
+                  f"{extracted_notes}\n\n"
+                  f"完整更新说明见 GitHub Release：{release_url}"
+              )
+          else:
+              updater_notes = (
+                  f"Braid {tag}（{release_label}）。可通过应用内自动更新直接升级，"
+                  f"完整更新说明见 GitHub Release：{release_url}"
+              )
 
           platforms = {
               "windows-x86_64": {
@@ -696,9 +717,15 @@ jobs:
                   "本次发布仅包含 Windows 构建（``windows-x86_64``），合并后的 ``latest.json`` 支持预发布滚动清单。"
               )
           )
+          changelog_section = (
+              ["## 更新内容 / What's New", "", extracted_notes, ""]
+              if extracted_notes
+              else []
+          )
           notes_lines = [
               f"# Braid {tag} 发布说明 / Release Notes",
               "",
+              *changelog_section,
               f"## 中文（{release_label}）",
               "",
               auto_update_zh,

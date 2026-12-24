@@ -2852,6 +2852,10 @@ export const en: Record<MessageKey, string> = {
     "In-app auto-updates are only available in the Braid desktop app. Visit GitHub Releases for the latest installer.",
   "updater.errorTitle": "Update check or install failed",
   "updater.notesAria": "Release notes",
+  "updater.notesTitle": "What's new",
+  "updater.viewReleasePage": "Release page",
+  "updater.notesFallback":
+    "Braid v{version} is ready to install. Open the release page for full details.",
   "updater.activeTasksTitle":
     "{count} active tasks are running. Restarting to install will interrupt them.",
   "updater.activeTasksConfirm":
