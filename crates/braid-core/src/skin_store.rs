@@ -2138,8 +2138,8 @@ mod tests {
                     | "cosmic-nebula"
             ) {
                 assert_eq!(
-                    summary.version, "2.2.0",
-                    "{id} should be upgraded to v2.2.0"
+                    summary.version, "2.3.0",
+                    "{id} should be upgraded to v2.3.0"
                 );
                 let bg = detail
                     .manifest

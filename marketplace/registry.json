@@ -7,7 +7,7 @@
       "id": "midnight-sakura",
       "name": "Midnight Sakura",
       "author": "Braid Community",
-      "version": "2.2.0",
+      "version": "2.3.0",
       "description": "Soft plum moonlit sakura garden with a warm flickering stone lantern, gentle pond shimmer, drifting petals, and frosted glass accents.",
       "tags": [
         "dark",
@@ -27,9 +27,9 @@
         "#4ade80"
       ],
       "previewImageUrl": "https://raw.githubusercontent.com/ghost0211/Braid/main/marketplace/previews/midnight-sakura.png",
-      "downloadUrl": "https://raw.githubusercontent.com/ghost0211/Braid/main/marketplace/packages/midnight-sakura-2.2.0.braid-skin",
-      "sha256": "078bb0f4cb1dda433c0b27d21063b7206ca2e37d9d24d3fa39f2a42266471a3e",
-      "sizeBytes": 192276,
+      "downloadUrl": "https://raw.githubusercontent.com/ghost0211/Braid/main/marketplace/packages/midnight-sakura-2.3.0.braid-skin",
+      "sha256": "309e3a521168f86d19a7a21b9e42b4d6b2410fa25947b7623df3607ab79fdee7",
+      "sizeBytes": 192270,
       "minAppVersion": "0.6.0"
     },
     {
@@ -589,7 +589,7 @@
       "id": "old-town-water",
       "name": "Old Town Water",
       "author": "Canal Studio",
-      "version": "2.2.0",
+      "version": "2.3.0",
       "description": "Stone bridge, whitewashed walls, dark tiled eaves, flickering Jiangnan eaves lanterns, and shimmering willow-lined canal reflections.",
       "tags": [
         "dark",
@@ -611,9 +611,9 @@
         "#7dd3fc"
       ],
       "previewImageUrl": "https://raw.githubusercontent.com/ghost0211/Braid/main/marketplace/previews/old-town-water.png",
-      "downloadUrl": "https://raw.githubusercontent.com/ghost0211/Braid/main/marketplace/packages/old-town-water-2.2.0.braid-skin",
-      "sha256": "21072a3254d3207c01272a8adf24d1ad984ceb48e0112041c8c50b12e3126ca6",
-      "sizeBytes": 221587,
+      "downloadUrl": "https://raw.githubusercontent.com/ghost0211/Braid/main/marketplace/packages/old-town-water-2.3.0.braid-skin",
+      "sha256": "ba1f7b4da7fffb126b2f9355e195dab83a5a3e7153fb00c9abf53528bbe9096c",
+      "sizeBytes": 221574,
       "minAppVersion": "0.6.0"
     },
     {
@@ -651,7 +651,7 @@
       "id": "harbor-dusk",
       "name": "Harbor Dusk",
       "author": "Lagoon Studio",
-      "version": "2.2.0",
+      "version": "2.3.0",
       "description": "Pastel hillside harbor glowing at dusk with a sweeping lighthouse beacon, warm village windows, calm shimmering waves, and sunset reflections.",
       "tags": [
         "dark",
@@ -673,9 +673,9 @@
         "#7dd3fc"
       ],
       "previewImageUrl": "https://raw.githubusercontent.com/ghost0211/Braid/main/marketplace/previews/harbor-dusk.png",
-      "downloadUrl": "https://raw.githubusercontent.com/ghost0211/Braid/main/marketplace/packages/harbor-dusk-2.2.0.braid-skin",
-      "sha256": "9f40d58ff174c4bb12497be0c76e0f026b540c146d64eac381691035cfcb3faf",
-      "sizeBytes": 132052,
+      "downloadUrl": "https://raw.githubusercontent.com/ghost0211/Braid/main/marketplace/packages/harbor-dusk-2.3.0.braid-skin",
+      "sha256": "27814d528704194fd13f0c3590757be200d3b3be40cb12949c8d1cd3e06509f8",
+      "sizeBytes": 132047,
       "minAppVersion": "0.6.0"
     },
     {
@@ -894,7 +894,7 @@
       "id": "cosmic-nebula",
       "name": "Cosmic Nebula",
       "author": "Orbit Atelier",
-      "version": "2.2.0",
+      "version": "2.3.0",
       "description": "Deep-space observatory view: magenta and teal nebula clouds, twinkling bright stars, a glowing comet coma and ringed gas giant, with violet glass panels.",
       "tags": [
         "dark",
@@ -915,16 +915,16 @@
         "#67e8f9"
       ],
       "previewImageUrl": "https://raw.githubusercontent.com/ghost0211/Braid/main/marketplace/previews/cosmic-nebula.png",
-      "downloadUrl": "https://raw.githubusercontent.com/ghost0211/Braid/main/marketplace/packages/cosmic-nebula-2.2.0.braid-skin",
-      "sha256": "8f18eddaa8b3088c70f91b21dab7113114cfc58a249efe39c5a966d40250352d",
-      "sizeBytes": 143727,
+      "downloadUrl": "https://raw.githubusercontent.com/ghost0211/Braid/main/marketplace/packages/cosmic-nebula-2.3.0.braid-skin",
+      "sha256": "f90f76b088a1febd7ff608eb0c7df54c22c10827937e68fdc469725d5bcaf818",
+      "sizeBytes": 143717,
       "minAppVersion": "0.6.0"
     },
     {
       "id": "winter-snow",
       "name": "Winter Snowfall",
       "author": "Snowfield Studio",
-      "version": "2.2.0",
+      "version": "2.3.0",
       "description": "Blue-hour winter valley with snow-laden pines, a warm-lit cabin with flickering windows and curling chimney smoke, moonlit drifts, twinkling stars, and live three-layer parallax snowfall.",
       "tags": [
         "dark",
@@ -946,9 +946,9 @@
         "#ffcf7a"
       ],
       "previewImageUrl": "https://raw.githubusercontent.com/ghost0211/Braid/main/marketplace/previews/winter-snow.png",
-      "downloadUrl": "https://raw.githubusercontent.com/ghost0211/Braid/main/marketplace/packages/winter-snow-2.2.0.braid-skin",
-      "sha256": "27f66619658f812e172a17922751053c6be52d05122727687631e4aff31cc791",
-      "sizeBytes": 186453,
+      "downloadUrl": "https://raw.githubusercontent.com/ghost0211/Braid/main/marketplace/packages/winter-snow-2.3.0.braid-skin",
+      "sha256": "975bf701a15881f4c3e9ad97bf04ae64f6bf5481d1596e1208db9ca8e9fdc653",
+      "sizeBytes": 186410,
       "minAppVersion": "0.7.5"
     }
   ]

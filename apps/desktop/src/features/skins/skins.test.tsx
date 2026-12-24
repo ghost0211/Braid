@@ -1537,12 +1537,12 @@ describe("WP-121 Skin engine runtime, icons, security, and Appearance UI", () =>
       expect(Number.parseFloat(stage.style.left)).toBeCloseTo(-200, 0);
       expect(Number.parseFloat(stage.style.top)).toBeCloseTo(0, 0);
 
-      // Verify flicker (windows & snow reflection), smoke (chimney), glow (moon), twinkle (stars), + snow flakes
+      // Verify flicker (tight screen-blended cabin windows), smoke (chimney), glow (moon), twinkle (stars), + snow flakes
       expect(
         stage.querySelectorAll('[data-scene-effect-kind="flicker"]').length,
       ).toBeGreaterThanOrEqual(4);
       expect(
-        stage.querySelectorAll(".skin-scene-flicker-pulse").length,
+        stage.querySelectorAll(".skin-scene-flicker-core").length,
       ).toBeGreaterThanOrEqual(4);
       expect(
         stage.querySelectorAll('[data-scene-effect-kind="smoke"]').length,

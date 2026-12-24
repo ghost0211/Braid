@@ -3,7 +3,7 @@
   "id": "harbor-dusk",
   "name": "Harbor Dusk",
   "author": "Lagoon Studio",
-  "version": "2.2.0",
+  "version": "2.3.0",
   "description": "Pastel hillside harbor glowing at dusk with a sweeping lighthouse beacon, warm village windows, calm shimmering waves, and sunset reflections.",
   "tags": [
     "dark",
@@ -148,7 +148,7 @@
         "y": 0.406,
         "size": 0.1162,
         "color": "#ffe7a8",
-        "intensity": 0.92,
+        "intensity": 0.76,
         "speed": 0.65
       },
       {
@@ -165,25 +165,25 @@
         "kind": "flicker",
         "x": 0.236,
         "y": 0.931,
-        "size": 0.0422,
+        "size": 0.0245,
         "color": "#ffca78",
-        "intensity": 0.82,
+        "intensity": 0.78,
         "speed": 0.9
       },
       {
         "kind": "flicker",
         "x": 0.1,
         "y": 0.8,
-        "size": 0.0396,
+        "size": 0.023,
         "color": "#ffd185",
-        "intensity": 0.79,
+        "intensity": 0.78,
         "speed": 0.98
       },
       {
         "kind": "flicker",
         "x": 0.185,
         "y": 0.644,
-        "size": 0.037,
+        "size": 0.0215,
         "color": "#ffca78",
         "intensity": 0.72,
         "speed": 1.04

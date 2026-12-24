@@ -3,7 +3,7 @@
   "id": "old-town-water",
   "name": "Old Town Water",
   "author": "Canal Studio",
-  "version": "2.2.0",
+  "version": "2.3.0",
   "description": "Stone bridge, whitewashed walls, dark tiled eaves, flickering Jiangnan eaves lanterns, and shimmering willow-lined canal reflections.",
   "tags": [
     "dark",
@@ -146,72 +146,72 @@
         "kind": "flicker",
         "x": 0.148,
         "y": 0.44,
-        "size": 0.0686,
+        "size": 0.0357,
         "color": "#ffbf69",
-        "intensity": 1.0,
+        "intensity": 0.82,
         "speed": 0.96
       },
       {
         "kind": "flicker",
         "x": 0.314,
         "y": 0.309,
-        "size": 0.0502,
+        "size": 0.0261,
         "color": "#ffc675",
-        "intensity": 0.95,
+        "intensity": 0.82,
         "speed": 1.04
       },
       {
         "kind": "flicker",
         "x": 0.318,
         "y": 0.474,
-        "size": 0.0554,
+        "size": 0.0288,
         "color": "#ffbf69",
-        "intensity": 1.0,
+        "intensity": 0.82,
         "speed": 0.9
       },
       {
         "kind": "flicker",
         "x": 0.344,
         "y": 0.473,
-        "size": 0.0475,
+        "size": 0.0247,
         "color": "#ffc675",
-        "intensity": 0.92,
+        "intensity": 0.82,
         "speed": 1.08
       },
       {
         "kind": "flicker",
         "x": 0.807,
         "y": 0.286,
-        "size": 0.0528,
+        "size": 0.0275,
         "color": "#ffc675",
-        "intensity": 0.95,
+        "intensity": 0.82,
         "speed": 0.94
       },
       {
         "kind": "flicker",
         "x": 0.732,
         "y": 0.345,
-        "size": 0.0449,
+        "size": 0.0233,
         "color": "#ffbf69",
-        "intensity": 0.9,
+        "intensity": 0.82,
         "speed": 1.02
       },
       {
         "kind": "flicker",
         "x": 0.774,
         "y": 0.495,
-        "size": 0.0554,
+        "size": 0.0288,
         "color": "#ffbf69",
-        "intensity": 1.0,
+        "intensity": 0.82,
         "speed": 0.98
       },
       {
         "kind": "flicker",
         "x": 0.905,
         "y": 0.489,
-        "size": 0.0713,
+        "size": 0.0371,
         "color": "#ffbf69",
-        "intensity": 1.0,
+        "intensity": 0.82,
         "speed": 0.88
       },
       {

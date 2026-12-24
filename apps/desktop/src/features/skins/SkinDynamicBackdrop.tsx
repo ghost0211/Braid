@@ -353,52 +353,52 @@ const SCENE_EFFECT_DEFAULTS: Readonly<
   >
 > = {
   flicker: {
-    size: 0.06,
+    size: 0.026,
     color: "#ffcf7a",
-    intensity: 0.92,
+    intensity: 0.78,
     angleDeg: 0,
-    baseDurationMs: 1750,
-    altDurationMs: 3100,
+    baseDurationMs: 2100,
+    altDurationMs: 3600,
   },
   smoke: {
-    size: 0.072,
+    size: 0.052,
     color: "#e6f1ff",
-    intensity: 0.88,
+    intensity: 0.78,
     angleDeg: 20,
-    baseDurationMs: 7600,
-    altDurationMs: 7600,
+    baseDurationMs: 8200,
+    altDurationMs: 8200,
   },
   twinkle: {
-    size: 0.025,
+    size: 0.013,
     color: "#f2f8ff",
-    intensity: 0.92,
+    intensity: 0.8,
     angleDeg: 0,
-    baseDurationMs: 3400,
-    altDurationMs: 4900,
+    baseDurationMs: 3800,
+    altDurationMs: 5400,
   },
   glow: {
     size: 0.18,
     color: "#e2f2ff",
-    intensity: 0.82,
+    intensity: 0.68,
     angleDeg: 0,
-    baseDurationMs: 5600,
-    altDurationMs: 7800,
+    baseDurationMs: 6000,
+    altDurationMs: 8400,
   },
   beam: {
     size: 0.3,
     color: "#ffebb8",
-    intensity: 0.78,
+    intensity: 0.68,
     angleDeg: -174,
-    baseDurationMs: 6800,
-    altDurationMs: 4800,
+    baseDurationMs: 7000,
+    altDurationMs: 5000,
   },
   shimmer: {
     size: 0.2,
     color: "#b8e4ff",
-    intensity: 0.78,
+    intensity: 0.68,
     angleDeg: 0,
-    baseDurationMs: 4600,
-    altDurationMs: 6200,
+    baseDurationMs: 4800,
+    altDurationMs: 6400,
   },
 };
 
@@ -407,7 +407,6 @@ function renderSceneEffectChildren(kind: SkinSceneEffectKind) {
     case "flicker":
       return (
         <>
-          <span className="skin-scene-flicker-pulse" />
           <span className="skin-scene-flicker-halo" />
           <span className="skin-scene-flicker-core" />
         </>

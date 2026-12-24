@@ -3,7 +3,7 @@
   "id": "midnight-sakura",
   "name": "Midnight Sakura",
   "author": "Braid Community",
-  "version": "2.2.0",
+  "version": "2.3.0",
   "description": "Soft plum moonlit sakura garden with a warm flickering stone lantern, gentle pond shimmer, drifting petals, and frosted glass accents.",
   "tags": [
     "dark",
@@ -93,16 +93,16 @@
         "kind": "flicker",
         "x": 0.317,
         "y": 0.585,
-        "size": 0.0898,
+        "size": 0.0467,
         "color": "#ffd280",
-        "intensity": 1.0,
+        "intensity": 0.82,
         "speed": 0.92
       },
       {
         "kind": "flicker",
         "x": 0.317,
         "y": 0.875,
-        "size": 0.0739,
+        "size": 0.0384,
         "color": "#f5be6b",
         "intensity": 0.54,
         "speed": 0.78
@@ -147,9 +147,9 @@
         "kind": "twinkle",
         "x": 0.462,
         "y": 0.163,
-        "size": 0.0211,
+        "size": 0.0131,
         "color": "#f3e8ff",
-        "intensity": 0.87,
+        "intensity": 0.82,
         "speed": 0.8
       }
     ]

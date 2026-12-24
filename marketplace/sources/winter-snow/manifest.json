@@ -3,7 +3,7 @@
   "id": "winter-snow",
   "name": "Winter Snowfall",
   "author": "Snowfield Studio",
-  "version": "2.2.0",
+  "version": "2.3.0",
   "description": "Blue-hour winter valley with snow-laden pines, a warm-lit cabin with flickering windows and curling chimney smoke, moonlit drifts, twinkling stars, and live three-layer parallax snowfall.",
   "tags": [
     "dark",
@@ -144,148 +144,130 @@
     "sceneEffects": [
       {
         "kind": "flicker",
-        "x": 0.619,
-        "y": 0.691,
-        "size": 0.056,
+        "x": 0.6182,
+        "y": 0.6917,
+        "size": 0.022,
         "color": "#ffd27d",
-        "intensity": 0.96,
-        "speed": 1.25
+        "intensity": 0.78,
+        "speed": 1.15
       },
       {
         "kind": "flicker",
-        "x": 0.598,
-        "y": 0.746,
-        "size": 0.064,
+        "x": 0.5977,
+        "y": 0.7454,
+        "size": 0.023,
         "color": "#ffbe59",
-        "intensity": 0.98,
-        "speed": 1.12
+        "intensity": 0.8,
+        "speed": 1.05
       },
       {
         "kind": "flicker",
-        "x": 0.64,
-        "y": 0.75,
-        "size": 0.068,
+        "x": 0.6401,
+        "y": 0.7509,
+        "size": 0.024,
         "color": "#ffcb6b",
-        "intensity": 1.0,
-        "speed": 1.38
+        "intensity": 0.84,
+        "speed": 1.24
       },
       {
         "kind": "flicker",
-        "x": 0.677,
-        "y": 0.75,
-        "size": 0.064,
+        "x": 0.6776,
+        "y": 0.7505,
+        "size": 0.023,
         "color": "#ffbe59",
-        "intensity": 0.96,
-        "speed": 1.06
-      },
-      {
-        "kind": "flicker",
-        "x": 0.63,
-        "y": 0.8,
-        "size": 0.115,
-        "color": "#ffb552",
-        "intensity": 0.72,
-        "speed": 0.88
-      },
-      {
-        "kind": "flicker",
-        "x": 0.684,
-        "y": 0.796,
-        "size": 0.09,
-        "color": "#ffb552",
-        "intensity": 0.64,
-        "speed": 0.96
+        "intensity": 0.78,
+        "speed": 0.98
       },
       {
         "kind": "smoke",
         "x": 0.671,
-        "y": 0.625,
-        "size": 0.076,
-        "color": "#e8f2ff",
-        "intensity": 0.96,
-        "speed": 1.05,
-        "angleDeg": 22
+        "y": 0.616,
+        "size": 0.052,
+        "color": "#e4f0ff",
+        "intensity": 0.78,
+        "speed": 1.0,
+        "angleDeg": 20
       },
       {
         "kind": "glow",
         "x": 0.6714,
         "y": 0.2051,
-        "size": 0.22,
+        "size": 0.19,
         "color": "#dff0ff",
-        "intensity": 0.88,
-        "speed": 0.72
+        "intensity": 0.68,
+        "speed": 0.68
       },
       {
         "kind": "twinkle",
         "x": 0.5536,
         "y": 0.0806,
-        "size": 0.028,
+        "size": 0.013,
         "color": "#f4f9ff",
-        "intensity": 0.98,
-        "speed": 1.0
+        "intensity": 0.84,
+        "speed": 0.95
       },
       {
         "kind": "twinkle",
         "x": 0.7422,
         "y": 0.1102,
-        "size": 0.026,
+        "size": 0.012,
         "color": "#eaf4ff",
-        "intensity": 0.94,
-        "speed": 0.88
+        "intensity": 0.78,
+        "speed": 0.85
       },
       {
         "kind": "twinkle",
         "x": 0.8255,
         "y": 0.0509,
-        "size": 0.026,
+        "size": 0.012,
         "color": "#f4f9ff",
-        "intensity": 0.94,
-        "speed": 1.08
+        "intensity": 0.78,
+        "speed": 1.02
       },
       {
         "kind": "twinkle",
         "x": 0.4948,
         "y": 0.1722,
-        "size": 0.024,
+        "size": 0.011,
         "color": "#dff0ff",
-        "intensity": 0.9,
-        "speed": 0.84
+        "intensity": 0.74,
+        "speed": 0.82
       },
       {
         "kind": "twinkle",
         "x": 0.799,
         "y": 0.1602,
-        "size": 0.024,
+        "size": 0.011,
         "color": "#eaf4ff",
-        "intensity": 0.92,
-        "speed": 0.96
+        "intensity": 0.76,
+        "speed": 0.92
       },
       {
         "kind": "twinkle",
         "x": 0.2073,
         "y": 0.0861,
-        "size": 0.028,
+        "size": 0.013,
         "color": "#f4f9ff",
-        "intensity": 0.98,
-        "speed": 0.92
+        "intensity": 0.84,
+        "speed": 0.88
       },
       {
         "kind": "twinkle",
         "x": 0.065,
         "y": 0.095,
-        "size": 0.024,
+        "size": 0.011,
         "color": "#eaf4ff",
-        "intensity": 0.92,
-        "speed": 1.04
+        "intensity": 0.76,
+        "speed": 0.98
       },
       {
         "kind": "twinkle",
         "x": 0.325,
         "y": 0.125,
-        "size": 0.022,
+        "size": 0.011,
         "color": "#dff0ff",
-        "intensity": 0.88,
-        "speed": 0.86
+        "intensity": 0.72,
+        "speed": 0.84
       }
     ]
   },
