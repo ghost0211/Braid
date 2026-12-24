@@ -4833,7 +4833,17 @@ export function createMockApi(options?: MockApiOptions): BraidApi {
         beforeSeq == null
           ? history
           : history.filter((env) => env.seq < beforeSeq);
-      const start = Math.max(0, eligible.length - max);
+      let start = Math.max(0, eligible.length - max);
+      // Align tail boundary back to the owning `turnStarted` so streamed messages/code fences stay intact.
+      if (start > 0 && eligible[start]?.event.type !== "turnStarted") {
+        const floor = Math.max(0, start - 10_000);
+        for (let idx = start - 1; idx >= floor; idx -= 1) {
+          if (eligible[idx]?.event.type === "turnStarted") {
+            start = idx;
+            break;
+          }
+        }
+      }
       const selected = eligible.slice(start).map((env) => structuredClone(env));
       let turnSummaries: TaskTurnSummary[] | null = null;
       if (beforeSeq == null) {

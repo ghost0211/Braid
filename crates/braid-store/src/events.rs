@@ -7,6 +7,9 @@ use rusqlite::{OptionalExtension, TransactionBehavior, params};
 use crate::{Database, Result, StoreError, Turn, enum_text, json_column, search, tasks, turns};
 
 const MAX_SEQUENCE: u64 = (1 << 53) - 1;
+/// Upper bound on extra events prepended when aligning a tail page boundary back to
+/// the owning `TurnStarted` event so streamed code blocks and tool calls are never cut in half.
+const MAX_TURN_ALIGNMENT_EXTRA: u64 = 10_000;
 
 /// A pending event's optional turn ID, payload, and millisecond timestamp.
 pub type EventInput = (Option<TurnId>, TaskEvent, i64);
@@ -564,11 +567,64 @@ impl Events<'_> {
                         event: json_column(row, "payload")?,
                     });
                 }
-                let has_more = events.len() > limit;
+                let mut has_more = events.len() > limit;
                 if has_more {
                     events.truncate(limit);
                 }
                 events.reverse();
+                // Never slice a page mid-turn (e.g. halfway through a multi-hundred-delta
+                // streamed code block or tool loop, which would invert Markdown fences or
+                // orphan tool updates). When older events exist and the page does not begin
+                // on `TurnStarted`, expand backwards to the owning `TurnStarted` event.
+                if has_more
+                    && let Some(first) = events.first()
+                    && !matches!(first.event, TaskEvent::TurnStarted { .. })
+                {
+                    let first_seq = first.seq;
+                    let turn_start_seq: Option<u64> = db
+                        .prepare_cached(
+                            "SELECT max(seq) FROM events
+                             WHERE task_id = ?1 AND type = 'turnStarted' AND seq < ?2",
+                        )?
+                        .query_row(params![task_id, first_seq as i64], |row| row.get(0))
+                        .optional()?
+                        .flatten();
+                    if let Some(start_seq) = turn_start_seq
+                        && first_seq.saturating_sub(start_seq) <= MAX_TURN_ALIGNMENT_EXTRA
+                    {
+                        let mut prefix_stmt = db.prepare_cached(
+                            "SELECT task_id, seq, ts, turn_id, payload FROM events
+                             WHERE task_id = ?1 AND seq >= ?2 AND seq < ?3
+                             ORDER BY seq ASC",
+                        )?;
+                        let mut prefix_rows = prefix_stmt.query(params![
+                            task_id,
+                            start_seq as i64,
+                            first_seq as i64
+                        ])?;
+                        let mut prefix = Vec::new();
+                        while let Some(row) = prefix_rows.next()? {
+                            prefix.push(TaskEventEnvelope {
+                                task_id: row.get("task_id")?,
+                                seq: row.get("seq")?,
+                                ts: row.get("ts")?,
+                                turn_id: row.get("turn_id")?,
+                                event: json_column(row, "payload")?,
+                            });
+                        }
+                        if !prefix.is_empty() {
+                            prefix.extend(events);
+                            events = prefix;
+                            has_more = db
+                                .prepare_cached(
+                                    "SELECT 1 FROM events WHERE task_id = ?1 AND seq < ?2 LIMIT 1",
+                                )?
+                                .query_row(params![task_id, start_seq as i64], |_| Ok(true))
+                                .optional()?
+                                .unwrap_or(false);
+                        }
+                    }
+                }
                 let earliest_seq = events.first().map(|event| event.seq);
                 let turn_summaries = if include_turn_summaries {
                     let mut turn_stmt = db.prepare_cached(
@@ -1646,6 +1702,110 @@ mod tests {
             .tail("timeline", initial.earliest_seq, 4)
             .await?;
         assert!(older.turn_summaries.is_none());
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn event_tail_aligns_page_start_to_complete_turn_so_streamed_code_blocks_never_split()
+    -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let store = Store::open_in(dir.path()).await?;
+        store.workspaces().insert(&workspace("project")).await?;
+        store.tasks().insert(&task("fenced", "project")).await?;
+
+        let mut batch = vec![
+            // Turn 1: short earlier turn (seq 1..=2)
+            (
+                Some("turn-1".into()),
+                TaskEvent::TurnStarted {
+                    turn_id: "turn-1".into(),
+                    content: vec![ContentBlock::Text {
+                        text: "第一轮".into(),
+                    }],
+                },
+                1_000,
+            ),
+            (
+                Some("turn-1".into()),
+                TaskEvent::MessageDelta {
+                    item_id: "msg-1".into(),
+                    text: "好的".into(),
+                },
+                1_001,
+            ),
+            // Turn 2: long streamed reply spanning > 250 deltas with opening/closing Markdown fences.
+            (
+                Some("turn-2".into()),
+                TaskEvent::TurnStarted {
+                    turn_id: "turn-2".into(),
+                    content: vec![ContentBlock::Text {
+                        text: "第二轮长代码块".into(),
+                    }],
+                },
+                2_000,
+            ),
+            (
+                Some("turn-2".into()),
+                TaskEvent::MessageDelta {
+                    item_id: "msg-2".into(),
+                    text: "```markdown\n".into(),
+                },
+                2_001,
+            ),
+        ];
+        for line in 1..=300_u64 {
+            batch.push((
+                Some("turn-2".into()),
+                TaskEvent::MessageDelta {
+                    item_id: "msg-2".into(),
+                    text: format!("line {line}\n"),
+                },
+                2_001 + line as i64,
+            ));
+        }
+        batch.push((
+            Some("turn-2".into()),
+            TaskEvent::MessageDelta {
+                item_id: "msg-2".into(),
+                text: "```\n\n**收尾说明**".into(),
+            },
+            2_400,
+        ));
+        store.events().append_history("fenced", batch).await?;
+
+        // Even with limit=250 (< 303 events in turn-2), initial tail must align back to turn-2's
+        // TurnStarted (seq 3) so the opening fence is never truncated, while turn-1 stays paged.
+        let initial = store.events().tail("fenced", None, 250).await?;
+        assert!(initial.has_more);
+        assert_eq!(initial.earliest_seq, Some(3));
+        assert!(matches!(
+            initial.events.first().map(|e| &e.event),
+            Some(TaskEvent::TurnStarted { turn_id, .. }) if turn_id == "turn-2"
+        ));
+        let reconstructed: String = initial
+            .events
+            .iter()
+            .filter_map(|e| match &e.event {
+                TaskEvent::MessageDelta { item_id, text } if item_id == "msg-2" => {
+                    Some(text.as_str())
+                }
+                _ => None,
+            })
+            .collect();
+        assert!(reconstructed.starts_with("```markdown\n"));
+        assert!(reconstructed.ends_with("```\n\n**收尾说明**"));
+
+        // Paging backwards from earliest_seq=3 returns complete turn-1 without gaps or duplicates.
+        let older = store
+            .events()
+            .tail("fenced", initial.earliest_seq, 250)
+            .await?;
+        assert!(!older.has_more);
+        assert_eq!(older.earliest_seq, Some(1));
+        assert_eq!(
+            older.events.iter().map(|e| e.seq).collect::<Vec<_>>(),
+            vec![1, 2]
+        );
         Ok(())
     }
 }
