@@ -16,6 +16,8 @@ body {
   font: var(--font-size) / var(--line-height) var(--font-sans);
   overflow: hidden;
   -webkit-font-smoothing: antialiased;
+  user-select: none;
+  -webkit-user-select: none;
 }
 
 button,
@@ -40,6 +42,63 @@ button:disabled {
 code,
 pre {
   font-family: var(--font-mono);
+}
+
+input,
+textarea,
+[contenteditable="true"],
+[contenteditable=""],
+.cm-editor .cm-content,
+.cm-editor .cm-line {
+  user-select: text;
+  -webkit-user-select: text;
+}
+
+[data-selection-zone] {
+  user-select: text;
+  -webkit-user-select: text;
+}
+
+[data-selection-zone] button,
+[data-selection-zone] [role="button"],
+[data-selection-zone] [role="tab"],
+[data-selection-zone] [role="tablist"],
+[data-selection-zone] [role="menuitem"],
+[data-selection-zone] [role="toolbar"],
+[data-selection-zone] summary,
+[data-selection-zone] .load-earlier-bar,
+[data-selection-zone] .md-code-header,
+[data-selection-zone] .plan-header,
+[data-selection-zone] .artifacts-plan-header,
+[data-selection-zone] .artifacts-plan-versions,
+[data-selection-zone] .preview-toolbar,
+[data-selection-zone] .preview-detected-bar,
+[data-selection-zone] .terminal-toolbar {
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+[data-selection-zone] button.md-path {
+  user-select: text;
+  -webkit-user-select: text;
+}
+
+.ui-dialog pre,
+.ui-dialog code,
+.conversation-worktree-pop-list dd,
+.conversation-worktree-pop-list code {
+  user-select: text;
+  -webkit-user-select: text;
+}
+
+/* Lock pointer drag selection strictly inside the zone where pointerdown started. */
+:root[data-selection-scoped="true"]
+  [data-selection-zone]:not([data-selection-active="true"]),
+:root[data-selection-scoped="true"]
+  [data-selection-zone]:not([data-selection-active="true"])
+  * {
+  user-select: none;
+  -webkit-user-select: none;
 }
 .sr-only {
   position: absolute;
@@ -295,7 +354,8 @@ pre {
   background: var(--bg-selected);
 }
 .ui-menu-item[data-disabled] {
-  opacity: 0.5;
+  opacity: 0.45;
+  cursor: default;
 }
 .ui-menu-item[data-danger="true"] {
   color: var(--status-error);

@@ -538,7 +538,11 @@ export function SideQuestion({ task }: { task: Task }) {
         )}
 
         {state.history.length > 0 && (
-          <div className="side-question-history" role="log">
+          <div
+            className="side-question-history"
+            role="log"
+            data-selection-zone="side-question"
+          >
             {state.history.map((entry, index) => (
               <article
                 key={entry.id}

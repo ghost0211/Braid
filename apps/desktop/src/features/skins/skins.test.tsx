@@ -959,6 +959,9 @@ describe("WP-121 Skin engine runtime, icons, security, and Appearance UI", () =>
         <span data-testid="running">
           <ProjectFolderIcon expanded={false} running />
         </span>
+        <span data-testid="running-open">
+          <ProjectFolderIcon expanded running />
+        </span>
       </div>,
     );
     for (const slot of [
@@ -972,6 +975,15 @@ describe("WP-121 Skin engine runtime, icons, security, and Appearance UI", () =>
       expect(host, slot).not.toBeNull();
       expect(host?.querySelector('[data-skin-icon="svg"] svg')).not.toBeNull();
     }
+    const expandedRunningHost = screen
+      .getByTestId("running-open")
+      .querySelector("[data-folder-slot]");
+    expect(expandedRunningHost?.getAttribute("data-folder-slot")).toBe(
+      "folderOpen",
+    );
+    expect(expandedRunningHost?.getAttribute("data-folder-running")).toBe(
+      "true",
+    );
     expect(
       screen
         .getByTestId("closed")

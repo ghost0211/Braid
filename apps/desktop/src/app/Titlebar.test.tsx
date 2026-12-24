@@ -21,6 +21,7 @@ import { useQuestionsStore } from "../stores/questions";
 import { useSettingsStore } from "../stores/settings";
 import { useTasksStore } from "../stores/tasks";
 import { useUiStore } from "../stores/ui";
+import { bindSelectionScope } from "./selection-scope";
 import { Titlebar } from "./Titlebar";
 
 const mockState = vi.hoisted(() => ({
@@ -523,5 +524,78 @@ describe("Titlebar menus and responsive collapse", () => {
       expect(textarea.selectionStart).toBe(0);
       expect(textarea.selectionEnd).toBe(textarea.value.length);
     });
+  });
+
+  test("dynamically enables/disables Edit menu items based on selection and editable context", async () => {
+    const unbind = bindSelectionScope();
+    render(
+      <TooltipProvider delayDuration={0}>
+        <Titlebar />
+        <div data-selection-zone="conversation">
+          <p data-testid="conv-paragraph">只读对话文本</p>
+        </div>
+        <textarea aria-label="可编辑区" defaultValue="editable text" />
+      </TooltipProvider>,
+    );
+
+    const isDisabled = async (pattern: RegExp) =>
+      (await screen.findByRole("menuitem", { name: pattern })).getAttribute(
+        "aria-disabled",
+      ) === "true";
+
+    // 1. No active input, no selection, no zone interaction -> all 6 Edit items disabled.
+    openMenu("编辑");
+    expect(await isDisabled(/撤销/)).toBe(true);
+    expect(await isDisabled(/重做/)).toBe(true);
+    expect(await isDisabled(/剪切/)).toBe(true);
+    expect(await isDisabled(/复制/)).toBe(true);
+    expect(await isDisabled(/粘贴/)).toBe(true);
+    expect(await isDisabled(/全选/)).toBe(true);
+    fireEvent.keyDown(document, { key: "Escape" });
+
+    // 2. Read-only conversation text selected -> only Copy & Select All enabled.
+    const paragraph = screen.getByTestId("conv-paragraph");
+    fireEvent.pointerDown(paragraph, { button: 0, pointerType: "mouse" });
+    fireEvent.pointerUp(window);
+    const range = document.createRange();
+    range.selectNodeContents(paragraph);
+    const selection = window.getSelection();
+    selection?.removeAllRanges();
+    selection?.addRange(range);
+
+    openMenu("编辑");
+    expect(await isDisabled(/撤销/)).toBe(true);
+    expect(await isDisabled(/重做/)).toBe(true);
+    expect(await isDisabled(/剪切/)).toBe(true);
+    expect(await isDisabled(/复制/)).toBe(false);
+    expect(await isDisabled(/粘贴/)).toBe(true);
+    expect(await isDisabled(/全选/)).toBe(false);
+    fireEvent.keyDown(document, { key: "Escape" });
+
+    // 3. Writable textarea focused with collapsed caret -> Undo/Redo/Paste/SelectAll enabled; Cut/Copy disabled.
+    selection?.removeAllRanges();
+    const textarea = screen.getByLabelText("可编辑区") as HTMLTextAreaElement;
+    textarea.focus();
+    textarea.setSelectionRange(3, 3);
+
+    openMenu("编辑");
+    expect(await isDisabled(/撤销/)).toBe(false);
+    expect(await isDisabled(/重做/)).toBe(false);
+    expect(await isDisabled(/剪切/)).toBe(true);
+    expect(await isDisabled(/复制/)).toBe(true);
+    expect(await isDisabled(/粘贴/)).toBe(false);
+    expect(await isDisabled(/全选/)).toBe(false);
+    fireEvent.keyDown(document, { key: "Escape" });
+
+    // 4. Writable textarea with selected range -> Cut & Copy also enabled.
+    textarea.focus();
+    textarea.setSelectionRange(0, 8);
+    openMenu("编辑");
+    expect(await isDisabled(/剪切/)).toBe(false);
+    expect(await isDisabled(/复制/)).toBe(false);
+    fireEvent.keyDown(document, { key: "Escape" });
+
+    selection?.removeAllRanges();
+    unbind();
   });
 });

@@ -32,6 +32,10 @@ import { isScratchWorkspace } from "../stores/workspaces";
 import { addWorkspace, newTask, reportError } from "./actions";
 import { COMPACT_MENU_BREAKPOINT, isNarrowViewport } from "./breakpoints";
 import { useMacMenu } from "./mac-menu";
+import {
+  hasSelectableActiveZone,
+  selectActiveSelectionZone,
+} from "./selection-scope";
 
 type EditCommand = "undo" | "redo" | "cut" | "copy" | "paste" | "selectAll";
 
@@ -40,6 +44,68 @@ interface CapturedEditContext {
   selectionStart: number | null;
   selectionEnd: number | null;
   selectedText: string;
+}
+
+interface EditMenuCapabilities {
+  undo: boolean;
+  redo: boolean;
+  cut: boolean;
+  copy: boolean;
+  paste: boolean;
+  selectAll: boolean;
+}
+
+const EMPTY_EDIT_CAPABILITIES: EditMenuCapabilities = {
+  undo: false,
+  redo: false,
+  cut: false,
+  copy: false,
+  paste: false,
+  selectAll: false,
+};
+
+function queryNativeCommandEnabled(command: "undo" | "redo"): boolean | null {
+  if (typeof document.queryCommandEnabled !== "function") return null;
+  try {
+    return document.queryCommandEnabled(command);
+  } catch {
+    return null;
+  }
+}
+
+function computeEditCapabilities(
+  ctx: CapturedEditContext,
+): EditMenuCapabilities {
+  const el = ctx.element;
+  const isInput = isTextInputElement(el);
+  const isWritableInput = isInput && !el.readOnly && !el.disabled;
+  const isWritableEditable = isWritableInput || Boolean(el?.isContentEditable);
+  const hasSelection = ctx.selectedText.length > 0;
+  const hasNativeTarget = isInput || Boolean(el?.isContentEditable);
+  const hasEditableContent = isInput
+    ? el.value.length > 0
+    : Boolean(el?.isContentEditable && (el.textContent?.length ?? 0) > 0);
+
+  let undo = false;
+  let redo = false;
+  if (isWritableEditable) {
+    const activeMatches = document.activeElement === el;
+    const nativeUndo = activeMatches ? queryNativeCommandEnabled("undo") : null;
+    const nativeRedo = activeMatches ? queryNativeCommandEnabled("redo") : null;
+    undo = nativeUndo ?? true;
+    redo = nativeRedo ?? true;
+  }
+
+  return {
+    undo,
+    redo,
+    cut: isWritableEditable && hasSelection,
+    copy: hasSelection,
+    paste: isWritableEditable,
+    selectAll: hasNativeTarget
+      ? hasEditableContent
+      : hasSelectableActiveZone(el),
+  };
 }
 
 function subscribeViewport(notify: () => void) {
@@ -139,7 +205,9 @@ async function runEditCommand(command: EditCommand, ctx: CapturedEditContext) {
       target.select();
       return;
     }
-    document.execCommand?.("selectAll");
+    if (!selectActiveSelectionZone(target)) {
+      document.execCommand?.("selectAll");
+    }
     return;
   }
 
@@ -481,7 +549,27 @@ export function Titlebar() {
     selectionEnd: null,
     selectedText: "",
   });
+  const capturedByPointerRef = useRef(false);
+  const [editCapabilities, setEditCapabilities] =
+    useState<EditMenuCapabilities>(EMPTY_EDIT_CAPABILITIES);
   const skipEditCloseFocusRef = useRef(false);
+
+  function refreshEditContext(source: "pointer" | "open") {
+    if (source === "pointer") {
+      const captured = captureEditContext();
+      editContextRef.current = captured;
+      setEditCapabilities(computeEditCapabilities(captured));
+      capturedByPointerRef.current = true;
+      return;
+    }
+    if (capturedByPointerRef.current) {
+      capturedByPointerRef.current = false;
+      return;
+    }
+    const captured = captureEditContext();
+    editContextRef.current = captured;
+    setEditCapabilities(computeEditCapabilities(captured));
+  }
 
   async function handleExportDiagnostics() {
     try {
@@ -644,6 +732,7 @@ export function Titlebar() {
     <>
       <DropdownMenu.Item
         className="ui-menu-item"
+        disabled={!editCapabilities.undo}
         onSelect={() => handleEditSelect("undo")}
       >
         <span>{tr("titlebar.edit.undo")}</span>
@@ -651,6 +740,7 @@ export function Titlebar() {
       </DropdownMenu.Item>
       <DropdownMenu.Item
         className="ui-menu-item"
+        disabled={!editCapabilities.redo}
         onSelect={() => handleEditSelect("redo")}
       >
         <span>{tr("titlebar.edit.redo")}</span>
@@ -659,6 +749,7 @@ export function Titlebar() {
       <DropdownMenu.Separator className="ui-menu-separator" />
       <DropdownMenu.Item
         className="ui-menu-item"
+        disabled={!editCapabilities.cut}
         onSelect={() => handleEditSelect("cut")}
       >
         <span>{tr("titlebar.edit.cut")}</span>
@@ -666,6 +757,7 @@ export function Titlebar() {
       </DropdownMenu.Item>
       <DropdownMenu.Item
         className="ui-menu-item"
+        disabled={!editCapabilities.copy}
         onSelect={() => handleEditSelect("copy")}
       >
         <span>{tr("titlebar.edit.copy")}</span>
@@ -673,6 +765,7 @@ export function Titlebar() {
       </DropdownMenu.Item>
       <DropdownMenu.Item
         className="ui-menu-item"
+        disabled={!editCapabilities.paste}
         onSelect={() => handleEditSelect("paste")}
       >
         <span>{tr("titlebar.edit.paste")}</span>
@@ -680,6 +773,7 @@ export function Titlebar() {
       </DropdownMenu.Item>
       <DropdownMenu.Item
         className="ui-menu-item"
+        disabled={!editCapabilities.selectAll}
         onSelect={() => handleEditSelect("selectAll")}
       >
         <span>{tr("titlebar.edit.selectAll")}</span>
@@ -855,7 +949,8 @@ export function Titlebar() {
             {compactMenus ? (
               <DropdownMenu.Root
                 onOpenChange={(open) => {
-                  if (open) editContextRef.current = captureEditContext();
+                  if (open) refreshEditContext("open");
+                  else capturedByPointerRef.current = false;
                 }}
               >
                 <DropdownMenu.Trigger asChild>
@@ -863,6 +958,7 @@ export function Titlebar() {
                     label={tr("titlebar.openAppMenu")}
                     className="titlebar-nav-btn"
                     data-tauri-drag-region="false"
+                    onPointerDown={() => refreshEditContext("pointer")}
                   >
                     <Menu size={15} aria-hidden="true" />
                   </IconButton>
@@ -961,7 +1057,8 @@ export function Titlebar() {
 
                 <DropdownMenu.Root
                   onOpenChange={(open) => {
-                    if (open) editContextRef.current = captureEditContext();
+                    if (open) refreshEditContext("open");
+                    else capturedByPointerRef.current = false;
                   }}
                 >
                   <DropdownMenu.Trigger asChild>
@@ -969,9 +1066,7 @@ export function Titlebar() {
                       type="button"
                       className="titlebar-menu-trigger"
                       data-tauri-drag-region="false"
-                      onPointerDown={() => {
-                        editContextRef.current = captureEditContext();
-                      }}
+                      onPointerDown={() => refreshEditContext("pointer")}
                     >
                       {tr("titlebar.menu.edit")}
                     </button>

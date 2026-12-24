@@ -62,7 +62,10 @@ function folderSlot(
   running: boolean,
   hasRunningSlotAsset: boolean,
 ): SkinIconSlot {
-  if (running && hasRunningSlotAsset) return "folderRunning";
+  // Use the closed-folder `folderRunning` badge icon only when collapsed;
+  // expanded running projects keep the open-folder shape while retaining
+  // `data-folder-running="true"` styling and the row's running badge/effect.
+  if (!expanded && running && hasRunningSlotAsset) return "folderRunning";
   if (scheduled) return "folderScheduled";
   if (remote) return "folderRemote";
   return expanded ? "folderOpen" : "folderClosed";

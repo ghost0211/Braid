@@ -79,6 +79,7 @@ import {
   RightPanelTabs,
   SCRATCH_RIGHT_PANEL_TABS,
 } from "./RightPanelTabs";
+import { bindSelectionScope } from "./selection-scope";
 import { Titlebar } from "./Titlebar";
 import "./app-shell-polish.css";
 
@@ -773,7 +774,12 @@ function RightPanel({ isScratch }: { isScratch: boolean }) {
         {tabs.map((tab) => {
           const Content = rightContent[tab];
           return (
-            <Tabs.Content className="right-tab-content" key={tab} value={tab}>
+            <Tabs.Content
+              className="right-tab-content"
+              data-selection-zone="right-panel"
+              key={tab}
+              value={tab}
+            >
               <Suspense fallback={<FeatureLoading />}>
                 <Content />
               </Suspense>
@@ -794,6 +800,7 @@ export function AppShell({ ipc }: { ipc: "tauri" | "mock" }) {
     const store = useSchedulesStore.getState();
     const disconnect = store.connect();
     const disconnectSkins = bindSkins();
+    const unbindSelection = bindSelectionScope();
     void store.load().catch(() => undefined);
     void useCompareStore
       .getState()
@@ -804,6 +811,7 @@ export function AppShell({ ipc }: { ipc: "tauri" | "mock" }) {
       .load()
       .catch(() => undefined);
     return () => {
+      unbindSelection();
       disconnectSkins();
       disconnect();
     };

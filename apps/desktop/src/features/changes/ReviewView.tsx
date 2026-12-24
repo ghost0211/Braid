@@ -758,7 +758,7 @@ function TaskReviewView({ task }: { task: Task }) {
               onCancel={cancelInlineComment}
             />
 
-            <div className="review-diff-body">
+            <div className="review-diff-body" data-selection-zone="review">
               {diffLoading ? (
                 <div
                   className="changes-loading"

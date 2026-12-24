@@ -3521,6 +3521,7 @@ export function ConversationView({
           className="conversation-scroll"
           onScroll={handleScroll}
           data-testid="conversation-scroll"
+          data-selection-zone="conversation"
         >
           {(transcript?.hasMore || transcript?.loadingEarlier) &&
             (items?.length ?? 0) > 0 && (
