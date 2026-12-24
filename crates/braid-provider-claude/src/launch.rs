@@ -488,6 +488,27 @@ pub(crate) fn local_ssh_spawn_cwd() -> PathBuf {
         .unwrap_or_else(std::env::temp_dir)
 }
 
+fn append_additional_dir_args(args: &mut Vec<String>, additional_dirs: &[PathBuf]) {
+    for dir in additional_dirs {
+        let value = dir.to_string_lossy();
+        let trimmed = value.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let already_present = args
+            .windows(2)
+            .any(|pair| pair[0] == "--add-dir" && pair[1] == trimmed)
+            || args.iter().any(|arg| {
+                arg.strip_prefix("--add-dir=")
+                    .is_some_and(|existing| existing == trimmed)
+            });
+        if !already_present {
+            args.push("--add-dir".to_string());
+            args.push(trimmed.to_string());
+        }
+    }
+}
+
 /// Builds [`SpawnOptions`] for zero-token metadata/probe handshakes.
 ///
 /// Always passes `--no-session-persistence` so probe handshakes never pollute the
@@ -650,6 +671,7 @@ pub fn build_session_spawn_options_with_capabilities(
 
     args.extend(config.extra_args.iter().cloned());
     args.extend(spec.extra_args.iter().cloned());
+    append_additional_dir_args(&mut args, &spec.additional_dirs);
 
     if let (Some(ssh), Some(program)) = (config.remote(), config.ssh_program()) {
         let remote_cwd = spec.cwd.to_str().ok_or_else(|| {
@@ -831,6 +853,7 @@ endLocal & goto #_undefined_# 2>NUL || title %COMSPEC% & "%_prog%"  "%dp0%\node_
         let base_spec = SessionSpec {
             task_id: "t-1".into(),
             cwd: dir.path().to_path_buf(),
+            additional_dirs: Vec::new(),
             model: Some("deepseek-chat".into()),
             mode: Some("default".into()),
             effort: Some(Effort::High),
@@ -917,6 +940,57 @@ endLocal & goto #_undefined_# 2>NUL || title %COMSPEC% & "%_prog%"  "%dp0%\node_
                 .args
                 .windows(2)
                 .any(|w| w == ["--permission-mode", "bypassPermissions"])
+        );
+
+        // 3. Structured `additional_dirs` appends repeatable `--add-dir` flags without duplicates.
+        let mut multi_dir_spec = SessionSpec {
+            task_id: "t-multi".into(),
+            cwd: dir.path().to_path_buf(),
+            additional_dirs: vec![
+                PathBuf::from("/shared/公共 脚本"),
+                PathBuf::from("/shared/docs"),
+            ],
+            model: None,
+            mode: None,
+            effort: None,
+            approval_policy: ApprovalPolicy::Ask,
+            extra_args: vec!["--add-dir".into(), "/shared/docs".into()],
+            env: Vec::new(),
+            raw_log_path: dir.path().join("raw-multi.jsonl"),
+        };
+        multi_dir_spec
+            .additional_dirs
+            .push(PathBuf::from("/shared/docs"));
+        let multi_opts = build_session_spawn_options(
+            &fake_exe,
+            &cfg,
+            &multi_dir_spec,
+            "default",
+            None,
+            &ResumeMode::Fresh {
+                session_id: fresh_uuid.into(),
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            multi_opts
+                .args
+                .iter()
+                .filter(|arg| *arg == "--add-dir")
+                .count(),
+            2
+        );
+        assert!(
+            multi_opts
+                .args
+                .windows(2)
+                .any(|w| w == ["--add-dir", "/shared/公共 脚本"])
+        );
+        assert!(
+            multi_opts
+                .args
+                .windows(2)
+                .any(|w| w == ["--add-dir", "/shared/docs"])
         );
         assert!(
             full_opts
@@ -1021,6 +1095,7 @@ endLocal & goto #_undefined_# 2>NUL || title %COMSPEC% & "%_prog%"  "%dp0%\node_
         let spec = SessionSpec {
             task_id: "t-remote".into(),
             cwd: PathBuf::from("/home/alice/项目 ' repo"),
+            additional_dirs: Vec::new(),
             model: Some("deepseek-chat".into()),
             mode: Some("default".into()),
             effort: Some(Effort::Medium),
@@ -1060,6 +1135,7 @@ endLocal & goto #_undefined_# 2>NUL || title %COMSPEC% & "%_prog%"  "%dp0%\node_
         // Reject traversal in remote cwd.
         let bad_spec = SessionSpec {
             cwd: PathBuf::from("/home/alice/../etc"),
+            additional_dirs: Vec::new(),
             ..spec
         };
         let err = build_session_spawn_options(
@@ -1109,6 +1185,7 @@ endLocal & goto #_undefined_# 2>NUL || title %COMSPEC% & "%_prog%"  "%dp0%\node_
         let spec = SessionSpec {
             task_id: "t-caps".into(),
             cwd: dir.path().to_path_buf(),
+            additional_dirs: Vec::new(),
             model: Some("sonnet".into()),
             mode: Some("default".into()),
             effort: Some(Effort::XHigh),

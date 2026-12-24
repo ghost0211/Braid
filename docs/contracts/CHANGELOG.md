@@ -693,3 +693,13 @@
   - 新增 `TaskTurnSummary { seq: number, turnId: TurnId, ts: number, preview: string, hasImage: boolean }`。
   - `TaskEventsTailPage` 末尾追加可选可空字段 `turnSummaries?: TaskTurnSummary[] | null`（仅首次拉取填充，向前翻页省略）。
 - **影响范围**：`braid-protocol` / `@braid/protocol-ts`、`braid-store`（`events.rs`）、前端 `lib/ipc/mock.ts`、`stores/transcript.ts`、`features/conversation/{turn-timeline.ts, ConversationView.tsx}`。均为向后兼容追加。
+
+## v1.57 · 2026-12-24 · 项目「主目录 + 附加目录」多根工作区（兼容追加）
+
+依据 `02-architecture.md` 第 10 节流程，在 `Workspace` 与 `WorkspacePatch` 末尾向后兼容追加可选字段 `additionalPaths`，不修改任何既有命令签名或主目录 `path` 语义，零 SQLite 表结构迁移（持久化于既有 `workspaces.settings_json`）、零新增第三方依赖。
+
+- **动机**：支持单项目以「1 个只读主目录 + 0~N 个可自由增删的同端附加目录」方式关联多个本地或同一 SSH 主机目录，同步打通编辑项目弹窗增删管理、Agent 启动透传（`agy`/`claude` `--add-dir`、`codex` `workspaceWrite.writableRoots`）、一级工作区只读预览作用域、`@` 文件引用检索与右侧文件面板目录浏览。
+- **扩展 DTO（`crates/braid-protocol/src/{entities.rs, ipc.rs}` → `@braid/protocol-ts`）**：
+  - `Workspace` 末尾追加可选字段 `additionalPaths?: string[]`（Rust：`additional_paths: Vec<String>`，`#[serde(default, skip_serializing_if = "Vec::is_empty")]`）。
+  - `WorkspacePatch` 末尾追加可选可空字段 `additionalPaths?: string[] | null`（Rust：`additional_paths: Option<Vec<String>>`；省略或 `null` 表示保持不变，`[]` 表示清空所有附加目录，非空数组表示替换为经校验去重后的同端目录列表）。
+- **影响范围**：`braid-protocol` / `@braid/protocol-ts`、`braid-store`（`workspaces.rs`）、`braid-core`（`workspace.rs`、`support.rs`、`diff.rs`、`provider.rs`、`session.rs`、`side_question.rs`）、`braid-provider-{agy,claude,codex}` 与前端 `lib/ipc/mock.ts`、`features/sidebar/{WorkspaceRowMenu.tsx, RemoteDirPickerDialog.tsx}`、`features/changes/FilesPanel.tsx`、`styles/shell.css`、`i18n/{zh-CN,en}.ts`。均为向后兼容追加。

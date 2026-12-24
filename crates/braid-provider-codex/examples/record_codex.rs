@@ -269,6 +269,7 @@ async fn record_scenario(
     let spec = SessionSpec {
         task_id: format!("record-{name}"),
         cwd: repo_dir.clone(),
+        additional_dirs: Vec::new(),
         model: Some(RECORD_MODEL.to_string()),
         mode: None,
         effort: Some(Effort::Low),

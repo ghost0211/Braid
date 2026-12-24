@@ -40,6 +40,7 @@ fn spec(cwd: &Path) -> SessionSpec {
     SessionSpec {
         task_id: "generic-task".into(),
         cwd: cwd.to_path_buf(),
+        additional_dirs: Vec::new(),
         model: Some("fake-smart".into()),
         mode: Some("accept-edits".into()),
         effort: None,
@@ -450,6 +451,7 @@ async fn generic_acp_remote_ssh_full_lifecycle() {
     let remote_spec = SessionSpec {
         task_id: "remote-hermes-task".into(),
         cwd: PathBuf::from("/home/dev/hermes-project"),
+        additional_dirs: Vec::new(),
         model: Some("fake-smart".into()),
         mode: Some("accept-edits".into()),
         effort: None,

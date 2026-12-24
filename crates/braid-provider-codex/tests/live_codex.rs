@@ -182,6 +182,7 @@ async fn live_qa_switch_model_and_resume_thread() {
     let spec1 = SessionSpec {
         task_id: "live-codex-qa-1".into(),
         cwd: repo.clone(),
+        additional_dirs: Vec::new(),
         model: Some(CODEX_MODEL.into()),
         mode: None,
         effort: Some(Effort::Low),
@@ -263,6 +264,7 @@ async fn live_qa_switch_model_and_resume_thread() {
     let spec2 = SessionSpec {
         task_id: "live-codex-qa-1".into(),
         cwd: repo.clone(),
+        additional_dirs: Vec::new(),
         model: Some(CODEX_MODEL.into()),
         mode: None,
         effort: Some(Effort::Low),
@@ -323,6 +325,7 @@ async fn live_file_edit_and_cancel() {
     let spec = SessionSpec {
         task_id: "live-codex-edit-cancel".into(),
         cwd: repo.clone(),
+        additional_dirs: Vec::new(),
         model: Some(CODEX_MODEL.into()),
         mode: None,
         effort: Some(Effort::Low),
@@ -426,6 +429,7 @@ async fn live_command_approval_allow_and_deny() {
     let spec = SessionSpec {
         task_id: "live-codex-approval".into(),
         cwd: repo.clone(),
+        additional_dirs: Vec::new(),
         model: Some(CODEX_MODEL.into()),
         mode: None,
         effort: Some(Effort::Low),
@@ -587,6 +591,7 @@ async fn live_parallel_three_agy_and_three_codex_tasks() {
         SessionSpec {
             task_id: format!("{prefix}-task-{idx}"),
             cwd: repo,
+            additional_dirs: Vec::new(),
             model: Some(model.to_string()),
             mode: None,
             effort: Some(Effort::Low),

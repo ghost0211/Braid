@@ -930,8 +930,42 @@ pub(crate) async fn resolve_readonly_local_path_layered(
         ));
     }
 
-    // Layer 1: Any other registered local Braid workspace.
+    // Layer 0c & Layer 1: Current workspace's additional directories (`Workspace` scope),
+    // then any other registered local Braid workspace's primary or additional directories (`OtherWorkspace`).
     if let Ok(workspaces) = store.workspaces().list().await {
+        if let Some(current_ws) = workspaces.iter().find(|ws| {
+            ws.id == task.workspace_id
+                && ws.ssh_host_id.is_none()
+                && !crate::workspace::is_scratch_workspace_id(&ws.id)
+        }) {
+            for extra_dir in &current_ws.additional_paths {
+                if let Ok(resolved_ws) = resolve_task_path(Path::new(extra_dir), &cleaned_raw).await
+                {
+                    let real = tokio::fs::canonicalize(&resolved_ws.absolute)
+                        .await
+                        .map(strip_windows_verbatim)
+                        .unwrap_or_else(|_| resolved_ws.absolute.clone());
+                    if is_agent_private(&real)
+                        || is_forbidden_local_sensitive_path(
+                            &real,
+                            home.as_deref(),
+                            canonical_home.as_deref(),
+                        )
+                    {
+                        return Err(BraidError::new(
+                            BraidError::INVALID_PATH,
+                            SENSITIVE_PATH_ERROR_MSG,
+                        ));
+                    }
+                    return Ok(ResolvedReadonlyPath {
+                        path: resolved_ws.absolute,
+                        scope: FileReadScope::Workspace,
+                        workspace_name: None,
+                    });
+                }
+            }
+        }
+
         for ws in workspaces {
             if ws.ssh_host_id.is_some()
                 || crate::workspace::is_scratch_workspace_id(&ws.id)
@@ -939,28 +973,33 @@ pub(crate) async fn resolve_readonly_local_path_layered(
             {
                 continue;
             }
-            if let Ok(resolved_ws) = resolve_task_path(Path::new(&ws.path), &cleaned_raw).await {
-                let real = tokio::fs::canonicalize(&resolved_ws.absolute)
-                    .await
-                    .map(strip_windows_verbatim)
-                    .unwrap_or_else(|_| resolved_ws.absolute.clone());
-                if is_agent_private(&real)
-                    || is_forbidden_local_sensitive_path(
-                        &real,
-                        home.as_deref(),
-                        canonical_home.as_deref(),
-                    )
+            for root_dir in std::iter::once(ws.path.as_str())
+                .chain(ws.additional_paths.iter().map(String::as_str))
+            {
+                if let Ok(resolved_ws) = resolve_task_path(Path::new(root_dir), &cleaned_raw).await
                 {
-                    return Err(BraidError::new(
-                        BraidError::INVALID_PATH,
-                        SENSITIVE_PATH_ERROR_MSG,
-                    ));
+                    let real = tokio::fs::canonicalize(&resolved_ws.absolute)
+                        .await
+                        .map(strip_windows_verbatim)
+                        .unwrap_or_else(|_| resolved_ws.absolute.clone());
+                    if is_agent_private(&real)
+                        || is_forbidden_local_sensitive_path(
+                            &real,
+                            home.as_deref(),
+                            canonical_home.as_deref(),
+                        )
+                    {
+                        return Err(BraidError::new(
+                            BraidError::INVALID_PATH,
+                            SENSITIVE_PATH_ERROR_MSG,
+                        ));
+                    }
+                    return Ok(ResolvedReadonlyPath {
+                        path: resolved_ws.absolute,
+                        scope: FileReadScope::OtherWorkspace,
+                        workspace_name: Some(ws.name),
+                    });
                 }
-                return Ok(ResolvedReadonlyPath {
-                    path: resolved_ws.absolute,
-                    scope: FileReadScope::OtherWorkspace,
-                    workspace_name: Some(ws.name),
-                });
             }
         }
     }
@@ -1562,5 +1601,125 @@ mod tests {
             .set_len(10 * 1024 * 1024 + 1)
             .unwrap();
         assert!(read_attachment_image(png.to_str().unwrap()).await.is_err());
+    }
+
+    #[tokio::test]
+    async fn readonly_layered_path_trusts_current_and_other_workspace_additional_paths() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open_in(dir.path().join("data")).await.unwrap();
+
+        let primary_a = dir.path().join("proj-a");
+        let extra_a = dir.path().join("shared-a");
+        let primary_b = dir.path().join("proj-b");
+        let extra_b = dir.path().join("shared-b");
+        std::fs::create_dir_all(&primary_a).unwrap();
+        std::fs::create_dir_all(&extra_a).unwrap();
+        std::fs::create_dir_all(&primary_b).unwrap();
+        std::fs::create_dir_all(&extra_b).unwrap();
+
+        let file_extra_a = extra_a.join("helper.ts");
+        let file_extra_b = extra_b.join("schema.sql");
+        let sensitive_in_extra_a = extra_a.join(".env");
+        std::fs::write(&file_extra_a, "export const x = 1;").unwrap();
+        std::fs::write(&file_extra_b, "SELECT 1;").unwrap();
+        std::fs::write(&sensitive_in_extra_a, "SECRET=1").unwrap();
+
+        let ws_a = braid_protocol::Workspace {
+            id: "ws-a".into(),
+            name: "Project A".into(),
+            path: primary_a.to_string_lossy().into_owned(),
+            ssh_host_id: None,
+            is_git: false,
+            default_provider: None,
+            pinned: false,
+            archived: false,
+            created_at: 1,
+            default_model: None,
+            default_effort: None,
+            default_approval_policy: None,
+            default_use_worktree: None,
+            additional_paths: vec![extra_a.to_string_lossy().into_owned()],
+        };
+        let ws_b = braid_protocol::Workspace {
+            id: "ws-b".into(),
+            name: "Project B".into(),
+            path: primary_b.to_string_lossy().into_owned(),
+            ssh_host_id: None,
+            is_git: false,
+            default_provider: None,
+            pinned: false,
+            archived: false,
+            created_at: 2,
+            default_model: None,
+            default_effort: None,
+            default_approval_policy: None,
+            default_use_worktree: None,
+            additional_paths: vec![extra_b.to_string_lossy().into_owned()],
+        };
+        store.workspaces().insert(&ws_a).await.unwrap();
+        store.workspaces().insert(&ws_b).await.unwrap();
+
+        let task_a = Task {
+            id: "task-a".into(),
+            workspace_id: ws_a.id.clone(),
+            title: "Task A".into(),
+            provider: "agy".into(),
+            model: None,
+            mode: None,
+            effort: None,
+            approval_policy: braid_protocol::ApprovalPolicy::Ask,
+            status: braid_protocol::TaskStatus::Idle,
+            unread: false,
+            cwd: ws_a.path.clone(),
+            worktree: None,
+            provider_session_id: None,
+            diff_stats: braid_protocol::DiffStats {
+                files: 0,
+                additions: 0,
+                deletions: 0,
+            },
+            pinned: false,
+            archived: false,
+            created_at: 1,
+            updated_at: 1,
+            last_event_seq: 0,
+            parent: None,
+        };
+        store.tasks().insert(&task_a).await.unwrap();
+
+        // Current workspace's additional directory resolves as primary Workspace scope.
+        let resolved_a = resolve_readonly_local_path_layered(
+            &store,
+            &task_a,
+            &file_extra_a.to_string_lossy(),
+            false,
+        )
+        .await
+        .expect("current workspace additional dir file should resolve");
+        assert_eq!(resolved_a.scope, FileReadScope::Workspace);
+        assert_eq!(resolved_a.workspace_name, None);
+
+        // Other workspace's additional directory resolves as OtherWorkspace with that workspace's name.
+        let resolved_b = resolve_readonly_local_path_layered(
+            &store,
+            &task_a,
+            &file_extra_b.to_string_lossy(),
+            false,
+        )
+        .await
+        .expect("other workspace additional dir file should resolve");
+        assert_eq!(resolved_b.scope, FileReadScope::OtherWorkspace);
+        assert_eq!(resolved_b.workspace_name.as_deref(), Some("Project B"));
+
+        // Hard sensitive/credential blocklist still protects secrets even inside attached dirs.
+        let err = resolve_readonly_local_path_layered(
+            &store,
+            &task_a,
+            &sensitive_in_extra_a.to_string_lossy(),
+            true,
+        )
+        .await
+        .expect_err("sensitive .env in attached dir must stay blocked");
+        assert!(err.message.contains("sensitive_path"));
     }
 }

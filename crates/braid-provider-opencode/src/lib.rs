@@ -961,6 +961,7 @@ mod tests {
         SessionSpec {
             task_id: "task-1".into(),
             cwd: PathBuf::from("."),
+            additional_dirs: Vec::new(),
             model: None,
             mode: mode.map(ToString::to_string),
             effort: None,

@@ -157,6 +157,7 @@ fn make_spec(dir: &Path, task_id: &str, model: Option<&str>, mode: Option<&str>)
     SessionSpec {
         task_id: task_id.into(),
         cwd: dir.to_path_buf(),
+        additional_dirs: Vec::new(),
         model: model.map(ToString::to_string),
         mode: mode.map(ToString::to_string),
         effort: None,

@@ -3423,9 +3423,23 @@ impl SessionManager {
                 )
             })?;
 
+        let additional_dirs = if crate::workspace::is_scratch_workspace_id(&task.workspace_id) {
+            Vec::new()
+        } else {
+            self.store
+                .workspaces()
+                .get(&task.workspace_id)
+                .await
+                .ok()
+                .flatten()
+                .map(|ws| ws.additional_paths.into_iter().map(PathBuf::from).collect())
+                .unwrap_or_default()
+        };
+
         Ok(SessionSpec {
             task_id: task.id.clone(),
             cwd: PathBuf::from(&task.cwd),
+            additional_dirs,
             model: task.model.clone(),
             mode: task.mode.clone(),
             effort: task.effort.clone(),
@@ -5948,6 +5962,7 @@ mod tests {
             default_effort: None,
             default_approval_policy: None,
             default_use_worktree: None,
+            additional_paths: Vec::new(),
         };
         store.workspaces().insert(&workspace).await.unwrap();
 

@@ -216,6 +216,7 @@ async fn live_qa_switch_model_and_resume_reapplies_config() {
     let spec1 = SessionSpec {
         task_id: "live-qa-1".into(),
         cwd: repo.clone(),
+        additional_dirs: Vec::new(),
         model: Some(CHEAP_MODEL.into()),
         mode: None,
         effort: Some(Effort::Low),
@@ -307,6 +308,7 @@ async fn live_qa_switch_model_and_resume_reapplies_config() {
     let spec2 = SessionSpec {
         task_id: "live-qa-1".into(),
         cwd: repo.clone(),
+        additional_dirs: Vec::new(),
         model: Some(CHEAP_MODEL.into()),
         mode: None,
         effort: Some(Effort::Low),
@@ -387,6 +389,7 @@ async fn live_file_edit_and_cancel() {
     let spec = SessionSpec {
         task_id: "live-edit-cancel".into(),
         cwd: repo.clone(),
+        additional_dirs: Vec::new(),
         model: Some(CHEAP_MODEL.into()),
         mode: None,
         effort: Some(Effort::Low),
@@ -490,6 +493,7 @@ async fn live_command_approval_allow_and_deny() {
     let spec = SessionSpec {
         task_id: "live-approval".into(),
         cwd: repo.clone(),
+        additional_dirs: Vec::new(),
         model: Some(CHEAP_MODEL.into()),
         mode: None,
         effort: Some(Effort::Low),
@@ -647,6 +651,7 @@ async fn live_process_pool_shares_three_ask_and_isolates_full_auto() {
         SessionSpec {
             task_id: format!("pool-task-{idx}"),
             cwd: repo,
+            additional_dirs: Vec::new(),
             model: Some(CHEAP_MODEL.into()),
             mode: None,
             effort: Some(Effort::Low),

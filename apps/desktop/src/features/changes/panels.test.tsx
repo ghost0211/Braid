@@ -1638,4 +1638,69 @@ describe("WP-20 Right Panel", () => {
     ).toBeTruthy();
     expect(screen.queryByRole("button", { name: "仅本次只读预览" })).toBeNull();
   });
+
+  test("FilesPanel displays root switcher and badges when workspace has additionalPaths", async () => {
+    const prevWorkspaces = useWorkspacesStore.getState().workspaces;
+    const targetWsId = "ws-braid";
+    const extraDir = "D:\\shared\\common-docs";
+    useWorkspacesStore.setState({
+      workspaces: prevWorkspaces.map((ws) =>
+        ws.id === targetWsId ? { ...ws, additionalPaths: [extraDir] } : ws,
+      ),
+    });
+
+    const searchSpy = vi
+      .spyOn(api, "workspaceSearchFiles")
+      .mockResolvedValue([
+        "src/app.tsx",
+        "D:/shared/common-docs/guides/setup.md",
+      ]);
+    const readSpy = vi.spyOn(api, "fileRead").mockResolvedValue({
+      text: "# Setup Guide\n",
+      binary: false,
+      size: 14,
+      scope: "workspace",
+    });
+
+    try {
+      act(() => {
+        useUiStore.getState().selectTask("task-idle-unread");
+        useUiStore.getState().openRightPanel("files");
+      });
+
+      renderWithUi(<FilesPanel />);
+
+      const tablist = await screen.findByRole("tablist", {
+        name: "切换项目目录",
+      });
+      expect(
+        within(tablist).getByRole("tab", { name: "全部目录" }),
+      ).toBeTruthy();
+      expect(within(tablist).getByRole("tab", { name: "主目录" })).toBeTruthy();
+      const extraTab = within(tablist).getByRole("tab", {
+        name: "common-docs",
+      });
+      expect(extraTab).toBeTruthy();
+      expect(searchSpy).toHaveBeenCalled();
+
+      // Filtering to primary root hides additional-dir files.
+      fireEvent.click(within(tablist).getByRole("tab", { name: "主目录" }));
+      const list = screen.getByRole("list", { name: "工作区文件列表" });
+      expect(within(list).getByText("src/app.tsx")).toBeTruthy();
+      expect(within(list).queryByText("guides/setup.md")).toBeNull();
+
+      // Filtering to additional root shows only its files, and clicking reads the full path.
+      fireEvent.click(extraTab);
+      expect(within(list).queryByText("src/app.tsx")).toBeNull();
+      fireEvent.click(within(list).getByText("guides/setup.md"));
+      await waitFor(() =>
+        expect(readSpy).toHaveBeenCalledWith(
+          "task-idle-unread",
+          "D:/shared/common-docs/guides/setup.md",
+        ),
+      );
+    } finally {
+      useWorkspacesStore.setState({ workspaces: prevWorkspaces });
+    }
+  });
 });

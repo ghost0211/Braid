@@ -139,6 +139,7 @@ fn build_launch_inner(
     if let (Some(ssh), Some(program)) = (&config.remote, config.ssh_program()) {
         args.extend(config.extra_args.iter().cloned());
         args.extend(spec.extra_args.iter().cloned());
+        append_additional_dir_args(&mut args, &spec.additional_dirs);
         let args = args.iter().map(String::as_str).collect::<Vec<_>>();
         return AcpLaunch {
             program: ssh.executable().to_path_buf(),
@@ -161,6 +162,7 @@ fn build_launch_inner(
     } else {
         combined_extra.extend(spec.extra_args.iter().cloned());
     }
+    append_additional_dir_args(&mut combined_extra, &spec.additional_dirs);
     if let Some(app_data_dir) = app_data_dir_override {
         combined_extra.push("--app-data-dir".to_string());
         combined_extra.push(app_data_dir.to_string());
@@ -185,6 +187,27 @@ fn build_launch_inner(
     let env = daily_env(config, &spec.env);
 
     AcpLaunch { program, args, env }
+}
+
+fn append_additional_dir_args(args: &mut Vec<String>, additional_dirs: &[PathBuf]) {
+    for dir in additional_dirs {
+        let value = dir.to_string_lossy();
+        let trimmed = value.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let already_present = args
+            .windows(2)
+            .any(|pair| pair[0] == "--add-dir" && pair[1] == trimmed)
+            || args.iter().any(|arg| {
+                arg.strip_prefix("--add-dir=")
+                    .is_some_and(|existing| existing == trimmed)
+            });
+        if !already_present {
+            args.push("--add-dir".to_string());
+            args.push(trimmed.to_string());
+        }
+    }
 }
 
 /// Builds an [`AcpLaunch`] routed to a specific `--app-data-dir` (for example `"antigravity"`
@@ -299,6 +322,7 @@ mod tests {
         SessionSpec {
             task_id: task_id.into(),
             cwd: PathBuf::from(cwd),
+            additional_dirs: Vec::new(),
             model: Some("gemini-4-hydrogen".into()),
             mode: Some("plan".into()),
             effort: Some(Effort::Low),
@@ -509,5 +533,31 @@ mod tests {
         assert_ne!(k_plain, k_add_a1);
         assert_eq!(k_add_a1, k_add_a2);
         assert_ne!(k_add_a1, k_sandbox);
+
+        // Structured `spec.additional_dirs` also translates into repeatable `--add-dir` flags
+        // (without duplicating an explicit `--add-dir` in `extra_args`) and isolates pool keys.
+        let mut structured = dummy_spec("t5", "C:\\repo", ApprovalPolicy::Ask);
+        structured.additional_dirs = vec![
+            PathBuf::from("/work/extra dir 中文"),
+            PathBuf::from("/work/shared-docs"),
+        ];
+        structured.extra_args = vec!["--add-dir".into(), "/work/extra dir 中文".into()];
+        let structured_launch = build_launch(&base_cfg, &structured);
+        let add_dir_count = structured_launch
+            .args
+            .iter()
+            .filter(|arg| *arg == "--add-dir")
+            .count();
+        assert_eq!(add_dir_count, 2);
+        assert!(
+            structured_launch
+                .args
+                .windows(2)
+                .any(|w| w == ["--add-dir", "/work/shared-docs"])
+        );
+        let k_structured =
+            PoolKey::compute("agy", &structured_launch, &[], ProcessMode::Shared, "t5");
+        assert_ne!(k_plain, k_structured);
+        assert_ne!(k_add_a1, k_structured);
     }
 }

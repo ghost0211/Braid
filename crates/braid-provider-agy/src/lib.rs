@@ -519,6 +519,7 @@ impl AcpFlavor for AgyFlavor {
             let spec = SessionSpec {
                 task_id: "__agy_command_probe__".into(),
                 cwd: probe_cwd.clone(),
+                additional_dirs: Vec::new(),
                 model: None,
                 mode: None,
                 effort: None,
@@ -836,6 +837,7 @@ mod tests {
         SessionSpec {
             task_id: "task-1".into(),
             cwd: PathBuf::from("."),
+            additional_dirs: Vec::new(),
             model: None,
             mode: mode.map(ToString::to_string),
             effort: None,

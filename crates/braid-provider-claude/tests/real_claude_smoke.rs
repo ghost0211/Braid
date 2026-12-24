@@ -66,6 +66,7 @@ async fn real_claude_probe_models_commands_and_zero_token_control_handshake() {
     let spec = SessionSpec {
         task_id: "real-claude-smoke".into(),
         cwd: temp.path().to_path_buf(),
+        additional_dirs: Vec::new(),
         model: None,
         mode: Some("default".into()),
         effort: Some(Effort::Medium),

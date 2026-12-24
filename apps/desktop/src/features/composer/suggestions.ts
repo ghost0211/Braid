@@ -6,7 +6,10 @@ import type {
 import { useEffect, useMemo, useState } from "react";
 import { t } from "../../i18n";
 import { api } from "../../lib/ipc";
-import { isScratchWorkspace } from "../../stores/workspaces";
+import {
+  isScratchWorkspace,
+  useWorkspacesStore,
+} from "../../stores/workspaces";
 
 const FAVORITE_COMMANDS_STORAGE_KEY = "braid:favorite-commands";
 
@@ -324,6 +327,38 @@ export function buildCommandSuggestions(
   return ranked.map(({ option }) => option);
 }
 
+function formatFileSuggestion(
+  filePath: string,
+  additionalPaths: readonly string[],
+): Suggestion {
+  if (additionalPaths.length > 0) {
+    const normalized = filePath.replace(/\\/g, "/");
+    const comparable = /^[A-Za-z]:\//.test(normalized)
+      ? normalized.toLowerCase()
+      : normalized;
+    for (const root of additionalPaths) {
+      const cleanedRoot = root.trim().replace(/\\/g, "/").replace(/\/+$/, "");
+      if (!cleanedRoot) continue;
+      const rootKey = /^[A-Za-z]:\//.test(cleanedRoot)
+        ? cleanedRoot.toLowerCase()
+        : cleanedRoot;
+      const prefix = rootKey === "/" ? "/" : `${rootKey}/`;
+      if (comparable.startsWith(prefix)) {
+        const rel = normalized.slice(prefix.length);
+        const rootName = cleanedRoot.split("/").filter(Boolean).at(-1) || "/";
+        if (rel) {
+          return {
+            label: rel,
+            value: filePath,
+            detail: rootName,
+          };
+        }
+      }
+    }
+  }
+  return { label: filePath, value: filePath };
+}
+
 export function useSuggestions(
   workspaceId: WorkspaceId | null,
   trigger: ReturnType<typeof suggestionAt>,
@@ -348,15 +383,20 @@ export function useSuggestions(
     const timeout = window.setTimeout(() => {
       void api.workspaceSearchFiles(workspaceId, query, 12).then(
         (paths) => {
-          if (active)
+          if (active) {
+            const extraPaths =
+              useWorkspacesStore
+                .getState()
+                .workspaces.find((ws) => ws.id === workspaceId)
+                ?.additionalPaths ?? [];
             setFiles({
               query,
               workspaceId,
-              options: paths.map((path) => ({
-                label: path,
-                value: path,
-              })),
+              options: paths.map((path) =>
+                formatFileSuggestion(path, extraPaths),
+              ),
             });
+          }
         },
         () => {
           if (active)

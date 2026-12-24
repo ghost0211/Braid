@@ -186,6 +186,8 @@ pub fn external_cwd_matches(left: &str, right: &str) -> bool {
 pub struct SessionSpec {
     pub task_id: TaskId,
     pub cwd: PathBuf,
+    /// Additional directories attached to the task's workspace (same host as `cwd`).
+    pub additional_dirs: Vec<PathBuf>,
     pub model: Option<String>,
     pub mode: Option<String>,
     pub effort: Option<Effort>,

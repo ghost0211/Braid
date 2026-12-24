@@ -255,9 +255,18 @@ pub(crate) async fn ask_side_question_with_timeout(
             )
         })?;
 
+    let additional_dirs = if is_scratch {
+        Vec::new()
+    } else {
+        workspace
+            .as_ref()
+            .map(|ws| ws.additional_paths.iter().map(PathBuf::from).collect())
+            .unwrap_or_default()
+    };
     let spec = SessionSpec {
         task_id: ephemeral_id.clone(),
         cwd,
+        additional_dirs,
         model: target_model.clone(),
         mode: None,
         effort: None,
@@ -1586,6 +1595,7 @@ mod tests {
             default_effort: None,
             default_approval_policy: None,
             default_use_worktree: None,
+            additional_paths: Vec::new(),
             ssh_host_id: Some("host-a".into()),
             pinned: false,
             archived: false,

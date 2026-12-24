@@ -408,6 +408,7 @@ fn run_tests(current_exe: &Path) {
                 SessionSpec {
                     task_id: "remote-oc-task".into(),
                     cwd: PathBuf::from("/home/dev/demo-repo"),
+                    additional_dirs: Vec::new(),
                     model: Some("opencode/deepseek-v4.1-flash-free".into()),
                     mode: Some("plan".into()),
                     effort: Some(Effort::High),

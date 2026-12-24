@@ -2091,6 +2091,7 @@ mod tests {
             default_effort: None,
             default_approval_policy: None,
             default_use_worktree: None,
+            additional_paths: Vec::new(),
         };
         store.workspaces().insert(&ws).await.unwrap();
 
@@ -2545,6 +2546,7 @@ mod tests {
                 default_effort: None,
                 default_approval_policy: None,
                 default_use_worktree: None,
+                additional_paths: Vec::new(),
             })
             .await
             .unwrap();
@@ -2840,6 +2842,7 @@ mod tests {
             default_effort: None,
             default_approval_policy: None,
             default_use_worktree: None,
+            additional_paths: Vec::new(),
             pinned: false,
             archived: false,
             created_at: 1,

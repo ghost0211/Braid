@@ -1048,7 +1048,34 @@ export const zhCN = {
   "sidebar.workspace.runningTasksHint": "{count} 个会话正在运行",
   "sidebar.workspace.editTitle": "编辑项目",
   "sidebar.workspace.editDesc":
-    "修改项目名称与新建会话时的默认 Agent、模型、思考档位、审批策略及 Worktree 偏好（未指定项自动跟随全局默认）。",
+    "管理项目目录（主目录 + 附加目录）、项目名称及新建会话默认偏好（未指定项自动跟随全局默认）。",
+  "sidebar.workspace.directories": "项目目录",
+  "sidebar.workspace.primaryDirBadge": "主目录",
+  "sidebar.workspace.additionalDirBadge": "附加目录",
+  "sidebar.workspace.addAdditionalDir": "添加附加目录",
+  "sidebar.workspace.addAdditionalDirTitle": "添加附加目录（可多选）",
+  "sidebar.workspace.promptAdditionalDir":
+    "输入要附加的目录绝对路径（多个路径可用逗号或换行分隔）：",
+  "sidebar.workspace.removeAdditionalDirAria": "移除附加目录 {path}",
+  "sidebar.workspace.directoriesHint":
+    "主目录锚定 Git、Worktree 与历史会话，不可删除；附加目录可随时增删（仅解除关联，不删除磁盘文件），自动用于 Agent 访问授权、文件预览与 @ 引用。",
+  "sidebar.workspace.additionalDirsRunningHint":
+    "当前有 {count} 个运行中的会话，目录变更将在新建会话或下次重连后对 Agent 生效，不会中断当前任务。",
+  "sidebar.workspace.additionalDirIsPrimary":
+    "所选目录已是该项目主目录，已忽略。",
+  "sidebar.workspace.additionalDirDuplicate": "所选目录已在附加目录列表中。",
+  "sidebar.workspace.additionalDirNestedHint":
+    "提示：新增目录与已有项目目录存在父子包含关系，仍已保留。",
+  "sidebar.workspace.additionalDirsTooltip": "含 {count} 个附加目录",
+  "sidebar.workspace.addRemoteDirTitle": "添加 SSH 远端附加目录",
+  "sidebar.workspace.addRemoteDirDesc":
+    "浏览或输入主机“{host}”上的远端目录，将其关联到当前项目（支持多选）。",
+  "sidebar.workspace.alreadyAttached": "已关联",
+  "sidebar.workspace.confirmAddRemoteDir": "添加目录",
+  "sidebar.workspace.confirmAddRemoteDirs": "添加 {count} 个目录",
+  "files.allRoots": "全部目录",
+  "files.primaryRoot": "主目录",
+  "files.rootSwitcherAria": "切换项目目录",
   "sidebar.workspace.name": "项目名称",
   "sidebar.workspace.defaultProvider": "默认 Provider",
   "sidebar.workspace.followGlobal": "跟随全局默认",

@@ -179,6 +179,7 @@ async fn remote_ssh_claude_test_probe_session_rate_limit_resume_and_missing_bina
             SessionSpec {
                 task_id: "task-remote-claude".into(),
                 cwd: remote_cwd.clone(),
+                additional_dirs: Vec::new(),
                 model: None,
                 mode: Some("default".into()),
                 effort: Some(Effort::Medium),
@@ -231,6 +232,7 @@ async fn remote_ssh_claude_test_probe_session_rate_limit_resume_and_missing_bina
             SessionSpec {
                 task_id: "task-remote-claude-resume".into(),
                 cwd: remote_cwd,
+                additional_dirs: Vec::new(),
                 model: None,
                 mode: Some("default".into()),
                 effort: Some(Effort::Medium),

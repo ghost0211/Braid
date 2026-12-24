@@ -1126,6 +1126,7 @@ fn main() {
         let make_spec1 = || SessionSpec {
             task_id: "opencode-task-1".into(),
             cwd: workspace_dir.clone(),
+            additional_dirs: Vec::new(),
             model: Some("opencode/big-pickle".into()),
             mode: Some("plan".into()),
             effort: Some(Effort::Low),
@@ -1505,6 +1506,7 @@ fn main() {
         let bad_spec = SessionSpec {
             task_id: "opencode-bad-model".into(),
             cwd: workspace_dir.clone(),
+            additional_dirs: Vec::new(),
             model: Some("invalid/model".into()),
             mode: Some("build".into()),
             effort: None,
@@ -1569,6 +1571,7 @@ fn main() {
         let resume_spec = SessionSpec {
             task_id: "opencode-task-1".into(),
             cwd: workspace_dir.clone(),
+            additional_dirs: Vec::new(),
             model: Some("opencode/flint-40b-free".into()),
             mode: Some("plan".into()),
             effort: Some(Effort::XHigh),
@@ -1668,6 +1671,7 @@ fn main() {
         let wp112_spec = SessionSpec {
             task_id: "opencode-wp112".into(),
             cwd: workspace_dir.clone(),
+            additional_dirs: Vec::new(),
             model: Some("opencode/big-pickle".into()),
             mode: Some("security-reviewer".into()),
             effort: Some(Effort::Max),

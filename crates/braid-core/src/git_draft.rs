@@ -764,6 +764,7 @@ async fn try_generate_ai(
     let spec = SessionSpec {
         task_id: ephemeral_id.clone(),
         cwd: PathBuf::from(&task.cwd),
+        additional_dirs: Vec::new(),
         model: target_model.clone(),
         mode: None,
         effort: None,

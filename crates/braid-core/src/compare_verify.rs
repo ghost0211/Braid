@@ -1622,6 +1622,7 @@ Found 4 warnings.\n";
             default_effort: None,
             default_approval_policy: None,
             default_use_worktree: None,
+            additional_paths: Vec::new(),
         };
         store.workspaces().insert(&ssh_ws).await.unwrap();
         let remote_task = Task {

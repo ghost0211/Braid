@@ -120,6 +120,10 @@ pub struct Workspace {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional = nullable)]
     pub default_use_worktree: Option<bool>,
+    /// Additional directories attached to this workspace on the same host (local or same SSH host).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[ts(as = "Option<Vec<String>>", optional)]
+    pub additional_paths: Vec<String>,
 }
 
 /// Persisted metadata for a task and its session.

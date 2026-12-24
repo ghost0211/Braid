@@ -86,6 +86,7 @@ pub async fn ensure_scratch_workspace(store: &Store) -> Result<Workspace> {
         default_effort: None,
         default_approval_policy: None,
         default_use_worktree: None,
+        additional_paths: Vec::new(),
     };
 
     match store.workspaces().insert(&workspace).await {
@@ -228,6 +229,7 @@ impl WorkspaceService {
             default_effort: None,
             default_approval_policy: None,
             default_use_worktree: None,
+            additional_paths: Vec::new(),
         };
 
         self.store
@@ -281,6 +283,7 @@ impl WorkspaceService {
             default_effort: None,
             default_approval_policy: None,
             default_use_worktree: None,
+            additional_paths: Vec::new(),
         };
         self.store
             .workspaces()
@@ -290,7 +293,7 @@ impl WorkspaceService {
         Ok(workspace)
     }
 
-    /// Updates mutable workspace metadata (display name, default provider, pinned, archived).
+    /// Updates mutable workspace metadata (display name, default provider, pinned, archived, additional paths).
     pub async fn update(&self, workspace_id: &str, mut patch: WorkspacePatch) -> Result<Workspace> {
         if is_scratch_workspace_id(workspace_id) {
             return Err(BraidError::new(
@@ -326,11 +329,103 @@ impl WorkspaceService {
             });
             patch.default_model = Some(normalized);
         }
-        self.store
+        let additional_paths_updated = patch.additional_paths.is_some();
+        if let Some(raw_paths) = patch.additional_paths {
+            let normalized_paths = self
+                .validate_and_normalize_additional_paths(&existing, raw_paths)
+                .await?;
+            patch.additional_paths = Some(normalized_paths);
+        }
+        let updated = self
+            .store
             .workspaces()
             .update(workspace_id, patch)
             .await
-            .map_err(map_store_error)
+            .map_err(map_store_error)?;
+        if additional_paths_updated {
+            self.invalidate_file_cache(workspace_id);
+        }
+        Ok(updated)
+    }
+
+    async fn validate_and_normalize_additional_paths(
+        &self,
+        existing: &Workspace,
+        raw_paths: Vec<String>,
+    ) -> Result<Vec<String>> {
+        let mut normalized_paths: Vec<String> = Vec::new();
+        match existing.ssh_host_id.as_deref() {
+            None => {
+                let primary = Path::new(&existing.path);
+                let scratch_dir = self.store.paths().data_dir().join("scratch");
+                for raw in raw_paths {
+                    let trimmed = raw.trim();
+                    if trimmed.is_empty() {
+                        continue;
+                    }
+                    let metadata = tokio::fs::metadata(trimmed).await.map_err(|err| {
+                        BraidError::new(
+                            BraidError::INVALID_PATH,
+                            format!("附加目录 '{trimmed}' 不存在或无法访问：{err}"),
+                        )
+                    })?;
+                    if !metadata.is_dir() {
+                        return Err(BraidError::new(
+                            BraidError::INVALID_PATH,
+                            format!("附加目录 '{trimmed}' 不是文件夹"),
+                        ));
+                    }
+                    let canonical = tokio::fs::canonicalize(trimmed).await.map_err(|err| {
+                        BraidError::new(
+                            BraidError::INVALID_PATH,
+                            format!("无法解析附加目录 '{trimmed}'：{err}"),
+                        )
+                    })?;
+                    let normalized = strip_windows_verbatim(canonical);
+                    if paths_equal(&scratch_dir, &normalized) {
+                        return Err(BraidError::new(
+                            BraidError::CONFLICT,
+                            "不能将 Braid 内部自由会话目录添加为附加目录",
+                        ));
+                    }
+                    if paths_equal(primary, &normalized)
+                        || normalized_paths
+                            .iter()
+                            .any(|seen| paths_equal(Path::new(seen), &normalized))
+                    {
+                        continue;
+                    }
+                    normalized_paths.push(normalized.to_string_lossy().into_owned());
+                }
+            }
+            Some(host_id) => {
+                if raw_paths.iter().all(|raw| raw.trim().is_empty()) {
+                    return Ok(Vec::new());
+                }
+                let ssh = ssh_for_host(&self.store, host_id).await?;
+                if !ssh.host().enabled {
+                    return Err(BraidError::new(
+                        BraidError::CONFLICT,
+                        "SSH 主机已停用，请在设置中启用。",
+                    ));
+                }
+                for raw in raw_paths {
+                    let trimmed = raw.trim();
+                    if trimmed.is_empty() {
+                        continue;
+                    }
+                    let canonical = ssh
+                        .canonical_dir(Some(trimmed))
+                        .await
+                        .map_err(map_ssh_error)?;
+                    if canonical == existing.path || normalized_paths.contains(&canonical) {
+                        continue;
+                    }
+                    normalized_paths.push(canonical);
+                }
+            }
+        }
+        Ok(normalized_paths)
     }
 
     /// Re-checks whether a workspace directory is currently a Git repository and persists changes.
@@ -644,19 +739,59 @@ impl WorkspaceService {
         let files = match WorkspaceBackend::for_workspace(&self.store, workspace).await? {
             WorkspaceBackend::Local => {
                 let root = PathBuf::from(&workspace.path);
-                tokio::task::spawn_blocking(move || scan_workspace_files(&root))
-                    .await
-                    .map_err(|err| {
-                        BraidError::new(
-                            BraidError::INTERNAL,
-                            format!("File indexing task failed: {err}"),
-                        )
-                    })??
-            }
-            WorkspaceBackend::Remote(ssh) => ssh
-                .list_files(&workspace.path, MAX_INDEXED_FILES)
+                let extra_roots: Vec<PathBuf> = workspace
+                    .additional_paths
+                    .iter()
+                    .map(PathBuf::from)
+                    .collect();
+                tokio::task::spawn_blocking(move || {
+                    scan_workspace_roots(&root, &extra_roots, MAX_INDEXED_FILES)
+                })
                 .await
-                .map_err(map_ssh_error)?,
+                .map_err(|err| {
+                    BraidError::new(
+                        BraidError::INTERNAL,
+                        format!("File indexing task failed: {err}"),
+                    )
+                })??
+            }
+            WorkspaceBackend::Remote(ssh) => {
+                let mut files = ssh
+                    .list_files(&workspace.path, MAX_INDEXED_FILES)
+                    .await
+                    .map_err(map_ssh_error)?;
+                let mut seen: std::collections::HashSet<String> = files.iter().cloned().collect();
+                for extra_dir in &workspace.additional_paths {
+                    let remaining = MAX_INDEXED_FILES.saturating_sub(files.len());
+                    if remaining == 0 {
+                        break;
+                    }
+                    match ssh.list_files(extra_dir, remaining).await {
+                        Ok(extra_files) => {
+                            let prefix = extra_dir.trim_end_matches('/');
+                            for rel in extra_files {
+                                let full = if prefix.is_empty() {
+                                    format!("/{rel}")
+                                } else {
+                                    format!("{prefix}/{rel}")
+                                };
+                                if seen.insert(full.clone()) {
+                                    files.push(full);
+                                }
+                            }
+                        }
+                        Err(err) => {
+                            debug!(
+                                workspace_id = %workspace.id,
+                                extra_dir = %extra_dir,
+                                error = %err,
+                                "Skipping unavailable remote additional directory during file indexing"
+                            );
+                        }
+                    }
+                }
+                files
+            }
         };
 
         let files = Arc::new(files);
@@ -671,7 +806,47 @@ impl WorkspaceService {
     }
 }
 
-fn scan_workspace_files(root: &Path) -> Result<Vec<String>> {
+fn scan_workspace_roots(
+    primary_root: &Path,
+    extra_roots: &[PathBuf],
+    max_files: usize,
+) -> Result<Vec<String>> {
+    let mut files = scan_workspace_files(primary_root, max_files)?;
+    if extra_roots.is_empty() || files.len() >= max_files {
+        return Ok(files);
+    }
+    let mut seen: std::collections::HashSet<String> = files.iter().cloned().collect();
+    for extra_root in extra_roots {
+        let remaining = max_files.saturating_sub(files.len());
+        if remaining == 0 {
+            break;
+        }
+        if !extra_root.is_dir() {
+            debug!(
+                extra_dir = %extra_root.display(),
+                "Skipping unavailable local additional directory during file indexing"
+            );
+            continue;
+        }
+        if let Ok(extra_rel_files) = scan_workspace_files(extra_root, remaining) {
+            let prefix = extra_root.to_string_lossy().replace('\\', "/");
+            let prefix_trimmed = prefix.trim_end_matches('/');
+            for rel in extra_rel_files {
+                let full = if prefix_trimmed.is_empty() {
+                    format!("/{rel}")
+                } else {
+                    format!("{prefix_trimmed}/{rel}")
+                };
+                if seen.insert(full.clone()) {
+                    files.push(full);
+                }
+            }
+        }
+    }
+    Ok(files)
+}
+
+fn scan_workspace_files(root: &Path, limit: usize) -> Result<Vec<String>> {
     if !root.is_dir() {
         return Err(BraidError::new(
             BraidError::INVALID_PATH,
@@ -707,7 +882,7 @@ fn scan_workspace_files(root: &Path) -> Result<Vec<String>> {
             let normalized = normalize_rel_posix(rel);
             if !normalized.is_empty() {
                 files.push(normalized);
-                if files.len() >= MAX_INDEXED_FILES {
+                if files.len() >= limit {
                     break;
                 }
             }
@@ -1139,5 +1314,130 @@ mod tests {
         assert_eq!(cleared.default_provider, None);
         assert!(cleared.pinned);
         assert!(cleared.archived);
+    }
+
+    #[tokio::test]
+    async fn workspace_additional_paths_validate_dedupe_index_and_clear() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let store = Store::open_in(dir.path().join("data"))
+            .await
+            .expect("store");
+        let service = WorkspaceService::new(store.clone(), None);
+        let primary_dir = dir.path().join("主项目");
+        let extra_a = dir.path().join("公共 脚本");
+        let extra_b = dir.path().join("docs");
+        let regular_file = dir.path().join("note.txt");
+        std::fs::create_dir_all(&primary_dir).expect("primary dir");
+        std::fs::create_dir_all(&extra_a).expect("extra_a dir");
+        std::fs::create_dir_all(&extra_b).expect("extra_b dir");
+        std::fs::write(primary_dir.join("main.rs"), "fn main() {}").expect("main.rs");
+        std::fs::write(extra_a.join("helper.py"), "print(1)").expect("helper.py");
+        std::fs::write(extra_b.join("guide.md"), "# Guide").expect("guide.md");
+        std::fs::write(&regular_file, "not a dir").expect("file");
+
+        let ws = service
+            .add(&primary_dir.to_string_lossy())
+            .await
+            .expect("add primary");
+        assert!(ws.additional_paths.is_empty());
+
+        // Populate file index cache first with only primary dir.
+        let before_files = service
+            .search_files(&ws.id, "", 50)
+            .await
+            .expect("search before");
+        assert_eq!(before_files, vec!["main.rs"]);
+
+        // Reject missing path and regular file.
+        let missing_err = service
+            .update(
+                &ws.id,
+                WorkspacePatch {
+                    additional_paths: Some(vec![
+                        dir.path().join("does-not-exist").to_string_lossy().into(),
+                    ]),
+                    ..Default::default()
+                },
+            )
+            .await
+            .expect_err("missing dir rejected");
+        assert_eq!(missing_err.code, BraidError::INVALID_PATH);
+
+        let file_err = service
+            .update(
+                &ws.id,
+                WorkspacePatch {
+                    additional_paths: Some(vec![regular_file.to_string_lossy().into()]),
+                    ..Default::default()
+                },
+            )
+            .await
+            .expect_err("regular file rejected");
+        assert_eq!(file_err.code, BraidError::INVALID_PATH);
+
+        // Add additional directories: duplicates of primary and repeated entries are deduplicated.
+        let updated = service
+            .update(
+                &ws.id,
+                WorkspacePatch {
+                    additional_paths: Some(vec![
+                        primary_dir.to_string_lossy().into(),
+                        extra_a.to_string_lossy().into(),
+                        extra_a.to_string_lossy().into(),
+                        extra_b.to_string_lossy().into(),
+                    ]),
+                    ..Default::default()
+                },
+            )
+            .await
+            .expect("attach additional dirs");
+        assert_eq!(updated.additional_paths.len(), 2);
+
+        // Cache was invalidated automatically: search now finds files in primary + additional dirs.
+        let after_add = service
+            .search_files(&ws.id, "", 50)
+            .await
+            .expect("search after add");
+        assert!(after_add.iter().any(|p| p == "main.rs"));
+        assert!(after_add.iter().any(|p| p.ends_with("/helper.py")));
+        assert!(after_add.iter().any(|p| p.ends_with("/guide.md")));
+
+        // Removing one additional directory updates index immediately without touching disk.
+        let narrowed = service
+            .update(
+                &ws.id,
+                WorkspacePatch {
+                    additional_paths: Some(vec![updated.additional_paths[0].clone()]),
+                    ..Default::default()
+                },
+            )
+            .await
+            .expect("remove one additional dir");
+        assert_eq!(narrowed.additional_paths.len(), 1);
+        assert!(extra_b.join("guide.md").exists());
+        let after_narrow = service
+            .search_files(&ws.id, "", 50)
+            .await
+            .expect("search after narrow");
+        assert!(after_narrow.iter().any(|p| p.ends_with("/helper.py")));
+        assert!(!after_narrow.iter().any(|p| p.ends_with("/guide.md")));
+
+        // Clearing all additional directories works cleanly.
+        let cleared = service
+            .update(
+                &ws.id,
+                WorkspacePatch {
+                    additional_paths: Some(Vec::new()),
+                    ..Default::default()
+                },
+            )
+            .await
+            .expect("clear additional dirs");
+        assert!(cleared.additional_paths.is_empty());
+        let after_clear = service
+            .search_files(&ws.id, "", 50)
+            .await
+            .expect("search after clear");
+        assert_eq!(after_clear, vec!["main.rs"]);
     }
 }

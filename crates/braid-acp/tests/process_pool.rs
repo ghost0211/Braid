@@ -99,6 +99,7 @@ fn spec(dir: &Path, task_id: &str, policy: ApprovalPolicy) -> SessionSpec {
     SessionSpec {
         task_id: task_id.into(),
         cwd: dir.to_path_buf(),
+        additional_dirs: Vec::new(),
         model: None,
         mode: None,
         effort: None,

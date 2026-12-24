@@ -429,6 +429,10 @@ pub struct WorkspacePatch {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub default_use_worktree: Option<Option<bool>>,
+    /// Replaces attached additional directories when present (`[]` clears all; omitted/null leaves unchanged).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
+    pub additional_paths: Option<Vec<String>>,
 }
 
 #[derive(Deserialize)]
@@ -450,6 +454,8 @@ struct WorkspacePatchWire {
     default_approval_policy: Option<Option<ApprovalPolicy>>,
     #[serde(default, deserialize_with = "deserialize_double_option")]
     default_use_worktree: Option<Option<bool>>,
+    #[serde(default)]
+    additional_paths: Option<Vec<String>>,
 }
 
 impl<'de> Deserialize<'de> for WorkspacePatch {
@@ -467,6 +473,7 @@ impl<'de> Deserialize<'de> for WorkspacePatch {
             default_effort: wire.default_effort,
             default_approval_policy: wire.default_approval_policy,
             default_use_worktree: wire.default_use_worktree,
+            additional_paths: wire.additional_paths,
         })
     }
 }
@@ -1266,7 +1273,8 @@ mod compare_tests {
         assert_eq!(legacy_ws.default_effort, None);
         assert_eq!(legacy_ws.default_approval_policy, None);
         assert_eq!(legacy_ws.default_use_worktree, None);
-        // None optional fields are omitted when serialized.
+        assert!(legacy_ws.additional_paths.is_empty());
+        // None / empty optional fields are omitted when serialized.
         assert_eq!(serde_json::to_value(&legacy_ws).unwrap(), legacy_ws_json);
 
         // Populated Workspace fields round-trip in camelCase.
@@ -1275,6 +1283,7 @@ mod compare_tests {
             default_effort: Some(Effort::High),
             default_approval_policy: Some(ApprovalPolicy::AutoEdit),
             default_use_worktree: Some(true),
+            additional_paths: vec!["/work/shared-lib".into(), "/work/docs".into()],
             ..legacy_ws
         };
         let ws_wire = serde_json::to_value(&configured_ws).unwrap();
@@ -1283,16 +1292,36 @@ mod compare_tests {
         assert_eq!(ws_wire["defaultApprovalPolicy"], "autoEdit");
         assert_eq!(ws_wire["defaultUseWorktree"], true);
         assert_eq!(
+            ws_wire["additionalPaths"],
+            json!(["/work/shared-lib", "/work/docs"])
+        );
+        assert_eq!(
             serde_json::from_value::<crate::Workspace>(ws_wire).unwrap(),
             configured_ws
         );
 
-        // WorkspacePatch distinguishes absent, null (clear), and set values for all 4 fields.
+        // WorkspacePatch distinguishes absent, empty (clear), and set values for additionalPaths too.
         let absent: WorkspacePatch = serde_json::from_value(json!({})).unwrap();
         assert_eq!(absent.default_model, None);
         assert_eq!(absent.default_effort, None);
         assert_eq!(absent.default_approval_policy, None);
         assert_eq!(absent.default_use_worktree, None);
+        assert_eq!(absent.additional_paths, None);
+
+        let cleared_additional: WorkspacePatch =
+            serde_json::from_value(json!({ "additionalPaths": [] })).unwrap();
+        assert_eq!(cleared_additional.additional_paths, Some(vec![]));
+        assert_eq!(
+            serde_json::to_value(&cleared_additional).unwrap(),
+            json!({ "additionalPaths": [] })
+        );
+
+        let set_additional: WorkspacePatch =
+            serde_json::from_value(json!({ "additionalPaths": ["/a", "/b"] })).unwrap();
+        assert_eq!(
+            set_additional.additional_paths,
+            Some(vec!["/a".to_owned(), "/b".to_owned()])
+        );
 
         let cleared: WorkspacePatch = serde_json::from_value(json!({
             "defaultModel": null,

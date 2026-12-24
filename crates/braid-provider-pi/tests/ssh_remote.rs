@@ -211,6 +211,7 @@ async fn remote_pi_full_lifecycle_via_fake_ssh() {
     let make_spec = |task_id: &str| SessionSpec {
         task_id: task_id.into(),
         cwd: PathBuf::from(&remote_proj_posix),
+        additional_dirs: Vec::new(),
         model: Some("agy-router/codex/gpt-6-luna".into()),
         mode: Some("default".into()),
         effort: Some(Effort::High),

@@ -1099,6 +1099,7 @@ mod tests {
             default_effort: None,
             default_approval_policy: None,
             default_use_worktree: None,
+            additional_paths: Vec::new(),
         };
         store.workspaces().insert(&remote_ws).await.unwrap();
 

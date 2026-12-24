@@ -103,6 +103,7 @@ mod tests {
         SessionSpec {
             task_id: task_id.into(),
             cwd: PathBuf::from(cwd),
+            additional_dirs: Vec::new(),
             model: Some("opencode/deepseek-v4.1-flash-free".into()),
             mode: Some("plan".into()),
             effort: Some(Effort::High),

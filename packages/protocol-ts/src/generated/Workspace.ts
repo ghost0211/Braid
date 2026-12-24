@@ -5,4 +5,8 @@ import type { Effort } from "./Effort.js";
 /**
  * A local or SSH project directory.
  */
-export type Workspace = { id: string, name: string, path: string, sshHostId?: string | null, isGit: boolean, defaultProvider: string | null, pinned: boolean, archived: boolean, createdAt: number, defaultModel?: string | null, defaultEffort?: Effort | null, defaultApprovalPolicy?: ApprovalPolicy | null, defaultUseWorktree?: boolean | null, };
+export type Workspace = { id: string, name: string, path: string, sshHostId?: string | null, isGit: boolean, defaultProvider: string | null, pinned: boolean, archived: boolean, createdAt: number, defaultModel?: string | null, defaultEffort?: Effort | null, defaultApprovalPolicy?: ApprovalPolicy | null, defaultUseWorktree?: boolean | null, 
+/**
+ * Additional directories attached to this workspace on the same host (local or same SSH host).
+ */
+additionalPaths?: Array<string>, };

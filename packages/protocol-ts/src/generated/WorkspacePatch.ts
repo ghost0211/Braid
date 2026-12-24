@@ -6,4 +6,8 @@ import type { Effort } from "./Effort.js";
  * Mutable workspace metadata. Omitted fields are left unchanged.
  * Setting double-optional fields to `Some(None)` (`null` in JSON) clears the workspace override.
  */
-export type WorkspacePatch = { name?: string | null, defaultProvider?: string | null, pinned?: boolean | null, archived?: boolean | null, defaultModel?: string | null, defaultEffort?: Effort | null, defaultApprovalPolicy?: ApprovalPolicy | null, defaultUseWorktree?: boolean | null, };
+export type WorkspacePatch = { name?: string | null, defaultProvider?: string | null, pinned?: boolean | null, archived?: boolean | null, defaultModel?: string | null, defaultEffort?: Effort | null, defaultApprovalPolicy?: ApprovalPolicy | null, defaultUseWorktree?: boolean | null, 
+/**
+ * Replaces attached additional directories when present (`[]` clears all; omitted/null leaves unchanged).
+ */
+additionalPaths?: Array<string> | null, };

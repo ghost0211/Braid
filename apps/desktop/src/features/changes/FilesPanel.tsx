@@ -77,9 +77,39 @@ function extractBareFilename(filePath: string): string | null {
 }
 
 function pathLeaf(filePath: string): string {
-  const normalized = filePath.replace(/\\/g, "/");
+  const normalized = filePath.replace(/\\/g, "/").replace(/\/+$/, "");
   const idx = normalized.lastIndexOf("/");
-  return idx >= 0 ? normalized.slice(idx + 1) : normalized;
+  return idx >= 0 ? normalized.slice(idx + 1) || "/" : normalized;
+}
+
+function normalizeRootForMatch(raw: string): string {
+  const replaced = raw.trim().replace(/\\/g, "/");
+  const stripped =
+    replaced.length > 1 ? replaced.replace(/\/+$/, "") : replaced;
+  return /^[A-Za-z]:\//.test(stripped) ? stripped.toLowerCase() : stripped;
+}
+
+function matchAdditionalRoot(
+  filePath: string,
+  roots: readonly string[],
+): { root: string; label: string; rel: string } | null {
+  if (roots.length === 0) return null;
+  const normalizedPath = filePath.replace(/\\/g, "/");
+  const comparablePath = /^[A-Za-z]:\//.test(normalizedPath)
+    ? normalizedPath.toLowerCase()
+    : normalizedPath;
+  for (const root of roots) {
+    const rootKey = normalizeRootForMatch(root);
+    if (!rootKey) continue;
+    const prefix = rootKey === "/" ? "/" : `${rootKey}/`;
+    if (comparablePath.startsWith(prefix)) {
+      const rel = normalizedPath.slice(prefix.length);
+      if (rel) {
+        return { root, label: pathLeaf(root), rel };
+      }
+    }
+  }
+  return null;
 }
 
 const TOOL_INPUT_PATH_KEYS = [
@@ -241,16 +271,23 @@ function TaskFilesPanel({ task }: { task: Task }) {
   const rightTab = useUiStore((s) => s.rightTab);
   const payload = useUiStore((s) => s.rightPanelPayload);
 
-  const workspaceSshHostId = useWorkspacesStore(
-    (state) =>
-      state.workspaces.find(({ id }) => id === task.workspaceId)?.sshHostId,
+  const workspace = useWorkspacesStore((state) =>
+    state.workspaces.find(({ id }) => id === task.workspaceId),
   );
+  const workspaceSshHostId = workspace?.sshHostId;
+  const additionalPaths = useMemo(
+    () => workspace?.additionalPaths ?? [],
+    [workspace?.additionalPaths],
+  );
+  const additionalPathsKey = additionalPaths.join("\0");
   const sshHostId =
     workspaceSshHostId ?? parseRemoteProviderId(task.provider)?.hostId;
   const isScratch = isScratchWorkspace(task.workspaceId);
   const transcriptItems = useTranscriptStore(
     (state) => state.tasks[task.id]?.items,
   );
+  const [activeRemoteRoot, setActiveRemoteRoot] = useState(task.cwd);
+  const [selectedLocalRoot, setSelectedLocalRoot] = useState<string>("all");
   const [directory, setDirectory] = useState(task.cwd);
   const [remoteEntries, setRemoteEntries] = useState<RemoteDirEntry[]>([]);
   const [browseError, setBrowseError] = useState("");
@@ -264,6 +301,20 @@ function TaskFilesPanel({ task }: { task: Task }) {
     [isScratch, sshHostId, transcriptItems, task.cwd],
   );
   const pickerFiles = isScratch && !sshHostId ? scratchFiles : workspaceFiles;
+  const visibleLocalFiles = useMemo(() => {
+    if (sshHostId || isScratch || additionalPaths.length === 0) {
+      return pickerFiles;
+    }
+    if (selectedLocalRoot === "all") return pickerFiles;
+    if (selectedLocalRoot === "primary") {
+      return pickerFiles.filter(
+        (filePath) => !matchAdditionalRoot(filePath, additionalPaths),
+      );
+    }
+    return pickerFiles.filter(
+      (filePath) => matchAdditionalRoot(filePath, [selectedLocalRoot]) !== null,
+    );
+  }, [sshHostId, isScratch, additionalPaths, pickerFiles, selectedLocalRoot]);
   const [showPicker, setShowPicker] = useState(false);
   const [result, setResult] = useState<FileReadResult | null>(null);
   const [loading, setLoading] = useState(false);
@@ -288,7 +339,19 @@ function TaskFilesPanel({ task }: { task: Task }) {
   }, [rightTab, payload]);
 
   useEffect(() => {
+    setActiveRemoteRoot((prev) =>
+      prev === task.cwd || additionalPaths.includes(prev) ? prev : task.cwd,
+    );
+    setSelectedLocalRoot((prev) =>
+      prev === "all" || prev === "primary" || additionalPaths.includes(prev)
+        ? prev
+        : "all",
+    );
+  }, [task.cwd, additionalPaths]);
+
+  useEffect(() => {
     if (sshHostId || isScratch) return;
+    void additionalPathsKey;
     let cancelled = false;
     void api
       .workspaceSearchFiles(task.workspaceId, "", 50)
@@ -301,13 +364,16 @@ function TaskFilesPanel({ task }: { task: Task }) {
     return () => {
       cancelled = true;
     };
-  }, [sshHostId, isScratch, task.workspaceId]);
+  }, [sshHostId, isScratch, task.workspaceId, additionalPathsKey]);
 
   useEffect(() => {
     if (!sshHostId) return;
     let cancelled = false;
     setBrowseError("");
-    const root = task.cwd === "/" ? "/" : `${task.cwd.replace(/\/$/, "")}/`;
+    const root =
+      activeRemoteRoot === "/"
+        ? "/"
+        : `${activeRemoteRoot.replace(/\/$/, "")}/`;
     void api
       .sshListDir(sshHostId, directory)
       .then((entries) => {
@@ -323,7 +389,7 @@ function TaskFilesPanel({ task }: { task: Task }) {
     return () => {
       cancelled = true;
     };
-  }, [sshHostId, directory, task.cwd]);
+  }, [sshHostId, directory, activeRemoteRoot]);
 
   useEffect(() => {
     if (!activePath) {
@@ -591,6 +657,73 @@ function TaskFilesPanel({ task }: { task: Task }) {
 
       {showPicker || !activePath ? (
         <div className="files-picker">
+          {!isScratch && additionalPaths.length > 0 && (
+            <div
+              className="files-root-bar"
+              role="tablist"
+              aria-label={t("files.rootSwitcherAria")}
+            >
+              {!sshHostId && (
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={selectedLocalRoot === "all"}
+                  className="files-root-tab"
+                  onClick={() => setSelectedLocalRoot("all")}
+                >
+                  {t("files.allRoots")}
+                </button>
+              )}
+              <button
+                type="button"
+                role="tab"
+                aria-selected={
+                  sshHostId
+                    ? activeRemoteRoot === task.cwd
+                    : selectedLocalRoot === "primary"
+                }
+                className="files-root-tab"
+                title={task.cwd}
+                onClick={() => {
+                  if (sshHostId) {
+                    setActiveRemoteRoot(task.cwd);
+                    setDirectory(task.cwd);
+                    setRemoteEntries([]);
+                  } else {
+                    setSelectedLocalRoot("primary");
+                  }
+                }}
+              >
+                {t("files.primaryRoot")}
+              </button>
+              {additionalPaths.map((extraRoot) => {
+                const selected = sshHostId
+                  ? activeRemoteRoot === extraRoot
+                  : selectedLocalRoot === extraRoot;
+                return (
+                  <button
+                    key={extraRoot}
+                    type="button"
+                    role="tab"
+                    aria-selected={selected}
+                    className="files-root-tab"
+                    title={extraRoot}
+                    onClick={() => {
+                      if (sshHostId) {
+                        setActiveRemoteRoot(extraRoot);
+                        setDirectory(extraRoot);
+                        setRemoteEntries([]);
+                      } else {
+                        setSelectedLocalRoot(extraRoot);
+                      }
+                    }}
+                  >
+                    {pathLeaf(extraRoot)}
+                  </button>
+                );
+              })}
+            </div>
+          )}
           {sshHostId ? (
             <ScrollArea className="files-picker-scroll">
               <ul
@@ -598,7 +731,7 @@ function TaskFilesPanel({ task }: { task: Task }) {
                 aria-label={t("files.remoteListAria")}
               >
                 {browseError && <li role="alert">{browseError}</li>}
-                {directory !== task.cwd && (
+                {directory !== activeRemoteRoot && (
                   <li>
                     <button
                       type="button"
@@ -626,11 +759,13 @@ function TaskFilesPanel({ task }: { task: Task }) {
                           setDirectory(entry.path);
                           setRemoteEntries([]);
                         } else {
-                          setActivePath(
-                            entry.path.slice(
-                              task.cwd.length + (task.cwd === "/" ? 0 : 1),
-                            ),
-                          );
+                          const targetPath =
+                            activeRemoteRoot === task.cwd
+                              ? entry.path.slice(
+                                  task.cwd.length + (task.cwd === "/" ? 0 : 1),
+                                )
+                              : entry.path;
+                          setActivePath(targetPath);
                           setShowPicker(false);
                         }
                       }}
@@ -648,28 +783,38 @@ function TaskFilesPanel({ task }: { task: Task }) {
                 ))}
               </ul>
             </ScrollArea>
-          ) : pickerFiles.length > 0 ? (
+          ) : visibleLocalFiles.length > 0 ? (
             <ScrollArea className="files-picker-scroll">
               <ul
                 className="files-picker-list"
                 aria-label={t("files.localListAria")}
               >
-                {pickerFiles.map((filePath) => {
+                {visibleLocalFiles.map((filePath) => {
                   const count =
                     commentCounts.get(normalizeReviewPath(filePath)) ?? 0;
+                  const extraMatch = matchAdditionalRoot(
+                    filePath,
+                    additionalPaths,
+                  );
                   return (
                     <li key={filePath}>
                       <button
                         type="button"
                         className="files-picker-item"
+                        title={filePath}
                         onClick={() => {
                           setActivePath(filePath);
                           setShowPicker(false);
                         }}
                       >
                         <FileCode2 size={13} aria-hidden="true" />
+                        {extraMatch && selectedLocalRoot === "all" && (
+                          <span className="files-picker-root-badge">
+                            {extraMatch.label}
+                          </span>
+                        )}
                         <span className="files-picker-item-path">
-                          {filePath}
+                          {extraMatch ? extraMatch.rel : filePath}
                         </span>
                         {count > 0 && (
                           <span className="changes-comment-badge">

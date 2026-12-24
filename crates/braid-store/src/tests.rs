@@ -36,6 +36,7 @@ pub(crate) fn workspace(id: &str) -> Workspace {
         default_effort: None,
         default_approval_policy: None,
         default_use_worktree: None,
+        additional_paths: Vec::new(),
     }
 }
 
@@ -181,10 +182,45 @@ async fn workspace_defaults_round_trip_and_preserve_unknown_settings_json_keys()
     ws.default_effort = Some(Effort::High);
     ws.default_approval_policy = Some(ApprovalPolicy::AutoEdit);
     ws.default_use_worktree = Some(true);
+    ws.additional_paths = vec!["D:/shared/docs".into(), "D:/shared/公共 脚本".into()];
     repo.insert(&ws).await?;
 
     let loaded = repo.get(&ws.id).await?.expect("workspace inserted");
     assert_eq!(loaded, ws);
+
+    // Omitting additional_paths in update keeps existing additional_paths intact.
+    let keep_paths = repo
+        .update(
+            &ws.id,
+            WorkspacePatch {
+                name: Some("带附加目录".into()),
+                ..Default::default()
+            },
+        )
+        .await?;
+    assert_eq!(keep_paths.additional_paths, ws.additional_paths);
+
+    // Replacing and clearing additional_paths updates settings_json cleanly.
+    let replaced_paths = repo
+        .update(
+            &ws.id,
+            WorkspacePatch {
+                additional_paths: Some(vec!["D:/shared/only-one".into()]),
+                ..Default::default()
+            },
+        )
+        .await?;
+    assert_eq!(replaced_paths.additional_paths, vec!["D:/shared/only-one"]);
+    let cleared_paths = repo
+        .update(
+            &ws.id,
+            WorkspacePatch {
+                additional_paths: Some(Vec::new()),
+                ..Default::default()
+            },
+        )
+        .await?;
+    assert!(cleared_paths.additional_paths.is_empty());
 
     // Merge unknown custom JSON keys into settings_json and verify update preserves them.
     repo.update_settings(

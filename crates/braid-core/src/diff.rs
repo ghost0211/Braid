@@ -378,9 +378,36 @@ async fn read_remote_file_layered(
         ));
     }
 
-    // Layer 1: other registered remote workspaces on the SAME SSH host.
+    // Layer 0c & Layer 1: current remote workspace's additional directories (`Workspace` scope),
+    // then other registered remote workspaces (primary or additional) on the SAME SSH host (`OtherWorkspace`).
     let host_id = ssh.host().id.as_str();
     if let Ok(workspaces) = store.workspaces().list().await {
+        if let Some(current_ws) = workspaces.iter().find(|ws| {
+            ws.id == task.workspace_id
+                && ws.ssh_host_id.as_deref() == Some(host_id)
+                && !crate::workspace::is_scratch_workspace_id(&ws.id)
+        }) {
+            for extra_dir in &current_ws.additional_paths {
+                if let Ok(relative) = remote_file_relative(extra_dir, &cleaned) {
+                    let res = ssh
+                        .read_file(extra_dir, &relative)
+                        .await
+                        .map_err(crate::ssh::map_ssh_error)?
+                        .ok_or_else(|| {
+                            BraidError::new(
+                                BraidError::NOT_FOUND,
+                                format!("远端文件不存在：{cleaned}"),
+                            )
+                        })?;
+                    return Ok(attach_scope(
+                        enrich_remote_office_preview(res),
+                        FileReadScope::Workspace,
+                        None,
+                    ));
+                }
+            }
+        }
+
         for ws in workspaces {
             if ws.ssh_host_id.as_deref() != Some(host_id)
                 || crate::workspace::is_scratch_workspace_id(&ws.id)
@@ -388,19 +415,26 @@ async fn read_remote_file_layered(
             {
                 continue;
             }
-            if let Ok(relative) = remote_file_relative(&ws.path, &cleaned) {
-                let res = ssh
-                    .read_file(&ws.path, &relative)
-                    .await
-                    .map_err(crate::ssh::map_ssh_error)?
-                    .ok_or_else(|| {
-                        BraidError::new(BraidError::NOT_FOUND, format!("远端文件不存在：{cleaned}"))
-                    })?;
-                return Ok(attach_scope(
-                    enrich_remote_office_preview(res),
-                    FileReadScope::OtherWorkspace,
-                    Some(ws.name),
-                ));
+            for root_dir in std::iter::once(ws.path.as_str())
+                .chain(ws.additional_paths.iter().map(String::as_str))
+            {
+                if let Ok(relative) = remote_file_relative(root_dir, &cleaned) {
+                    let res = ssh
+                        .read_file(root_dir, &relative)
+                        .await
+                        .map_err(crate::ssh::map_ssh_error)?
+                        .ok_or_else(|| {
+                            BraidError::new(
+                                BraidError::NOT_FOUND,
+                                format!("远端文件不存在：{cleaned}"),
+                            )
+                        })?;
+                    return Ok(attach_scope(
+                        enrich_remote_office_preview(res),
+                        FileReadScope::OtherWorkspace,
+                        Some(ws.name),
+                    ));
+                }
             }
         }
     }
@@ -1193,6 +1227,7 @@ mod tests {
                 default_effort: None,
                 default_approval_policy: None,
                 default_use_worktree: None,
+                additional_paths: Vec::new(),
             })
             .await
             .expect("insert workspace");
@@ -2127,6 +2162,7 @@ exec /bin/sh -c "$remote_cmd"
                 default_effort: None,
                 default_approval_policy: None,
                 default_use_worktree: None,
+                additional_paths: Vec::new(),
             })
             .await
             .unwrap();
@@ -2146,6 +2182,7 @@ exec /bin/sh -c "$remote_cmd"
                 default_effort: None,
                 default_approval_policy: None,
                 default_use_worktree: None,
+                additional_paths: Vec::new(),
             })
             .await
             .unwrap();
@@ -2165,6 +2202,7 @@ exec /bin/sh -c "$remote_cmd"
                 default_effort: None,
                 default_approval_policy: None,
                 default_use_worktree: None,
+                additional_paths: Vec::new(),
             })
             .await
             .unwrap();

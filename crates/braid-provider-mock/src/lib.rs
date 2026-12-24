@@ -1232,6 +1232,7 @@ mod questionnaire_tests {
         SessionSpec {
             task_id: "task-mock-q".into(),
             cwd: std::env::temp_dir(),
+            additional_dirs: Vec::new(),
             model: None,
             mode: None,
             effort: None,

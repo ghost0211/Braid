@@ -298,6 +298,7 @@ impl<F: AcpFlavor> AcpProvider<F> {
         SessionSpec {
             task_id: "__acp_history__".into(),
             cwd: temp,
+            additional_dirs: Vec::new(),
             model: None,
             mode: None,
             effort: None,

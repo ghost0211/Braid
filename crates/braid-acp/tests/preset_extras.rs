@@ -27,6 +27,7 @@ fn spec(cwd: &Path) -> SessionSpec {
     SessionSpec {
         task_id: "t".into(),
         cwd: cwd.into(),
+        additional_dirs: Vec::new(),
         model: None,
         mode: None,
         effort: None,

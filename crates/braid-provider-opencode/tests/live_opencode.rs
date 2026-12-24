@@ -136,6 +136,7 @@ async fn live_qa_session_and_cleanup() {
     let spec = SessionSpec {
         task_id: "live-opencode-smoke".into(),
         cwd: tmp.path().to_path_buf(),
+        additional_dirs: Vec::new(),
         model: Some(chosen_model.clone()),
         mode: Some("build".into()),
         effort: Some(Effort::Low),

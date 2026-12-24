@@ -291,6 +291,7 @@ async fn recorded_codex_session_fixtures_are_strictly_valid_and_replayable_via_m
     let spec = SessionSpec {
         task_id: "replay-mock-codex-approval".into(),
         cwd: PathBuf::from("."),
+        additional_dirs: Vec::new(),
         model: None,
         mode: None,
         effort: None,

@@ -597,3 +597,183 @@ test("highlights projects with running sessions even when collapsed and clears e
   expect(activeRow?.dataset.running).toBeUndefined();
   expect(screen.queryByTestId("project-running-ws-active")).toBeNull();
 });
+
+test("edits project primary + additional directories (local add/dedupe/remove, running notice, and SSH remote picker)", async () => {
+  const localWs = makeWorkspace({
+    id: "ws-multi-local",
+    name: "浦东数据稽核",
+    path: "D:\\proj\\浦东数据稽核",
+    additionalPaths: ["D:\\shared\\existing-docs"],
+  });
+  const runningTask = makeTask({
+    id: "task-multi-run",
+    workspaceId: localWs.id,
+    status: "running",
+  });
+  useSshHostsStore.setState({
+    hosts: [
+      {
+        id: "dev-box",
+        name: "Dev Server",
+        host: "dev-box",
+        port: null,
+        user: null,
+        identityFile: null,
+        extraSshArgs: [],
+        defaultRemoteRoot: "/home/dev",
+        agyCommand: null,
+        codexCommand: null,
+        enabled: true,
+      },
+    ],
+  });
+  const remoteWs = makeWorkspace({
+    id: "ws-multi-remote",
+    name: "remote-api",
+    path: "/home/dev/remote-api",
+    sshHostId: "dev-box",
+    defaultProvider: null,
+  });
+
+  useWorkspacesStore.setState({
+    workspaces: [localWs, remoteWs],
+    activeWorkspaceId: localWs.id,
+  });
+  useTasksStore.setState({ tasks: [runningTask], ready: true });
+
+  const updateSpy = vi
+    .spyOn(api, "workspaceUpdate")
+    .mockImplementation(async (workspaceId, patch) => {
+      const current = useWorkspacesStore
+        .getState()
+        .workspaces.find((ws) => ws.id === workspaceId);
+      if (!current) throw new Error(`Missing workspace ${workspaceId}`);
+      return {
+        ...current,
+        name: patch.name ?? current.name,
+        ...(patch.additionalPaths !== undefined &&
+        patch.additionalPaths !== null
+          ? { additionalPaths: patch.additionalPaths }
+          : {}),
+      };
+    });
+  const promptSpy = vi
+    .spyOn(window, "prompt")
+    .mockReturnValue(
+      "D:\\proj\\浦东数据稽核, D:\\shared\\existing-docs, D:\\shared\\scripts",
+    );
+  const sshListSpy = vi.spyOn(api, "sshListDir").mockResolvedValue([
+    { name: "remote-api", path: "/home/dev/remote-api", isDir: true },
+    { name: "shared-proto", path: "/home/dev/shared-proto", isDir: true },
+    { name: "common-docs", path: "/home/dev/common-docs", isDir: true },
+  ]);
+
+  render(
+    <TooltipProvider>
+      <Sidebar />
+      <ToastViewport />
+    </TooltipProvider>,
+  );
+
+  // Tooltip reflects existing additional directory count.
+  expect(projectToggle(localWs.id).title).toContain("含 1 个附加目录");
+
+  // 1. Open Edit Project for local workspace -> primary dir has badge and NO remove button;
+  //    additional dir has remove button.
+  fireEvent.contextMenu(projectToggle(localWs.id));
+  fireEvent.click(await screen.findByRole("menuitem", { name: "编辑项目…" }));
+  const editDialog = await screen.findByRole("dialog", { name: "编辑项目" });
+  expect(within(editDialog).getByText("主目录")).toBeTruthy();
+  expect(within(editDialog).getByText("D:\\proj\\浦东数据稽核")).toBeTruthy();
+  expect(
+    within(editDialog).getByText("D:\\shared\\existing-docs"),
+  ).toBeTruthy();
+  expect(
+    within(editDialog).queryByRole("button", {
+      name: /移除附加目录.*浦东数据稽核/,
+    }),
+  ).toBeNull();
+
+  // Add local additional dirs: primary & duplicate are ignored; new dir is appended;
+  // running-session notice appears automatically without interrupting active task.
+  fireEvent.click(
+    within(editDialog).getByRole("button", { name: "添加附加目录" }),
+  );
+  await waitFor(() => expect(promptSpy).toHaveBeenCalled());
+  expect(within(editDialog).getByText("D:\\shared\\scripts")).toBeTruthy();
+  expect(within(editDialog).getByRole("status").textContent).toContain(
+    "当前有 1 个运行中的会话",
+  );
+
+  // Remove the previously attached additional dir and save.
+  fireEvent.click(
+    within(editDialog).getByRole("button", {
+      name: "移除附加目录 D:\\shared\\existing-docs",
+    }),
+  );
+  expect(
+    within(editDialog).queryByText("D:\\shared\\existing-docs"),
+  ).toBeNull();
+  fireEvent.click(within(editDialog).getByRole("button", { name: "保存" }));
+
+  await waitFor(() =>
+    expect(updateSpy).toHaveBeenCalledWith(
+      localWs.id,
+      expect.objectContaining({
+        additionalPaths: ["D:\\shared\\scripts"],
+      }),
+    ),
+  );
+
+  // 2. SSH remote workspace: Edit Project -> Add Additional Directory opens locked-host picker.
+  fireEvent.contextMenu(projectToggle(remoteWs.id));
+  fireEvent.click(await screen.findByRole("menuitem", { name: "编辑项目…" }));
+  const remoteEdit = await screen.findByRole("dialog", { name: "编辑项目" });
+  fireEvent.click(
+    within(remoteEdit).getByRole("button", { name: "添加附加目录" }),
+  );
+
+  const remotePicker = await screen.findByRole("dialog", {
+    name: "添加 SSH 远端附加目录",
+  });
+  fireEvent.click(
+    within(remotePicker).getByRole("button", { name: "浏览目录" }),
+  );
+  await waitFor(() =>
+    expect(sshListSpy).toHaveBeenCalledWith("dev-box", "/home/dev"),
+  );
+
+  // Primary dir is already marked attached & disabled; select two extra dirs and confirm.
+  const primaryCheck = await within(remotePicker).findByRole("checkbox", {
+    name: "勾选目录 remote-api",
+  });
+  expect((primaryCheck as HTMLInputElement).disabled).toBe(true);
+  fireEvent.click(
+    within(remotePicker).getByRole("checkbox", {
+      name: "勾选目录 shared-proto",
+    }),
+  );
+  fireEvent.click(
+    within(remotePicker).getByRole("checkbox", {
+      name: "勾选目录 common-docs",
+    }),
+  );
+  fireEvent.click(
+    within(remotePicker).getByRole("button", { name: "添加 2 个目录" }),
+  );
+
+  await waitFor(() =>
+    expect(within(remoteEdit).getByText("/home/dev/shared-proto")).toBeTruthy(),
+  );
+  expect(within(remoteEdit).getByText("/home/dev/common-docs")).toBeTruthy();
+
+  fireEvent.click(within(remoteEdit).getByRole("button", { name: "保存" }));
+  await waitFor(() =>
+    expect(updateSpy).toHaveBeenCalledWith(
+      remoteWs.id,
+      expect.objectContaining({
+        additionalPaths: ["/home/dev/shared-proto", "/home/dev/common-docs"],
+      }),
+    ),
+  );
+}, 15_000);

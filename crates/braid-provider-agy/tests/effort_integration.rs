@@ -283,6 +283,7 @@ fn main() {
         let spec = SessionSpec {
             task_id: "agy-effort-task".into(),
             cwd: dir.path().to_path_buf(),
+            additional_dirs: Vec::new(),
             model: Some("gemini-4-neon".into()),
             mode: Some("default".into()),
             effort: Some(Effort::Low),

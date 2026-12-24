@@ -658,6 +658,7 @@ mod tests {
             default_effort: None,
             default_approval_policy: None,
             default_use_worktree: None,
+            additional_paths: Vec::new(),
         };
         store.workspaces().insert(&ws).await.unwrap();
         let mut task = Task {
@@ -760,6 +761,7 @@ mod tests {
             default_effort: None,
             default_approval_policy: None,
             default_use_worktree: None,
+            additional_paths: Vec::new(),
         };
         store.workspaces().insert(&ws).await.unwrap();
         let mut task = Task {

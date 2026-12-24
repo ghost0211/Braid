@@ -75,6 +75,7 @@ async fn real_pi_probe_models_commands_and_session_lifecycle() {
     let spec = SessionSpec {
         task_id: "real-pi-smoke".into(),
         cwd: temp.path().to_path_buf(),
+        additional_dirs: Vec::new(),
         model: Some(slash_model.id.clone()),
         mode: Some("read-only".into()),
         effort: slash_model.efforts.first().cloned(),
@@ -181,6 +182,7 @@ async fn real_pi_probe_models_commands_and_session_lifecycle() {
     let fork_spec = SessionSpec {
         task_id: "real-pi-fork".into(),
         cwd: temp.path().to_path_buf(),
+        additional_dirs: Vec::new(),
         model: None,
         mode: Some("read-only".into()),
         effort: None,

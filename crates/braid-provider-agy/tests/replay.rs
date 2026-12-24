@@ -411,6 +411,7 @@ async fn recorded_session_fixtures_are_strictly_valid_and_replayable_via_mock_pr
     let spec = SessionSpec {
         task_id: "replay-mock-approval".into(),
         cwd: PathBuf::from("."),
+        additional_dirs: Vec::new(),
         model: None,
         mode: None,
         effort: None,

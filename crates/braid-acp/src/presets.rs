@@ -1304,6 +1304,7 @@ mod tests {
         let spec = SessionSpec {
             task_id: "task-1".into(),
             cwd: std::env::temp_dir(),
+            additional_dirs: Vec::new(),
             model: None,
             mode: None,
             effort: None,
@@ -1642,6 +1643,7 @@ ELSE (\r\n  SET \"_prog=node\"\r\n)\r\nendLocal & \"%_prog%\" \"%dp0%\\node_modu
                 SessionSpec {
                     task_id: "wp104-task".into(),
                     cwd: cwd.path().to_path_buf(),
+                    additional_dirs: Vec::new(),
                     model: Some("fake-smart".into()),
                     mode: Some("accept-edits".into()),
                     effort: Some(Effort::Low),
@@ -1707,6 +1709,7 @@ ELSE (\r\n  SET \"_prog=node\"\r\n)\r\nendLocal & \"%_prog%\" \"%dp0%\\node_modu
                 SessionSpec {
                     task_id: "wp104-question-task".into(),
                     cwd: cwd.path().to_path_buf(),
+                    additional_dirs: Vec::new(),
                     model: None,
                     mode: None,
                     effort: None,

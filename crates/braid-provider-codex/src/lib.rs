@@ -351,6 +351,7 @@ impl CodexProvider {
         let spec = SessionSpec {
             task_id: "__codex_history__".into(),
             cwd: temp.clone(),
+            additional_dirs: Vec::new(),
             model: None,
             mode: None,
             effort: None,
@@ -470,6 +471,7 @@ impl Provider for CodexProvider {
             let spec = SessionSpec {
                 task_id: "__codex_command_probe__".into(),
                 cwd: probe_cwd,
+                additional_dirs: Vec::new(),
                 model: None,
                 mode: None,
                 effort: None,
@@ -528,6 +530,7 @@ impl Provider for CodexProvider {
             let spec = SessionSpec {
                 task_id: "__codex_inventory_probe__".into(),
                 cwd: probe_cwd,
+                additional_dirs: Vec::new(),
                 model: None,
                 mode: None,
                 effort: None,
@@ -834,6 +837,7 @@ impl Provider for CodexProvider {
 
         let runtime = SessionRuntimeSettings {
             cwd: spec.cwd,
+            additional_dirs: normalize_additional_dirs(&spec.additional_dirs),
             model: active_model,
             effort: active_effort,
             mode: initial_mode.clone(),
@@ -955,6 +959,7 @@ impl Provider for CodexProvider {
 
         let runtime = SessionRuntimeSettings {
             cwd: spec.cwd,
+            additional_dirs: normalize_additional_dirs(&spec.additional_dirs),
             model: active_model,
             effort: active_effort,
             mode: initial_mode.clone(),
@@ -980,6 +985,7 @@ impl Provider for CodexProvider {
 #[derive(Debug, Clone)]
 struct SessionRuntimeSettings {
     cwd: PathBuf,
+    additional_dirs: Vec<String>,
     model: Option<String>,
     effort: Option<Effort>,
     mode: String,
@@ -988,6 +994,18 @@ struct SessionRuntimeSettings {
     /// Set when switching into or out of `plan` collaboration mode so `turn/start`
     /// sends an explicit `collaborationMode` payload.
     collaboration_mode_dirty: bool,
+}
+
+fn normalize_additional_dirs(dirs: &[PathBuf]) -> Vec<String> {
+    let mut out = Vec::new();
+    for dir in dirs {
+        let value = dir.to_string_lossy();
+        let trimmed = value.trim();
+        if !trimmed.is_empty() && !out.iter().any(|existing| existing == trimmed) {
+            out.push(trimmed.to_string());
+        }
+    }
+    out
 }
 
 /// Active Braid [`ProviderSession`] backed by a Codex `app-server` thread.
@@ -1743,7 +1761,8 @@ fn build_settings_update_params(thread_id: &str, rt: &SessionRuntimeSettings) ->
     );
     map.insert(
         "sandboxPolicy".to_string(),
-        rt.active_policy.sandbox_policy_json(),
+        rt.active_policy
+            .sandbox_policy_json_with_roots(&rt.additional_dirs),
     );
     if let Some(model) = &rt.model {
         map.insert("model".to_string(), Value::String(model.clone()));
@@ -1784,7 +1803,8 @@ fn build_turn_start_params(
     );
     map.insert(
         "sandboxPolicy".to_string(),
-        rt.active_policy.sandbox_policy_json(),
+        rt.active_policy
+            .sandbox_policy_json_with_roots(&rt.additional_dirs),
     );
     if let Some(model) = &rt.model {
         map.insert("model".to_string(), Value::String(model.clone()));
@@ -1852,6 +1872,7 @@ mod tests {
         SessionSpec {
             task_id: "task-1".into(),
             cwd: PathBuf::from(r"C:\repo"),
+            additional_dirs: Vec::new(),
             model: Some("codex/gpt-6-luna".into()),
             mode: None,
             effort: Some(Effort::Low),

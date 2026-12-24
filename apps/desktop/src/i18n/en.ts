@@ -1102,7 +1102,37 @@ export const en: Record<MessageKey, string> = {
   "sidebar.workspace.runningTasksHint": "{count} running session(s)",
   "sidebar.workspace.editTitle": "Edit Project",
   "sidebar.workspace.editDesc":
-    "Customize project name and per-project defaults for Agent, model, effort, approval policy, and Worktree (unspecified options follow global defaults).",
+    "Manage project directories (primary root + additional directories), project name, and per-project defaults (unspecified options follow global defaults).",
+  "sidebar.workspace.directories": "Project Directories",
+  "sidebar.workspace.primaryDirBadge": "Primary",
+  "sidebar.workspace.additionalDirBadge": "Extra",
+  "sidebar.workspace.addAdditionalDir": "Add Directory",
+  "sidebar.workspace.addAdditionalDirTitle": "Add Additional Directories",
+  "sidebar.workspace.promptAdditionalDir":
+    "Enter absolute directory path(s) to attach (separate multiple paths with commas or newlines):",
+  "sidebar.workspace.removeAdditionalDirAria":
+    "Remove additional directory {path}",
+  "sidebar.workspace.directoriesHint":
+    "The primary directory anchors Git, Worktrees, and existing sessions and cannot be removed. Additional directories can be added or removed anytime (only unlinks from the project; disk files are untouched) and apply to Agent access, file preview, and @ mentions.",
+  "sidebar.workspace.additionalDirsRunningHint":
+    "{count} session(s) are currently running. Directory changes will take effect for Agents on new sessions or reconnect without interrupting active tasks.",
+  "sidebar.workspace.additionalDirIsPrimary":
+    "Skipped the primary directory (already attached).",
+  "sidebar.workspace.additionalDirDuplicate":
+    "That directory is already attached to this project.",
+  "sidebar.workspace.additionalDirNestedHint":
+    "Note: added directory overlaps with an existing project directory.",
+  "sidebar.workspace.additionalDirsTooltip":
+    "+{count} additional directory(ies)",
+  "sidebar.workspace.addRemoteDirTitle": "Add SSH Additional Directory",
+  "sidebar.workspace.addRemoteDirDesc":
+    'Browse or enter remote directories on host "{host}" to attach to this project (multi-select supported).',
+  "sidebar.workspace.alreadyAttached": "Attached",
+  "sidebar.workspace.confirmAddRemoteDir": "Add Directory",
+  "sidebar.workspace.confirmAddRemoteDirs": "Add {count} Directories",
+  "files.allRoots": "All Roots",
+  "files.primaryRoot": "Primary",
+  "files.rootSwitcherAria": "Switch project directory",
   "sidebar.workspace.name": "Project Name",
   "sidebar.workspace.defaultProvider": "Default Provider",
   "sidebar.workspace.followGlobal": "Follow global default",

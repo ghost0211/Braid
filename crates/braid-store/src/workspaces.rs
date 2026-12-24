@@ -8,6 +8,7 @@ const KEY_DEFAULT_MODEL: &str = "defaultModel";
 const KEY_DEFAULT_EFFORT: &str = "defaultEffort";
 const KEY_DEFAULT_APPROVAL_POLICY: &str = "defaultApprovalPolicy";
 const KEY_DEFAULT_USE_WORKTREE: &str = "defaultUseWorktree";
+const KEY_ADDITIONAL_PATHS: &str = "additionalPaths";
 
 #[derive(Default)]
 struct WorkspaceDefaultOverrides {
@@ -15,6 +16,7 @@ struct WorkspaceDefaultOverrides {
     default_effort: Option<Effort>,
     default_approval_policy: Option<ApprovalPolicy>,
     default_use_worktree: Option<bool>,
+    additional_paths: Vec<String>,
 }
 
 fn parse_workspace_defaults(settings_json: Option<&str>) -> WorkspaceDefaultOverrides {
@@ -39,11 +41,25 @@ fn parse_workspace_defaults(settings_json: Option<&str>) -> WorkspaceDefaultOver
         .cloned()
         .and_then(|value| serde_json::from_value::<ApprovalPolicy>(value).ok());
     let default_use_worktree = map.get(KEY_DEFAULT_USE_WORKTREE).and_then(Value::as_bool);
+    let additional_paths = map
+        .get(KEY_ADDITIONAL_PATHS)
+        .and_then(Value::as_array)
+        .map(|items| {
+            items
+                .iter()
+                .filter_map(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(ToOwned::to_owned)
+                .collect()
+        })
+        .unwrap_or_default();
     WorkspaceDefaultOverrides {
         default_model,
         default_effort,
         default_approval_policy,
         default_use_worktree,
+        additional_paths,
     }
 }
 
@@ -74,6 +90,16 @@ fn build_insert_settings_json(workspace: &Workspace) -> Result<Option<String>> {
             KEY_DEFAULT_USE_WORKTREE.to_owned(),
             Value::Bool(use_worktree),
         );
+    }
+    let additional: Vec<Value> = workspace
+        .additional_paths
+        .iter()
+        .map(|p| p.trim())
+        .filter(|p| !p.is_empty())
+        .map(|p| Value::String(p.to_owned()))
+        .collect();
+    if !additional.is_empty() {
+        map.insert(KEY_ADDITIONAL_PATHS.to_owned(), Value::Array(additional));
     }
     if map.is_empty() {
         Ok(None)
@@ -139,6 +165,19 @@ fn patch_settings_json(existing: Option<&str>, patch: &WorkspacePatch) -> Result
             None => {
                 map.remove(KEY_DEFAULT_USE_WORKTREE);
             }
+        }
+    }
+    if let Some(additional_paths) = &patch.additional_paths {
+        let cleaned: Vec<Value> = additional_paths
+            .iter()
+            .map(|p| p.trim())
+            .filter(|p| !p.is_empty())
+            .map(|p| Value::String(p.to_owned()))
+            .collect();
+        if cleaned.is_empty() {
+            map.remove(KEY_ADDITIONAL_PATHS);
+        } else {
+            map.insert(KEY_ADDITIONAL_PATHS.to_owned(), Value::Array(cleaned));
         }
     }
 
@@ -216,7 +255,8 @@ impl Workspaces<'_> {
                 let touch_settings = patch.default_model.is_some()
                     || patch.default_effort.is_some()
                     || patch.default_approval_policy.is_some()
-                    || patch.default_use_worktree.is_some();
+                    || patch.default_use_worktree.is_some()
+                    || patch.additional_paths.is_some();
 
                 let next_settings_json = if touch_settings {
                     let existing_row: Option<Option<String>> = db
@@ -349,5 +389,6 @@ fn workspace_from_row(row: &Row<'_>) -> rusqlite::Result<Workspace> {
         default_effort: defaults.default_effort,
         default_approval_policy: defaults.default_approval_policy,
         default_use_worktree: defaults.default_use_worktree,
+        additional_paths: defaults.additional_paths,
     })
 }

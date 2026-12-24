@@ -149,10 +149,20 @@ impl CodexPolicyMapping {
     /// Converts `sandbox_mode` into the tagged `SandboxPolicy` JSON object expected by
     /// `turn/start` and `thread/settings/update`.
     pub fn sandbox_policy_json(&self) -> Value {
+        self.sandbox_policy_json_with_roots(&[])
+    }
+
+    /// Converts `sandbox_mode` into a tagged `SandboxPolicy` JSON object, forwarding
+    /// workspace `additional_dirs` as `writableRoots` under `workspaceWrite`.
+    pub fn sandbox_policy_json_with_roots(&self, additional_dirs: &[String]) -> Value {
         match self.sandbox_mode {
             "danger-full-access" => json!({ "type": "dangerFullAccess" }),
             "read-only" => json!({ "type": "readOnly" }),
-            _ => json!({ "type": "workspaceWrite" }),
+            _ if additional_dirs.is_empty() => json!({ "type": "workspaceWrite" }),
+            _ => json!({
+                "type": "workspaceWrite",
+                "writableRoots": additional_dirs,
+            }),
         }
     }
 }
@@ -245,6 +255,19 @@ mod tests {
         assert_eq!(full_auto.sandbox_mode, "danger-full-access");
         assert_eq!(
             full_auto.sandbox_policy_json(),
+            json!({"type": "dangerFullAccess"})
+        );
+
+        let extras = vec!["/work/shared".to_string(), "/work/文档 目录".to_string()];
+        assert_eq!(
+            ask.sandbox_policy_json_with_roots(&extras),
+            json!({
+                "type": "workspaceWrite",
+                "writableRoots": ["/work/shared", "/work/文档 目录"]
+            })
+        );
+        assert_eq!(
+            full_auto.sandbox_policy_json_with_roots(&extras),
             json!({"type": "dangerFullAccess"})
         );
     }

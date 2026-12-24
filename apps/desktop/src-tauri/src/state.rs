@@ -3160,6 +3160,7 @@ mod tests {
                 default_effort: None,
                 default_approval_policy: None,
                 default_use_worktree: None,
+                additional_paths: Vec::new(),
             };
             store.workspaces().insert(&ws).await.unwrap();
 
@@ -3367,6 +3368,7 @@ mod tests {
                 &braid_core::provider::SessionSpec {
                     task_id: "t-remote".into(),
                     cwd: PathBuf::from("/home/dev/repo"),
+                    additional_dirs: Vec::new(),
                     model: None,
                     mode: None,
                     effort: None,
@@ -3513,6 +3515,7 @@ mod tests {
                 &braid_core::provider::SessionSpec {
                     task_id: "t-remote-pi".into(),
                     cwd: PathBuf::from("/home/dev/repo"),
+                    additional_dirs: Vec::new(),
                     model: None,
                     mode: None,
                     effort: None,
@@ -4115,6 +4118,7 @@ mod tests {
             pinned: false,
             archived: false,
             created_at: 1,
+            additional_paths: Vec::new(),
         };
         store.workspaces().insert(&remote_ws).await.unwrap();
         let live_task = braid_protocol::Task {

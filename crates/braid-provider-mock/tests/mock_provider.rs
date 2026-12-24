@@ -21,6 +21,7 @@ fn make_spec(task_id: &str) -> SessionSpec {
     SessionSpec {
         task_id: task_id.to_string(),
         cwd: PathBuf::from("D:\\proj\\Braid"),
+        additional_dirs: Vec::new(),
         model: None,
         mode: None,
         effort: None,

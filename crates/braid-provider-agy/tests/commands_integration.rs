@@ -249,6 +249,7 @@ fn main() {
         let spec = SessionSpec {
             task_id: "agy-live-cmd-task".into(),
             cwd: workspace_dir.clone(),
+            additional_dirs: Vec::new(),
             model: None,
             mode: Some("default".into()),
             effort: None,

@@ -34,6 +34,7 @@ fn make_spec(cwd: PathBuf, raw_log_path: PathBuf) -> SessionSpec {
     SessionSpec {
         task_id: "task-claude-int".into(),
         cwd,
+        additional_dirs: Vec::new(),
         model: None,
         mode: Some("default".into()),
         effort: Some(Effort::Medium),

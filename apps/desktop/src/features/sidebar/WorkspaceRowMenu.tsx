@@ -4,6 +4,7 @@ import type {
   Workspace,
   WorkspacePatch,
 } from "@braid/protocol-ts";
+import { invoke } from "@tauri-apps/api/core";
 import {
   Archive,
   ArchiveRestore,
@@ -11,6 +12,7 @@ import {
   Ellipsis,
   ExternalLink,
   FolderOpen,
+  FolderPlus,
   Pencil,
   Pin,
   PinOff,
@@ -18,6 +20,7 @@ import {
   Server,
   Terminal,
   Trash2,
+  X,
 } from "lucide-react";
 import { type MouseEvent, useState } from "react";
 import { newTask, reportError } from "../../app/actions";
@@ -32,7 +35,7 @@ import {
   toast,
 } from "../../components/ui";
 import { type MessageKey, useT } from "../../i18n";
-import { api } from "../../lib/ipc";
+import { api, isMockApi } from "../../lib/ipc";
 import { useProvidersStore } from "../../stores/providers";
 import { useSettingsStore } from "../../stores/settings";
 import { useTasksStore } from "../../stores/tasks";
@@ -46,9 +49,29 @@ import {
 import { useProviderConfigsStore } from "../settings/provider-meta";
 import { ProjectFolderIcon } from "./FolderIcons";
 import type { BulkMenuAction } from "./multi-select";
+import { RemoteDirPickerDialog } from "./RemoteDirPickerDialog";
 import { BulkContextItems } from "./TaskRow";
 
 const allEfforts = Object.keys(effortLabels) as Effort[];
+
+function normalizeDirComparable(raw: string, remote: boolean): string {
+  const replaced = raw.trim().replace(/\\/g, "/");
+  const stripped =
+    replaced.length > 1 ? replaced.replace(/\/+$/, "") : replaced;
+  if (!remote && /^[A-Za-z]:\//.test(stripped)) {
+    return stripped.toLowerCase();
+  }
+  return stripped;
+}
+
+function isNestedDirPair(a: string, b: string, remote: boolean): boolean {
+  const ka = normalizeDirComparable(a, remote);
+  const kb = normalizeDirComparable(b, remote);
+  if (!ka || !kb || ka === kb) return false;
+  const pa = ka === "/" ? "/" : `${ka}/`;
+  const pb = kb === "/" ? "/" : `${kb}/`;
+  return kb.startsWith(pa) || ka.startsWith(pb);
+}
 
 const workspaceApprovalOptions: readonly {
   value: ApprovalPolicy;
@@ -135,6 +158,10 @@ export function WorkspaceRowMenu({
         ? "false"
         : "",
   );
+  const [additionalPaths, setAdditionalPaths] = useState<string[]>(
+    workspace.additionalPaths ?? [],
+  );
+  const [remotePickerOpen, setRemotePickerOpen] = useState(false);
   const [busy, setBusy] = useState(false);
 
   const updateWorkspace = useWorkspacesStore((state) => state.update);
@@ -145,12 +172,23 @@ export function WorkspaceRowMenu({
   const tasks = useTasksStore((state) => state.tasks);
 
   const isRemote = Boolean(workspace.sshHostId);
+  const savedAdditionalPaths = workspace.additionalPaths ?? [];
+  const additionalPathsChanged =
+    additionalPaths.length !== savedAdditionalPaths.length ||
+    additionalPaths.some((dir, index) => dir !== savedAdditionalPaths[index]);
   const hasActiveSchedules = activeScheduleCount > 0;
   const hasRunningTasks = runningTaskCount > 0;
   const baseTitle = workspace.sshHostId
     ? `${hostName} · ${workspace.path}`
     : workspace.path;
   const titleParts = [baseTitle];
+  if (savedAdditionalPaths.length > 0) {
+    titleParts.push(
+      t("sidebar.workspace.additionalDirsTooltip", {
+        count: savedAdditionalPaths.length,
+      }),
+    );
+  }
   if (hasRunningTasks) {
     titleParts.push(
       t("sidebar.workspace.runningTasksHint", { count: runningTaskCount }),
@@ -218,7 +256,90 @@ export function WorkspaceRowMenu({
           ? "false"
           : "",
     );
+    setAdditionalPaths([...(workspace.additionalPaths ?? [])]);
+    setRemotePickerOpen(false);
     setDialog("edit");
+  }
+
+  function appendAdditionalDirs(rawPaths: readonly string[]) {
+    const primaryKey = normalizeDirComparable(workspace.path, isRemote);
+    const existingKeys = new Set(
+      additionalPaths.map((dir) => normalizeDirComparable(dir, isRemote)),
+    );
+    const accepted: string[] = [];
+    let skippedPrimary = false;
+    let skippedDuplicate = false;
+    let hasNested = false;
+
+    for (const raw of rawPaths) {
+      const trimmed = raw.trim();
+      if (!trimmed) continue;
+      const key = normalizeDirComparable(trimmed, isRemote);
+      if (key === primaryKey) {
+        skippedPrimary = true;
+        continue;
+      }
+      if (existingKeys.has(key)) {
+        skippedDuplicate = true;
+        continue;
+      }
+      if (
+        [workspace.path, ...additionalPaths, ...accepted].some((existing) =>
+          isNestedDirPair(existing, trimmed, isRemote),
+        )
+      ) {
+        hasNested = true;
+      }
+      existingKeys.add(key);
+      accepted.push(trimmed);
+    }
+
+    if (accepted.length > 0) {
+      setAdditionalPaths((prev) => [...prev, ...accepted]);
+    }
+    if (skippedPrimary) {
+      toast(t("sidebar.workspace.additionalDirIsPrimary"), "info");
+    } else if (skippedDuplicate && accepted.length === 0) {
+      toast(t("sidebar.workspace.additionalDirDuplicate"), "info");
+    } else if (hasNested) {
+      toast(t("sidebar.workspace.additionalDirNestedHint"), "info");
+    }
+  }
+
+  async function handleAddAdditionalDirs() {
+    if (busy) return;
+    if (isRemote) {
+      setRemotePickerOpen(true);
+      return;
+    }
+    try {
+      const picked = isMockApi
+        ? window.prompt(t("sidebar.workspace.promptAdditionalDir"))
+        : await invoke<string | string[] | null>("plugin:dialog|open", {
+            options: {
+              directory: true,
+              multiple: true,
+              title: t("sidebar.workspace.addAdditionalDirTitle"),
+            },
+          });
+      const rawPaths = Array.isArray(picked)
+        ? picked
+        : typeof picked === "string"
+          ? isMockApi
+            ? picked.split(/[\r\n,，]+/)
+            : [picked]
+          : [];
+      if (rawPaths.length > 0) {
+        appendAdditionalDirs(rawPaths);
+      }
+    } catch (error) {
+      reportError(error);
+    }
+  }
+
+  function removeAdditionalDir(target: string) {
+    if (busy) return;
+    setAdditionalPaths((prev) => prev.filter((item) => item !== target));
   }
 
   function handleProviderChange(nextProvider: string) {
@@ -354,6 +475,7 @@ export function WorkspaceRowMenu({
               ? false
               : null
           : null,
+        ...(additionalPathsChanged ? { additionalPaths } : {}),
       };
       await updateWorkspace(workspace.id, patch);
       setDialog(null);
@@ -529,11 +651,65 @@ export function WorkspaceRowMenu({
           <Dialog.Description>
             {t("sidebar.workspace.editDesc")}
           </Dialog.Description>
-          <div className="workspace-dialog-path" title={workspace.path}>
-            {workspace.sshHostId
-              ? `${hostName} · ${workspace.path}`
-              : workspace.path}
-          </div>
+          <section
+            className="workspace-dirs-section"
+            aria-label={t("sidebar.workspace.directories")}
+          >
+            <div className="workspace-dirs-header">
+              <span>{t("sidebar.workspace.directories")}</span>
+              <Button
+                type="button"
+                className="workspace-dirs-add-btn"
+                disabled={busy}
+                onClick={() => void handleAddAdditionalDirs()}
+              >
+                <FolderPlus size={13} aria-hidden="true" />
+                <span>{t("sidebar.workspace.addAdditionalDir")}</span>
+              </Button>
+            </div>
+            <div className="workspace-dir-list">
+              <div className="workspace-dir-row" data-primary="true">
+                <span className="workspace-dir-badge">
+                  {t("sidebar.workspace.primaryDirBadge")}
+                </span>
+                <span className="workspace-dir-path" title={workspace.path}>
+                  {workspace.sshHostId
+                    ? `${hostName} · ${workspace.path}`
+                    : workspace.path}
+                </span>
+              </div>
+              {additionalPaths.map((dirPath) => (
+                <div key={dirPath} className="workspace-dir-row">
+                  <span className="workspace-dir-badge" data-secondary="true">
+                    {t("sidebar.workspace.additionalDirBadge")}
+                  </span>
+                  <span className="workspace-dir-path" title={dirPath}>
+                    {dirPath}
+                  </span>
+                  <IconButton
+                    label={t("sidebar.workspace.removeAdditionalDirAria", {
+                      path: dirPath,
+                    })}
+                    className="workspace-dir-remove"
+                    disabled={busy}
+                    onClick={() => removeAdditionalDir(dirPath)}
+                  >
+                    <X size={13} aria-hidden="true" />
+                  </IconButton>
+                </div>
+              ))}
+            </div>
+            <p className="workspace-edit-hint">
+              {t("sidebar.workspace.directoriesHint")}
+            </p>
+            {activeTaskCount > 0 && additionalPathsChanged && (
+              <p className="workspace-dirs-running-note" role="status">
+                {t("sidebar.workspace.additionalDirsRunningHint", {
+                  count: activeTaskCount,
+                })}
+              </p>
+            )}
+          </section>
           <form
             className="workspace-edit-form"
             onSubmit={(event) => {
@@ -718,6 +894,18 @@ export function WorkspaceRowMenu({
           </form>
         </Dialog.Content>
       </Dialog.Root>
+
+      {workspace.sshHostId && (
+        <RemoteDirPickerDialog
+          open={remotePickerOpen}
+          onOpenChange={setRemotePickerOpen}
+          hostId={workspace.sshHostId}
+          hostName={hostName || workspace.sshHostId}
+          initialPath={workspace.path}
+          existingPaths={[workspace.path, ...additionalPaths]}
+          onConfirm={(picked) => appendAdditionalDirs(picked)}
+        />
+      )}
 
       <Dialog.Root
         open={dialog === "remove"}

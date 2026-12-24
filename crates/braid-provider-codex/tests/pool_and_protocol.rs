@@ -25,6 +25,7 @@ fn make_spec(task_id: &str, cwd: &Path, policy: ApprovalPolicy, raw_log: PathBuf
     SessionSpec {
         task_id: task_id.into(),
         cwd: cwd.to_path_buf(),
+        additional_dirs: Vec::new(),
         model: Some("codex/gpt-6-luna".into()),
         mode: None,
         effort: Some(Effort::Low),

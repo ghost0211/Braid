@@ -593,6 +593,7 @@ endLocal & goto #_undefined_# 2>NUL || title %COMSPEC% & "%_prog%"  "%dp0%\node_
         let spec = SessionSpec {
             task_id: "t-1".into(),
             cwd: dir.path().to_path_buf(),
+            additional_dirs: Vec::new(),
             model: None,
             mode: Some("read-only".into()),
             effort: None,
@@ -678,6 +679,7 @@ endLocal & goto #_undefined_# 2>NUL || title %COMSPEC% & "%_prog%"  "%dp0%\node_
         let spec = SessionSpec {
             task_id: "t-remote".into(),
             cwd: PathBuf::from("/home/alice/项目 ' repo"),
+            additional_dirs: Vec::new(),
             model: None,
             mode: Some("default".into()),
             effort: None,
@@ -735,6 +737,7 @@ endLocal & goto #_undefined_# 2>NUL || title %COMSPEC% & "%_prog%"  "%dp0%\node_
         // Reject invalid remote cwd (relative / traversal).
         let bad_spec = SessionSpec {
             cwd: PathBuf::from("/home/alice/../etc"),
+            additional_dirs: Vec::new(),
             ..spec
         };
         let err = build_session_spawn_options(
@@ -756,6 +759,7 @@ endLocal & goto #_undefined_# 2>NUL || title %COMSPEC% & "%_prog%"  "%dp0%\node_
         let spec = SessionSpec {
             task_id: "t-fork".into(),
             cwd: dir.path().to_path_buf(),
+            additional_dirs: Vec::new(),
             model: None,
             mode: Some("default".into()),
             effort: None,
@@ -806,6 +810,7 @@ endLocal & goto #_undefined_# 2>NUL || title %COMSPEC% & "%_prog%"  "%dp0%\node_
         let remote_cfg = PiConfig::new().with_ssh(ssh);
         let remote_spec = SessionSpec {
             cwd: PathBuf::from("/home/alice/repo"),
+            additional_dirs: Vec::new(),
             ..spec
         };
         let remote_opts = build_fork_spawn_options(

@@ -32,6 +32,7 @@ fn make_spec(task_id: &str, cwd: &Path, raw_log_path: PathBuf) -> SessionSpec {
     SessionSpec {
         task_id: task_id.into(),
         cwd: cwd.to_path_buf(),
+        additional_dirs: Vec::new(),
         model: None,
         mode: None,
         effort: None,

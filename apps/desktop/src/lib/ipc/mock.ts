@@ -3715,6 +3715,36 @@ export function createMockApi(options?: MockApiOptions): BraidApi {
           delete ws.defaultUseWorktree;
         }
       }
+      if (
+        "additionalPaths" in patch &&
+        patch.additionalPaths !== undefined &&
+        patch.additionalPaths !== null
+      ) {
+        const normalizeDir = (raw: string) => {
+          const replaced = raw.trim().replace(/\\/g, "/");
+          const stripped =
+            replaced.length > 1 ? replaced.replace(/\/+$/, "") : replaced;
+          return !ws.sshHostId && /^[A-Za-z]:\//.test(stripped)
+            ? stripped.toLowerCase()
+            : stripped;
+        };
+        const primaryKey = normalizeDir(ws.path);
+        const seen = new Set<string>([primaryKey]);
+        const nextAdditional: string[] = [];
+        for (const raw of patch.additionalPaths) {
+          const trimmed = raw.trim();
+          if (!trimmed) continue;
+          const key = normalizeDir(trimmed);
+          if (seen.has(key)) continue;
+          seen.add(key);
+          nextAdditional.push(trimmed);
+        }
+        if (nextAdditional.length > 0) {
+          ws.additionalPaths = nextAdditional;
+        } else {
+          delete ws.additionalPaths;
+        }
+      }
       return structuredClone(ws);
     },
 
@@ -5285,8 +5315,24 @@ export function createMockApi(options?: MockApiOptions): BraidApi {
     },
 
     fileRead: async (taskId, path): Promise<FileReadResult> => {
-      requireTask(taskId);
-      if (isUnsafeRelativePath(path)) {
+      const task = requireTask(taskId);
+      const ws = workspaces.get(task.workspaceId);
+      const normForMatch = (raw: string) => {
+        const s = raw.trim().replace(/\\/g, "/").replace(/\/+$/, "");
+        return /^[A-Za-z]:\//.test(s) ? s.toLowerCase() : s;
+      };
+      const candidateKey = normForMatch(path);
+      const inAdditionalDir =
+        Boolean(ws?.additionalPaths?.length) &&
+        !path.split(/[\\/]/).includes("..") &&
+        ws?.additionalPaths?.some((dir) => {
+          const rootKey = normForMatch(dir);
+          return (
+            rootKey.length > 0 &&
+            (candidateKey === rootKey || candidateKey.startsWith(`${rootKey}/`))
+          );
+        });
+      if (!inAdditionalDir && isUnsafeRelativePath(path)) {
         throw makeError("invalid_path", `Path escapes workspace: '${path}'`);
       }
       const normalized = normalizePath(path);
