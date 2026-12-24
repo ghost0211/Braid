@@ -17,9 +17,10 @@ use braid_protocol::{
     QuestionReplyMode, RemoteDirEntry, ScheduleNotifyMode, ScheduleRepeatKind, ScheduledTask,
     ScheduledTaskRun, SearchHit, Settings, SettingsEnvOverrides, SlashCommand, SshHostConfig,
     SshTestResult, StopReason, TaskEvent, TaskEventEnvelope, TaskEventsTailPage, TaskFilter,
-    TaskId, TaskParent, TaskParentKind, TaskPatch, TaskSnapshot, TaskStatus, TerminalId, Theme,
-    TokenUsage, ToolKind, ToolOutput, ToolStatus, TurnId, UpdateSchedulePatch, UsageItem,
-    Workspace, WorkspaceId, WorkspaceOpenTarget, WorkspacePatch, WorktreeInfo, WorktreePruneResult,
+    TaskId, TaskParent, TaskParentKind, TaskPatch, TaskSnapshot, TaskStatus, TaskTurnSummary,
+    TerminalId, Theme, TokenUsage, ToolKind, ToolOutput, ToolStatus, TurnId, UpdateSchedulePatch,
+    UsageItem, Workspace, WorkspaceId, WorkspaceOpenTarget, WorkspacePatch, WorktreeInfo,
+    WorktreePruneResult,
 };
 use ts_rs::{Config, TS};
 
@@ -153,6 +154,7 @@ fn generate(out_dir: &Path) -> Result<(), Box<dyn Error>> {
         TaskEvent,
         TaskEventEnvelope,
         TaskEventsTailPage,
+        TaskTurnSummary,
         TaskFilter,
         TaskParent,
         TaskParentKind,

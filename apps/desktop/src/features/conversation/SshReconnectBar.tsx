@@ -21,33 +21,69 @@ export function resolveTaskSshHostId(
   return match?.[1] ?? null;
 }
 
+export interface UseSshReconnectMonitorOptions {
+  /** Active task ID (resets transient probe state when switching tasks). */
+  taskId: string | undefined;
+  /** SSH host ID owned by the active task (`null` for local tasks — banner never shows). */
+  taskHostId: string | null;
+  /** Optional enabled SSH hosts to silently re-probe on `online` / sleep-wake recovery. */
+  wakeupHostIds?: readonly string[];
+  /** Whether the active remote task's provider is currently in an explicit `"error"` state. */
+  providerErrored?: boolean;
+}
+
 export interface SshReconnectMonitor {
   /** Whether the disconnected SSH status bar should be shown for this task. */
   visible: boolean;
   /** True while a manual reconnect probe is in flight. */
   reconnecting: boolean;
-  /** Immediately re-probes configured SSH hosts (also cancels pending debounce). */
+  /** Immediately re-probes the active task's SSH host (also cancels pending debounce). */
   reconnectNow: () => Promise<void>;
 }
 
+function readNavigatorOffline(): boolean {
+  return typeof navigator !== "undefined" && navigator.onLine === false;
+}
+
 /**
- * Listens for browser `online` and long-background `visibilitychange` wakeups and
+ * Listens for browser `offline`/`online` and long-background `visibilitychange` wakeups and
  * silently re-probes configured SSH hosts with a 3s debounce. Never polls periodically.
+ *
+ * Visibility rules:
+ * - Never shows for local tasks (`taskHostId === null`), even when SSH hosts exist in Settings.
+ * - Never shows solely because a session entered normal idle hibernation (`status === "disconnected"`),
+ *   since the composer already shows the hibernation notice and auto-resumes on the next message.
+ * - Shows for an SSH task only on actual connectivity loss (`offline`, failed reachability probe
+ *   for `taskHostId`, or the remote task's provider reporting `"error"`).
  */
-export function useSshReconnectMonitor(
-  taskId: string | undefined,
-  hostIds: readonly string[],
-  disconnected: boolean,
-): SshReconnectMonitor {
-  const hostKey = hostIds.join("\u0000");
-  const hosts = useMemo(
-    () => (hostKey ? hostKey.split("\u0000").filter(Boolean) : []),
-    [hostKey],
+export function useSshReconnectMonitor({
+  taskId,
+  taskHostId,
+  wakeupHostIds = [],
+  providerErrored = false,
+}: UseSshReconnectMonitorOptions): SshReconnectMonitor {
+  const wakeupKey = useMemo(() => {
+    const ids = new Set<string>();
+    if (taskHostId) ids.add(taskHostId);
+    for (const id of wakeupHostIds) {
+      if (id) ids.add(id);
+    }
+    return [...ids].join("\u0000");
+  }, [taskHostId, wakeupHostIds]);
+  const wakeupHosts = useMemo(
+    () => (wakeupKey ? wakeupKey.split("\u0000").filter(Boolean) : []),
+    [wakeupKey],
   );
-  const hostsRef = useRef(hosts);
-  hostsRef.current = hosts;
+  const taskHostIdRef = useRef(taskHostId);
+  taskHostIdRef.current = taskHostId;
+  const wakeupHostsRef = useRef(wakeupHosts);
+  wakeupHostsRef.current = wakeupHosts;
+
+  const [networkOffline, setNetworkOffline] = useState(readNavigatorOffline);
+  const [probeFailed, setProbeFailed] = useState(false);
   const [reconnecting, setReconnecting] = useState(false);
   const [recovered, setRecovered] = useState(false);
+  const prevProviderErroredRef = useRef(providerErrored);
   const hiddenAtRef = useRef<number | null>(null);
   const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const mountedRef = useRef(true);
@@ -61,32 +97,53 @@ export function useSshReconnectMonitor(
 
   useEffect(() => {
     void taskId;
+    void taskHostId;
+    setProbeFailed(false);
     setRecovered(false);
-  }, [taskId]);
+  }, [taskId, taskHostId]);
 
   useEffect(() => {
-    if (!disconnected) setRecovered(false);
-  }, [disconnected]);
+    const wasErrored = prevProviderErroredRef.current;
+    prevProviderErroredRef.current = providerErrored;
+    if (!providerErrored || (!wasErrored && providerErrored)) {
+      setRecovered(false);
+    }
+  }, [providerErrored]);
 
   const runProbe = useCallback(async (silent: boolean): Promise<boolean> => {
-    const targets = hostsRef.current;
+    const currentTaskHost = taskHostIdRef.current;
+    const targets = silent
+      ? wakeupHostsRef.current
+      : currentTaskHost
+        ? [currentTaskHost]
+        : [];
     if (targets.length === 0) return false;
     if (!silent && mountedRef.current) setReconnecting(true);
-    let allReachable = true;
+    let taskHostReachable: boolean | null = null;
     try {
       for (const hostId of targets) {
+        let reachable = false;
         try {
           const result = await api.sshHostReconnect(hostId);
-          if (!result.reachable) allReachable = false;
+          reachable = result.reachable;
         } catch {
-          allReachable = false;
+          reachable = false;
+        }
+        if (hostId === currentTaskHost) {
+          taskHostReachable = reachable;
         }
       }
     } finally {
       if (!silent && mountedRef.current) setReconnecting(false);
     }
-    if (mountedRef.current) setRecovered(allReachable);
-    return allReachable;
+    if (mountedRef.current && taskHostReachable !== null) {
+      setProbeFailed(!taskHostReachable);
+      setRecovered(taskHostReachable);
+      if (taskHostReachable) {
+        setNetworkOffline(false);
+      }
+    }
+    return taskHostReachable ?? true;
   }, []);
 
   const scheduleProbe = useCallback(() => {
@@ -98,8 +155,19 @@ export function useSshReconnectMonitor(
   }, [runProbe]);
 
   useEffect(() => {
-    if (!hostKey) return;
-    const onOnline = () => scheduleProbe();
+    if (!wakeupKey) return;
+    const onOffline = () => {
+      setNetworkOffline(true);
+      setRecovered(false);
+      if (timerRef.current !== null) {
+        clearTimeout(timerRef.current);
+        timerRef.current = null;
+      }
+    };
+    const onOnline = () => {
+      setNetworkOffline(false);
+      scheduleProbe();
+    };
     const onVisibilityChange = () => {
       if (document.visibilityState === "hidden") {
         hiddenAtRef.current = Date.now();
@@ -111,9 +179,11 @@ export function useSshReconnectMonitor(
         scheduleProbe();
       }
     };
+    window.addEventListener("offline", onOffline);
     window.addEventListener("online", onOnline);
     document.addEventListener("visibilitychange", onVisibilityChange);
     return () => {
+      window.removeEventListener("offline", onOffline);
       window.removeEventListener("online", onOnline);
       document.removeEventListener("visibilitychange", onVisibilityChange);
       if (timerRef.current !== null) {
@@ -121,7 +191,7 @@ export function useSshReconnectMonitor(
         timerRef.current = null;
       }
     };
-  }, [hostKey, scheduleProbe]);
+  }, [wakeupKey, scheduleProbe]);
 
   const reconnectNow = useCallback(async () => {
     if (timerRef.current !== null) {
@@ -132,7 +202,9 @@ export function useSshReconnectMonitor(
   }, [runProbe]);
 
   return {
-    visible: Boolean(hostKey) && disconnected && !recovered,
+    visible:
+      Boolean(taskHostId) &&
+      (networkOffline || probeFailed || (providerErrored && !recovered)),
     reconnecting,
     reconnectNow,
   };

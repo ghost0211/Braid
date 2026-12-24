@@ -38,6 +38,7 @@ import {
 } from "../../stores/workspaces";
 import { Composer } from "../composer/Composer";
 import { useProviderConfigsStore } from "../settings/provider-meta";
+import { ConversationHeader } from "./ConversationHeader";
 import {
   detectContinuation,
   detectQuotaHandoff,
@@ -718,19 +719,23 @@ describe("Composer banners and HandoffDialog presets", () => {
     });
     const handoffSpy = vi.spyOn(api, "taskHandoff").mockResolvedValue(child);
 
-    const { unmount } = render(
+    render(
       <TooltipProvider>
+        <ConversationHeader />
         <Composer />
         <ToastViewport />
       </TooltipProvider>,
     );
 
-    const banner = await screen.findByTestId("continuation-banner");
-    expect(banner.textContent).toContain("上下文已用 82%");
+    // Long sessions stay clean above the composer (no persistent continuation banner).
+    expect(screen.queryByTestId("continuation-banner")).toBeNull();
 
-    // Click "一键总结续开" -> opens HandoffDialog locked to original provider (claude) with "· 续" title.
+    // "一键总结续开" lives in the header "..." overflow menu and opens HandoffDialog in continue mode.
+    const moreBtn = screen.getByRole("button", { name: "更多任务操作" });
+    fireEvent.pointerDown(moreBtn, { button: 0, ctrlKey: false });
+    fireEvent.click(moreBtn);
     fireEvent.click(
-      within(banner).getByRole("button", { name: "一键总结续开" }),
+      await screen.findByRole("menuitem", { name: "一键总结续开" }),
     );
     const dialog = within(
       await screen.findByRole("dialog", { name: "总结要点并续开会话" }),
@@ -769,30 +774,6 @@ describe("Composer banners and HandoffDialog presets", () => {
         worktreeMode: "reuse",
       }),
     );
-
-    // Remount and dismiss -> banner disappears and stays hidden across remount.
-    unmount();
-    useUiStore.getState().selectTask(task.id);
-    const view = render(
-      <TooltipProvider>
-        <Composer />
-      </TooltipProvider>,
-    );
-    fireEvent.click(
-      within(await screen.findByTestId("continuation-banner")).getByRole(
-        "button",
-        { name: "暂不提示" },
-      ),
-    );
-    expect(screen.queryByTestId("continuation-banner")).toBeNull();
-    view.unmount();
-
-    render(
-      <TooltipProvider>
-        <Composer />
-      </TooltipProvider>,
-    );
-    expect(screen.queryByTestId("continuation-banner")).toBeNull();
   });
 
   test("QuotaHandoffBanner prioritizes over ContinuationBanner on -32003, opens pre-filled HandoffDialog, and falls back after dismiss", async () => {
@@ -863,7 +844,7 @@ describe("Composer banners and HandoffDialog presets", () => {
     fireEvent.click(dialog.getByRole("button", { name: "取消" }));
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
 
-    // Dismissing quota banner stops nagging for that alert; switching to idle reveals ContinuationBanner.
+    // Dismissing quota banner clears the composer tray cleanly (no fallback continuation banner).
     fireEvent.click(
       within(quotaBanner).getByRole("button", { name: "关闭限额转交提示" }),
     );
@@ -874,7 +855,7 @@ describe("Composer banners and HandoffDialog presets", () => {
         tasks: [{ ...task, status: "idle" }],
       });
     });
-    expect(await screen.findByTestId("continuation-banner")).toBeTruthy();
+    expect(screen.queryByTestId("continuation-banner")).toBeNull();
   });
 
   test("does not trigger QuotaHandoffBanner when a previous quota error was followed by a successful turn", async () => {

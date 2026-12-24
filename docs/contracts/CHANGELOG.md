@@ -683,3 +683,13 @@
   - `background.{app,sidebar,conversation}.asset` 扩展放行本地 `.webm`（严格校验 EBML 头 `\x1A\x45\xDF\xA3`）与 `.mp4`（严格校验 ISO BMFF `ftyp` 盒字节 `4..8 == b"ftyp"`），单个视频 `<= 15 MiB`、总皮肤包保持 `<= 25 MiB`，严禁外链与流媒体清单。
   - 清单前向兼容预处理器对未知未来 `sceneEffects[].kind` 记录 `tracing::warn!` 并优雅跳过，同时严格拦截越界坐标、非法颜色、数量超限与伪造视频文件头。
 - **影响的工作包**：WP-142、`crates/braid-protocol/src/{skins.rs, bin/export-types.rs}`、`packages/protocol-ts`、`crates/braid-core/src/{skins.rs, skin_store.rs}`、前端 `stores/skins.ts`、`features/skins/**`、`i18n/{zh-CN,en}.ts`、`scripts/build-skin-marketplace.mjs` 与官方市场 5 套活场景皮肤。均为向后兼容追加。
+
+## v1.56 · 2026-12-24 · 尾部历史分页完整轮次索引（兼容追加）
+
+依据 `02-architecture.md` 第 10 节流程，在 `TaskEventsTailPage` 末尾追加可选可空字段 `turnSummaries`，不修改任何既有命令签名或事件格式，零 SQLite 表结构迁移、零新增第三方依赖。
+
+- **动机**：超大历史会话启用尾部 250 事件分页后，单轮带多次工具调用的流式回复可能包含上百条事件，导致左侧快速定位时间轴在首次打开时仅能看到最近 2–5 个圆点，历史日期胶囊缺失。首次尾部拉取（`before_seq == None`）同步返回全量轻量化轮次索引（仅含 `seq`、`turnId`、`ts`、单行截断文本预览与 `hasImage` 标志，不传输任何 Base64 图片字节），既保留尾部分页首屏秒开与低内存优势，又让时间轴立即展示全部历史日期与轮次，点击任意未加载轮次时自动按需补齐并精准跳转。
+- **新增与扩展 DTO（`crates/braid-protocol/src/ipc.rs` → `@braid/protocol-ts`）**：
+  - 新增 `TaskTurnSummary { seq: number, turnId: TurnId, ts: number, preview: string, hasImage: boolean }`。
+  - `TaskEventsTailPage` 末尾追加可选可空字段 `turnSummaries?: TaskTurnSummary[] | null`（仅首次拉取填充，向前翻页省略）。
+- **影响范围**：`braid-protocol` / `@braid/protocol-ts`、`braid-store`（`events.rs`）、前端 `lib/ipc/mock.ts`、`stores/transcript.ts`、`features/conversation/{turn-timeline.ts, ConversationView.tsx}`。均为向后兼容追加。

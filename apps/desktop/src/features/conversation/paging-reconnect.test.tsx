@@ -1,4 +1,6 @@
 import type {
+  ProviderInfo,
+  SshHostConfig,
   Task,
   TaskEventEnvelope,
   TaskEventsTailPage,
@@ -14,6 +16,7 @@ import {
 } from "@testing-library/react";
 import { afterEach, describe, expect, test, vi } from "vitest";
 import { api } from "../../lib/ipc";
+import { useProvidersStore } from "../../stores/providers";
 import { useSshHostsStore } from "../../stores/ssh-hosts";
 import { useTasksStore } from "../../stores/tasks";
 import { useTranscriptStore } from "../../stores/transcript";
@@ -29,6 +32,49 @@ const visibilityDescriptor = Object.getOwnPropertyDescriptor(
   Document.prototype,
   "visibilityState",
 );
+
+function makeSshHost(id: string, name: string): SshHostConfig {
+  return {
+    id,
+    name,
+    host: "10.0.0.2",
+    port: 22,
+    user: "dev",
+    identityFile: null,
+    extraSshArgs: [],
+    defaultRemoteRoot: "/home/dev",
+    agyCommand: null,
+    codexCommand: null,
+    opencodeCommand: null,
+    piCommand: null,
+    claudeCommand: null,
+    enabled: true,
+  };
+}
+
+function makeProvider(
+  id: string,
+  status: ProviderInfo["status"],
+  statusDetail: string | null = null,
+): ProviderInfo {
+  return {
+    id,
+    displayName: id,
+    status,
+    version: status === "ready" ? "0.180.0" : null,
+    executable: status === "ready" ? "codex" : null,
+    capabilities: {
+      loadSession: true,
+      setModel: true,
+      setMode: true,
+      images: true,
+      slashCommands: true,
+      plan: true,
+      usage: false,
+    },
+    statusDetail,
+  };
+}
 
 function makeWorkspace(id: string, sshHostId: string | null = null): Workspace {
   return {
@@ -132,6 +178,7 @@ afterEach(() => {
   }
   useTasksStore.setState({ tasks: [], ready: true });
   useTranscriptStore.setState({ tasks: {} });
+  useProvidersStore.setState({ providers: [] });
   useSshHostsStore.setState({ hosts: [] });
   useUiStore.setState({ view: "main", selectedTaskId: null });
 });
@@ -266,7 +313,166 @@ describe("WP-140 tail paging and SSH reconnect", () => {
     });
   });
 
-  test("shows the SSH disconnect bar and hides it after manual reconnect succeeds", async () => {
+  test("renders full timeline day pills and dots from turnSummaries on initial tail fetch and loads earlier turns on click", async () => {
+    const taskId = "task-timeline-paged";
+    const workspace = makeWorkspace("ws-timeline");
+    const day1 = Date.UTC(2026, 11, 21, 10, 0, 0);
+    const day2 = Date.UTC(2026, 11, 23, 14, 0, 0);
+    const events: TaskEventEnvelope[] = [];
+    let seq = 0;
+    const addTurn = (turnNum: number, ts: number) => {
+      const turnId = `turn-${turnNum}`;
+      seq += 1;
+      events.push({
+        taskId,
+        seq,
+        ts,
+        turnId,
+        event: {
+          type: "turnStarted",
+          turnId,
+          content: [{ text: { text: `历史提问 ${turnNum}` } }],
+        },
+      });
+      // Pad with 90 streaming deltas so 250 tail events only cover the last ~2 turns.
+      for (let d = 1; d <= 90; d += 1) {
+        seq += 1;
+        events.push({
+          taskId,
+          seq,
+          ts: ts + d,
+          turnId,
+          event: {
+            type: "messageDelta",
+            itemId: `msg-${turnNum}`,
+            text: `片段${d} `,
+          },
+        });
+      }
+    };
+    addTurn(1, day1);
+    addTurn(2, day1 + 60_000);
+    addTurn(3, day2);
+    addTurn(4, day2 + 60_000);
+    addTurn(5, day2 + 120_000);
+
+    const turnSummaries = events
+      .filter((env) => env.event.type === "turnStarted")
+      .map((env) => ({
+        seq: env.seq,
+        turnId: env.turnId ?? `seq-${env.seq}`,
+        ts: env.ts,
+        preview:
+          env.event.type === "turnStarted" && "text" in env.event.content[0]
+            ? env.event.content[0].text.text
+            : "",
+        hasImage: false,
+      }));
+
+    vi.spyOn(api, "taskEventsTail").mockImplementation(
+      async (_id, beforeSeq, limit) => {
+        const page = tailPage(events, beforeSeq, limit);
+        return {
+          ...page,
+          turnSummaries: beforeSeq == null ? turnSummaries : null,
+        };
+      },
+    );
+
+    const task = makeTask({
+      id: taskId,
+      workspaceId: workspace.id,
+      lastEventSeq: seq,
+    });
+    useTasksStore.setState({ tasks: [task], ready: true });
+    useWorkspacesStore.setState({ workspaces: [workspace] });
+    useUiStore.setState({ view: "main", selectedTaskId: taskId });
+    useTranscriptStore.setState({ tasks: {} });
+
+    render(<ConversationView taskId={taskId} />);
+
+    // Even though only the last 250 events (~2 turns) are hydrated initially,
+    // the rail shows the earlier day pill AND all 3 dots from day 2 immediately.
+    const rail = await screen.findByRole("navigation", {
+      name: "对话轮次快速跳转",
+    });
+    const dayPill = rail.querySelector<HTMLButtonElement>(
+      'button[data-kind="dayPill"]',
+    );
+    const day2Dots = rail.querySelectorAll<HTMLButtonElement>(
+      'button[data-kind="dot"]',
+    );
+    expect(dayPill).toBeTruthy();
+    expect(day2Dots).toHaveLength(3);
+    expect(useTranscriptStore.getState().tasks[taskId]?.hasMore).toBe(true);
+
+    // Clicking the earlier day pill automatically hydrates back to turn 1 in one batch.
+    if (!dayPill) throw new Error("expected dayPill");
+    fireEvent.click(dayPill);
+    await waitFor(() => {
+      const state = useTranscriptStore.getState().tasks[taskId];
+      expect(state?.earliestSeq).toBe(1);
+      expect(state?.hasMore).toBe(false);
+    });
+  });
+
+  test("never shows the SSH disconnect bar for idle-hibernated local or healthy SSH sessions", async () => {
+    const localWs = makeWorkspace("ws-local", null);
+    const localTask = makeTask({
+      id: "task-local-hibernated",
+      workspaceId: localWs.id,
+      provider: "agy",
+      status: "disconnected",
+    });
+    const sshWs = makeWorkspace("ws-ssh-idle", "devbox");
+    const sshTask = makeTask({
+      id: "task-ssh-hibernated",
+      workspaceId: sshWs.id,
+      provider: "ssh:devbox:codex",
+      status: "disconnected",
+    });
+    const { createTranscriptState } = await import("../../stores/transcript");
+    useWorkspacesStore.setState({ workspaces: [localWs, sshWs] });
+    useTasksStore.setState({ tasks: [localTask, sshTask], ready: true });
+    useSshHostsStore.setState({
+      hosts: [makeSshHost("devbox", "Devbox")],
+    });
+    useProvidersStore.setState({
+      providers: [makeProvider("ssh:devbox:codex", "ready")],
+    });
+    useTranscriptStore.setState({
+      tasks: {
+        [localTask.id]: {
+          ...createTranscriptState(localTask.id),
+          ready: true,
+        },
+        [sshTask.id]: {
+          ...createTranscriptState(sshTask.id),
+          ready: true,
+        },
+      },
+    });
+
+    // Local hibernated task must never show SSH disconnect bar even with configured SSH hosts.
+    useUiStore.setState({ view: "main", selectedTaskId: localTask.id });
+    const { rerender } = render(<ConversationView taskId={localTask.id} />);
+    expect(screen.queryByTestId("ssh-reconnect-bar")).toBeNull();
+    // Even if browser goes offline, a local task never shows SSH disconnect bar.
+    act(() => {
+      window.dispatchEvent(new Event("offline"));
+    });
+    expect(screen.queryByTestId("ssh-reconnect-bar")).toBeNull();
+    act(() => {
+      window.dispatchEvent(new Event("online"));
+    });
+
+    // Healthy SSH task that merely hibernated after 30m idle also must not show the SSH disconnect bar.
+    useUiStore.setState({ view: "main", selectedTaskId: sshTask.id });
+    rerender(<ConversationView taskId={sshTask.id} />);
+    expect(screen.queryByTestId("ssh-reconnect-bar")).toBeNull();
+  });
+
+  test("shows the SSH disconnect bar on real SSH error/offline and hides it after manual reconnect succeeds", async () => {
     const taskId = "task-ssh-manual";
     const workspace = makeWorkspace("ws-ssh", "devbox");
     const task = makeTask({
@@ -290,6 +496,17 @@ describe("WP-140 tail paging and SSH reconnect", () => {
     });
     useTasksStore.setState({ tasks: [task], ready: true });
     useWorkspacesStore.setState({ workspaces: [workspace] });
+    useSshHostsStore.setState({
+      hosts: [
+        makeSshHost("devbox", "Devbox"),
+        makeSshHost("offline-other", "Offline Other"),
+      ],
+    });
+    useProvidersStore.setState({
+      providers: [
+        makeProvider("ssh:devbox:codex", "error", "ssh: connection timed out"),
+      ],
+    });
     useUiStore.setState({ view: "main", selectedTaskId: taskId });
     useTranscriptStore.setState({
       tasks: {
@@ -307,8 +524,10 @@ describe("WP-140 tail paging and SSH reconnect", () => {
     expect(bar.textContent).toContain("SSH 连接已断开");
     expect(screen.getByRole("button", { name: "立即重连" })).toBeTruthy();
 
+    // Manual reconnect probes strictly the active task's host (never blocked by unrelated hosts).
     fireEvent.click(screen.getByRole("button", { name: "立即重连" }));
     await waitFor(() => {
+      expect(reconnect).toHaveBeenCalledTimes(1);
       expect(reconnect).toHaveBeenCalledWith("devbox");
     });
     await waitFor(() => {
@@ -316,7 +535,7 @@ describe("WP-140 tail paging and SSH reconnect", () => {
     });
   });
 
-  test("online and long background wakeups debounce one silent SSH reconnect probe", async () => {
+  test("online and long background wakeups debounce one silent SSH reconnect probe and surface banner if unreachable", async () => {
     vi.useFakeTimers();
     setVisibilityState("visible");
     const taskId = "task-ssh-auto";
@@ -349,8 +568,14 @@ describe("WP-140 tail paging and SSH reconnect", () => {
     });
 
     render(<ConversationView taskId={taskId} />);
+    expect(screen.queryByTestId("ssh-reconnect-bar")).toBeNull();
 
-    // Multiple online events in the debounce window collapse into one probe.
+    // Going offline shows the bar; multiple online events collapse into one debounced silent probe.
+    act(() => {
+      window.dispatchEvent(new Event("offline"));
+    });
+    expect(screen.getByTestId("ssh-reconnect-bar")).toBeTruthy();
+
     act(() => {
       window.dispatchEvent(new Event("online"));
       window.dispatchEvent(new Event("online"));
@@ -386,7 +611,19 @@ describe("WP-140 tail paging and SSH reconnect", () => {
     });
     expect(reconnect).not.toHaveBeenCalled();
 
-    // A sleep-like hidden period (>= 60s) schedules one debounced probe on return.
+    // A sleep-like hidden period (>= 60s) whose silent probe fails surfaces the reconnect bar.
+    reconnect.mockResolvedValueOnce({
+      reachable: false,
+      os: null,
+      remoteHome: null,
+      gitVersion: null,
+      agyVersion: null,
+      codexVersion: null,
+      opencodeVersion: null,
+      piVersion: null,
+      claudeVersion: null,
+      error: "Connection timed out",
+    });
     act(() => {
       setVisibilityState("hidden");
       fireEvent(document, new Event("visibilitychange"));
@@ -401,5 +638,9 @@ describe("WP-140 tail paging and SSH reconnect", () => {
     });
     expect(reconnect).toHaveBeenCalledTimes(1);
     expect(reconnect).toHaveBeenCalledWith("devbox");
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(screen.getByTestId("ssh-reconnect-bar")).toBeTruthy();
   });
 });

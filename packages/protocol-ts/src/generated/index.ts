@@ -171,6 +171,7 @@ export type { TaskParent } from "./TaskParent.js";
 export type { TaskParentKind } from "./TaskParentKind.js";
 export type { TaskPatch } from "./TaskPatch.js";
 export type { TaskStatus } from "./TaskStatus.js";
+export type { TaskTurnSummary } from "./TaskTurnSummary.js";
 export type { Theme } from "./Theme.js";
 export type { TokenUsage } from "./TokenUsage.js";
 export type { ToolKind } from "./ToolKind.js";

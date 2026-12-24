@@ -1,5 +1,6 @@
 use braid_protocol::{
-    ContentBlock, Task, TaskEvent, TaskEventEnvelope, TaskEventsTailPage, TaskStatus, TurnId,
+    ContentBlock, Task, TaskEvent, TaskEventEnvelope, TaskEventsTailPage, TaskStatus,
+    TaskTurnSummary, TurnId,
 };
 use rusqlite::{OptionalExtension, TransactionBehavior, params};
 
@@ -524,7 +525,9 @@ impl Events<'_> {
     /// Returns up to `limit` latest events before `before_seq` (exclusive), in ascending order.
     ///
     /// Uses the `(task_id, seq)` primary key index in descending order and fetches one
-    /// extra row to report `has_more` without a second query.
+    /// extra row to report `has_more` without a second query. On initial tail fetches
+    /// (`before_seq.is_none()`), also queries lightweight `turnStarted` summaries so the
+    /// frontend timeline rail displays all historical turns without hydrating older events.
     pub async fn tail(
         &self,
         task_id: &str,
@@ -536,11 +539,13 @@ impl Events<'_> {
                 events: Vec::new(),
                 has_more: false,
                 earliest_seq: None,
+                turn_summaries: None,
             });
         }
         let task_id = task_id.to_owned();
         let fetch = limit.saturating_add(1).min(i64::MAX as usize) as i64;
         let before = before_seq.map(|seq| seq.min(MAX_SEQUENCE) as i64);
+        let include_turn_summaries = before.is_none();
         self.0
             .run(move |db| {
                 let mut statement = db.prepare_cached(
@@ -565,10 +570,43 @@ impl Events<'_> {
                 }
                 events.reverse();
                 let earliest_seq = events.first().map(|event| event.seq);
+                let turn_summaries = if include_turn_summaries {
+                    let mut turn_stmt = db.prepare_cached(
+                        "SELECT seq, ts, turn_id, payload FROM events
+                         WHERE task_id = ?1 AND type = 'turnStarted'
+                         ORDER BY seq ASC",
+                    )?;
+                    let mut turn_rows = turn_stmt.query([&task_id])?;
+                    let mut summaries = Vec::new();
+                    while let Some(row) = turn_rows.next()? {
+                        let seq: u64 = row.get("seq")?;
+                        let ts: i64 = row.get("ts")?;
+                        let row_turn_id: Option<String> = row.get("turn_id")?;
+                        let event: TaskEvent = json_column(row, "payload")?;
+                        if let TaskEvent::TurnStarted { turn_id, content } = event {
+                            let (preview, has_image) = summarize_turn_content(&content);
+                            summaries.push(TaskTurnSummary {
+                                seq,
+                                turn_id: if turn_id.is_empty() {
+                                    row_turn_id.unwrap_or_else(|| format!("seq-{seq}"))
+                                } else {
+                                    turn_id
+                                },
+                                ts,
+                                preview,
+                                has_image,
+                            });
+                        }
+                    }
+                    Some(summaries)
+                } else {
+                    None
+                };
                 Ok(TaskEventsTailPage {
                     events,
                     has_more,
                     earliest_seq,
+                    turn_summaries,
                 })
             })
             .await
@@ -673,6 +711,41 @@ impl Events<'_> {
             })
             .await
     }
+}
+
+fn summarize_turn_content(content: &[ContentBlock]) -> (String, bool) {
+    let mut parts = Vec::new();
+    let mut has_image = false;
+    for block in content {
+        match block {
+            ContentBlock::Text { text } => {
+                let trimmed = text.trim();
+                if !trimmed.is_empty() {
+                    parts.push(trimmed);
+                }
+            }
+            ContentBlock::FileRef { path, .. } => {
+                let trimmed = path.trim();
+                if !trimmed.is_empty() {
+                    parts.push(trimmed);
+                }
+            }
+            ContentBlock::Image { .. } => {
+                has_image = true;
+            }
+        }
+    }
+    let joined = parts.join(" ");
+    let collapsed = joined.split_whitespace().collect::<Vec<_>>().join(" ");
+    const MAX_PREVIEW_CHARS: usize = 240;
+    let mut chars = collapsed.chars();
+    let truncated: String = chars.by_ref().take(MAX_PREVIEW_CHARS).collect();
+    let preview = if chars.next().is_some() {
+        format!("{truncated}…")
+    } else {
+        truncated
+    };
+    (preview, has_image)
 }
 
 #[cfg(test)]
@@ -1500,6 +1573,79 @@ mod tests {
             .copied()
             .collect::<std::collections::BTreeSet<_>>();
         assert_eq!(unique.len(), 23);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn event_tail_includes_complete_turn_summaries_only_on_initial_fetch() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let store = Store::open_in(dir.path()).await?;
+        store.workspaces().insert(&workspace("project")).await?;
+        store.tasks().insert(&task("timeline", "project")).await?;
+
+        let mut batch = Vec::new();
+        for turn in 1..=5_u64 {
+            let turn_id = format!("turn-{turn}");
+            let content = if turn == 3 {
+                vec![ContentBlock::Image {
+                    mime_type: "image/png".into(),
+                    data_base64: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=".into(),
+                }]
+            } else {
+                vec![
+                    ContentBlock::Text {
+                        text: format!("  第 {turn} 轮\n问题  "),
+                    },
+                    ContentBlock::FileRef {
+                        path: format!("src/mod_{turn}.rs"),
+                        range: None,
+                    },
+                ]
+            };
+            batch.push((
+                Some(turn_id.clone()),
+                TaskEvent::TurnStarted {
+                    turn_id: turn_id.clone(),
+                    content,
+                },
+                10_000 + turn as i64 * 1_000,
+            ));
+            for chunk in 1..=3_u64 {
+                batch.push((
+                    Some(turn_id.clone()),
+                    TaskEvent::MessageDelta {
+                        item_id: format!("msg-{turn}"),
+                        text: format!("reply-{turn}-{chunk}"),
+                    },
+                    10_000 + turn as i64 * 1_000 + chunk as i64,
+                ));
+            }
+        }
+        store.events().append_history("timeline", batch).await?;
+
+        // Tail limit 4 only covers turn 5, yet initial fetch must return all 5 turn summaries.
+        let initial = store.events().tail("timeline", None, 4).await?;
+        assert!(initial.has_more);
+        assert_eq!(initial.events.len(), 4);
+        let summaries = initial
+            .turn_summaries
+            .expect("initial tail fetch should include complete turn summaries");
+        assert_eq!(summaries.len(), 5);
+        assert_eq!(summaries[0].turn_id, "turn-1");
+        assert_eq!(summaries[0].seq, 1);
+        assert_eq!(summaries[0].preview, "第 1 轮 问题 src/mod_1.rs");
+        assert!(!summaries[0].has_image);
+        assert_eq!(summaries[2].turn_id, "turn-3");
+        assert_eq!(summaries[2].preview, "");
+        assert!(summaries[2].has_image);
+        assert_eq!(summaries[4].turn_id, "turn-5");
+
+        // Subsequent older page fetches omit `turn_summaries` to avoid redundant queries.
+        let older = store
+            .events()
+            .tail("timeline", initial.earliest_seq, 4)
+            .await?;
+        assert!(older.turn_summaries.is_none());
         Ok(())
     }
 }

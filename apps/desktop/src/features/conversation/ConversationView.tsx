@@ -75,6 +75,7 @@ import {
   useIsContextPinned,
   usePinnedContextStore,
 } from "../../stores/pinned-context";
+import { useProvidersStore } from "../../stores/providers";
 import { canPrompt } from "../../stores/queue";
 import { useSettingsStore } from "../../stores/settings";
 import { useSshHostsStore } from "../../stores/ssh-hosts";
@@ -2308,23 +2309,29 @@ export function ConversationView({
       : undefined,
   );
   const configuredSshHosts = useSshHostsStore((state) => state.hosts);
-  const sshHostIds = useMemo(() => {
+  const taskSshHostId = resolveTaskSshHostId(
+    task,
+    conversationWorkspace?.sshHostId,
+  );
+  const wakeupSshHostIds = useMemo(() => {
     const ids = new Set<string>();
-    const current = resolveTaskSshHostId(
-      task,
-      conversationWorkspace?.sshHostId,
-    );
-    if (current) ids.add(current);
+    if (taskSshHostId) ids.add(taskSshHostId);
     for (const host of configuredSshHosts) {
       if (host.enabled) ids.add(host.id);
     }
     return [...ids];
-  }, [task, conversationWorkspace?.sshHostId, configuredSshHosts]);
-  const sshReconnect = useSshReconnectMonitor(
-    task?.id,
-    sshHostIds,
-    task?.status === "disconnected",
-  );
+  }, [taskSshHostId, configuredSshHosts]);
+  const taskProviderErrored = useProvidersStore((state) => {
+    if (!task || !taskSshHostId) return false;
+    const info = state.providers.find((item) => item.id === task.provider);
+    return info?.status === "error";
+  });
+  const sshReconnect = useSshReconnectMonitor({
+    taskId: task?.id,
+    taskHostId: taskSshHostId,
+    wakeupHostIds: wakeupSshHostIds,
+    providerErrored: taskProviderErrored,
+  });
   const conversationDensity = useSettingsStore(
     (state) => state.settings.conversationDensity,
   );
@@ -2337,7 +2344,10 @@ export function ConversationView({
     () => collectFinalAgentActionItemIds(items ?? [], task?.status),
     [items, task?.status],
   );
-  const turns = useMemo(() => extractTurnAnchors(rows, locale), [rows, locale]);
+  const turns = useMemo(
+    () => extractTurnAnchors(rows, locale, transcript?.turnSummaries),
+    [rows, locale, transcript?.turnSummaries],
+  );
   const viewRootRef = useRef<HTMLDivElement>(null);
   const scrollRef = useRef<HTMLDivElement>(null);
   const scrollbarSyncRef = useRef<(() => void) | null>(null);
@@ -2363,6 +2373,11 @@ export function ConversationView({
     scrollTop: number;
   } | null>(null);
   const earlierRequestRef = useRef(false);
+  const pendingTurnJumpRef = useRef<{
+    taskId: string;
+    seq: number;
+    itemId: string;
+  } | null>(null);
   const userScrollIntentAtRef = useRef(0);
   const expandingRowIndexRef = useRef<number | null>(null);
   const [following, setFollowing] = useState(true);
@@ -3012,7 +3027,30 @@ export function ConversationView({
   };
 
   function jumpToRow(turn: TurnAnchor) {
-    jumpToIndex(turn.rowIndex, turn.itemId);
+    if (turn.rowIndex >= 0) {
+      pendingTurnJumpRef.current = null;
+      jumpToIndex(turn.rowIndex, turn.itemId);
+      return;
+    }
+    if (!activeTaskId || turn.seq === undefined) return;
+    cancelRestoreFrame();
+    restoreRef.current = null;
+    prependAnchorRef.current = null;
+    if (jumpFrame.current !== null) {
+      cancelAnimationFrame(jumpFrame.current);
+      jumpFrame.current = null;
+    }
+    followingRef.current = false;
+    unseenBaseRef.current = transcript?.lastSeq ?? 0;
+    setFollowing(false);
+    setUnseen(0);
+    setJumpedTurn(turn.itemId);
+    pendingTurnJumpRef.current = {
+      taskId: activeTaskId,
+      seq: turn.seq,
+      itemId: turn.itemId,
+    };
+    void useTranscriptStore.getState().loadUntilSeq(activeTaskId, turn.seq);
   }
 
   const jumpToIndex = useCallback(
@@ -3069,8 +3107,51 @@ export function ConversationView({
   );
 
   useLayoutEffect(() => {
+    const pending = pendingTurnJumpRef.current;
+    if (!pending) return;
+    if (activeTaskId !== pending.taskId) {
+      pendingTurnJumpRef.current = null;
+      return;
+    }
+    if (!transcript?.ready) return;
+    const match = turns.find(
+      (item) =>
+        item.rowIndex >= 0 &&
+        (item.itemId === pending.itemId || item.seq === pending.seq),
+    );
+    if (match) {
+      pendingTurnJumpRef.current = null;
+      jumpToIndex(match.rowIndex, match.itemId);
+      return;
+    }
+    if (!transcript.loadingEarlier && !transcript.hasMore) {
+      pendingTurnJumpRef.current = null;
+    }
+  }, [
+    activeTaskId,
+    jumpToIndex,
+    transcript?.hasMore,
+    transcript?.loadingEarlier,
+    transcript?.ready,
+    turns,
+  ]);
+
+  useLayoutEffect(() => {
     if (!target || activeTaskId !== target.taskId || !transcript?.ready) return;
     if (transcript.lastSeq < target.seq) return;
+    if (
+      transcript.hasMore &&
+      transcript.earliestSeq > 0 &&
+      target.seq < transcript.earliestSeq
+    ) {
+      if (!transcript.loadingEarlier) {
+        prependAnchorRef.current = null;
+        void useTranscriptStore
+          .getState()
+          .loadUntilSeq(target.taskId, target.seq);
+      }
+      return;
+    }
 
     let index = rows.findIndex((row) =>
       row.items.some((item) => matchesSearchSeq(item, target.seq)),
@@ -3095,7 +3176,10 @@ export function ConversationView({
     jumpToIndex,
     rows,
     target,
+    transcript?.earliestSeq,
+    transcript?.hasMore,
     transcript?.lastSeq,
+    transcript?.loadingEarlier,
     transcript?.ready,
   ]);
 

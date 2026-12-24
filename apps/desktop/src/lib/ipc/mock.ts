@@ -78,6 +78,7 @@ import type {
   TaskFilter,
   TaskId,
   TaskPatch,
+  TaskTurnSummary,
   TerminalId,
   TurnId,
   UpdateSchedulePatch,
@@ -4825,6 +4826,7 @@ export function createMockApi(options?: MockApiOptions): BraidApi {
         events: [],
         hasMore: false,
         earliestSeq: null,
+        turnSummaries: null,
       };
       if (max === 0) return page;
       const eligible =
@@ -4833,10 +4835,41 @@ export function createMockApi(options?: MockApiOptions): BraidApi {
           : history.filter((env) => env.seq < beforeSeq);
       const start = Math.max(0, eligible.length - max);
       const selected = eligible.slice(start).map((env) => structuredClone(env));
+      let turnSummaries: TaskTurnSummary[] | null = null;
+      if (beforeSeq == null) {
+        turnSummaries = [];
+        for (const env of history) {
+          if (env.event.type !== "turnStarted") continue;
+          const parts: string[] = [];
+          let hasImage = false;
+          for (const block of env.event.content) {
+            if ("text" in block) {
+              const trimmed = block.text.text.trim();
+              if (trimmed) parts.push(trimmed);
+            } else if ("fileRef" in block) {
+              const trimmed = block.fileRef.path.trim();
+              if (trimmed) parts.push(trimmed);
+            } else if ("image" in block) {
+              hasImage = true;
+            }
+          }
+          const collapsed = parts.join(" ").replace(/\s+/g, " ").trim();
+          const preview =
+            collapsed.length > 240 ? `${collapsed.slice(0, 240)}…` : collapsed;
+          turnSummaries.push({
+            seq: env.seq,
+            turnId: env.event.turnId || env.turnId || `seq-${env.seq}`,
+            ts: env.ts,
+            preview,
+            hasImage,
+          });
+        }
+      }
       return {
         events: selected,
         hasMore: start > 0,
         earliestSeq: selected[0]?.seq ?? null,
+        turnSummaries,
       };
     },
 

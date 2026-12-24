@@ -14,6 +14,7 @@ import type {
   StopReason,
   TaskEventEnvelope,
   TaskEventsTailPage,
+  TaskTurnSummary,
   TokenUsage,
   ToolKind,
   ToolOutput,
@@ -211,6 +212,8 @@ export interface TranscriptState {
   /** True while an older page is being fetched and prepended. */
   loadingEarlier: boolean;
   turns: TranscriptTurn[];
+  /** Complete chronological user-turn index from initial tail fetch + live turns for the timeline rail. */
+  turnSummaries: TaskTurnSummary[];
   /** Deduplicated trimmed user prompts in chronological order for Composer history navigation. */
   userPromptHistory: string[];
   availableCommands: SlashCommand[];
@@ -298,6 +301,40 @@ function sameStringList(a: readonly string[], b: readonly string[]): boolean {
   return true;
 }
 
+function summarizeTurnContentBlocks(content: readonly ContentBlock[]): {
+  preview: string;
+  hasImage: boolean;
+} {
+  const parts: string[] = [];
+  let hasImage = false;
+  for (const block of content) {
+    if ("text" in block) {
+      const trimmed = block.text.text.trim();
+      if (trimmed) parts.push(trimmed);
+    } else if ("fileRef" in block) {
+      const trimmed = block.fileRef.path.trim();
+      if (trimmed) parts.push(trimmed);
+    } else if ("image" in block) {
+      hasImage = true;
+    }
+  }
+  const collapsed = parts.join(" ").replace(/\s+/g, " ").trim();
+  const preview =
+    collapsed.length > 240 ? `${collapsed.slice(0, 240)}…` : collapsed;
+  return { preview, hasImage };
+}
+
+function mergeTurnSummaries(
+  base: readonly TaskTurnSummary[] | null | undefined,
+  extra: readonly TaskTurnSummary[],
+): TaskTurnSummary[] {
+  if (!base?.length && !extra.length) return [];
+  const bySeq = new Map<number, TaskTurnSummary>();
+  for (const item of base ?? []) bySeq.set(item.seq, item);
+  for (const item of extra) bySeq.set(item.seq, item);
+  return [...bySeq.values()].sort((left, right) => left.seq - right.seq);
+}
+
 function emptyState(taskId: string): TranscriptState {
   return {
     taskId,
@@ -310,6 +347,7 @@ function emptyState(taskId: string): TranscriptState {
     hasMore: false,
     loadingEarlier: false,
     turns: [],
+    turnSummaries: [],
     userPromptHistory: [],
     availableCommands: [],
     latestPlan: [],
@@ -336,6 +374,7 @@ interface FoldCow {
   toolByRawItemId: boolean;
   childToolParent: boolean;
   turns: boolean;
+  turnSummaries: boolean;
   userPromptHistory: boolean;
   imported: boolean;
 }
@@ -352,10 +391,22 @@ function createFoldDraft(state: TranscriptState): {
       toolByRawItemId: false,
       childToolParent: false,
       turns: false,
+      turnSummaries: false,
       userPromptHistory: false,
       imported: isImportedTranscriptState(state),
     },
   };
+}
+
+function ownTurnSummaries(
+  state: TranscriptState,
+  cow: FoldCow,
+): TaskTurnSummary[] {
+  if (!cow.turnSummaries) {
+    state.turnSummaries = [...state.turnSummaries];
+    cow.turnSummaries = true;
+  }
+  return state.turnSummaries;
 }
 
 function ownItems(state: TranscriptState, cow: FoldCow): TranscriptItem[] {
@@ -676,6 +727,37 @@ function foldEvent(
         usage: null,
         durationMs: null,
       });
+      const summaryMeta = summarizeTurnContentBlocks(event.content);
+      const summaryEntry: TaskTurnSummary = {
+        seq: envelope.seq,
+        turnId: event.turnId || envelope.turnId || `seq-${envelope.seq}`,
+        ts: envelope.ts,
+        preview: summaryMeta.preview,
+        hasImage: summaryMeta.hasImage,
+      };
+      const existingSummaryIdx = state.turnSummaries.findIndex(
+        (entry) =>
+          entry.seq === summaryEntry.seq ||
+          entry.turnId === summaryEntry.turnId,
+      );
+      if (existingSummaryIdx >= 0) {
+        const currentSummary = state.turnSummaries[existingSummaryIdx];
+        if (
+          currentSummary.seq !== summaryEntry.seq ||
+          currentSummary.preview !== summaryEntry.preview ||
+          currentSummary.hasImage !== summaryEntry.hasImage ||
+          currentSummary.ts !== summaryEntry.ts
+        ) {
+          ownTurnSummaries(state, cow)[existingSummaryIdx] = summaryEntry;
+        }
+      } else {
+        const list = ownTurnSummaries(state, cow);
+        const lastSummary = list[list.length - 1];
+        list.push(summaryEntry);
+        if (lastSummary && summaryEntry.seq < lastSummary.seq) {
+          list.sort((left, right) => left.seq - right.seq);
+        }
+      }
       state.lastActivityText = compactActivity(
         t("transcript.youPrefix", { text: contentText(event.content) }),
       );
@@ -1330,6 +1412,7 @@ export function applyTailEvents(
   taskId: string,
   envelopes: readonly TaskEventEnvelope[],
   hasMore: boolean,
+  preservedTurnSummaries?: readonly TaskTurnSummary[] | null,
 ): TranscriptState {
   const ordered = [...envelopes]
     .filter((envelope) => envelope.taskId === taskId)
@@ -1342,7 +1425,14 @@ export function applyTailEvents(
   }
   const empty = emptyState(taskId);
   if (unique.length === 0) {
-    return { ...empty, hasMore, loading: false, ready: true, error: null };
+    return {
+      ...empty,
+      hasMore,
+      turnSummaries: preservedTurnSummaries ? [...preservedTurnSummaries] : [],
+      loading: false,
+      ready: true,
+      error: null,
+    };
   }
   const firstSeq = unique[0].seq;
   const seed: TranscriptState = {
@@ -1350,10 +1440,17 @@ export function applyTailEvents(
     lastSeq: firstSeq > 0 ? firstSeq - 1 : 0,
     earliestSeq: firstSeq,
     hasMore,
+    turnSummaries: preservedTurnSummaries ? [...preservedTurnSummaries] : [],
   };
   const { next, cow } = createFoldDraft(seed);
   for (const envelope of unique) {
     foldEvent(next, cow, envelope);
+  }
+  if (preservedTurnSummaries?.length) {
+    next.turnSummaries = mergeTurnSummaries(
+      preservedTurnSummaries,
+      next.turnSummaries,
+    );
   }
   next.earliestSeq = firstSeq;
   next.hasMore = hasMore;
@@ -1383,6 +1480,7 @@ export function nextExpectedSeq(state: TranscriptState): number {
 const PAGE_SIZE = 1000;
 const TAIL_INITIAL_LIMIT = 250;
 const EARLIER_PAGE_LIMIT = 250;
+const JUMP_LOAD_BATCH_LIMIT = 1000;
 
 /** Raw loaded history retained only so earlier pages can be prepended and refolded. */
 const loadedEnvelopesByTask = new Map<string, TaskEventEnvelope[]>();
@@ -1483,7 +1581,12 @@ async function fetchInitialState(
     return fetchFullLegacyHistory(taskId, currentLoad);
   }
 
-  let state = applyTailEvents(taskId, tail.events, tail.hasMore);
+  let state = applyTailEvents(
+    taskId,
+    tail.events,
+    tail.hasMore,
+    tail.turnSummaries,
+  );
   setLoadedEnvelopes(taskId, tail.events);
   const expected = expectedLastSeqFor(taskId);
   if (expected !== undefined) {
@@ -1516,6 +1619,8 @@ interface TranscriptStore {
   resetTask: (taskId: string) => Promise<void>;
   /** Loads and prepends one older page before the currently loaded tail. */
   loadEarlier: (taskId: string) => Promise<void>;
+  /** Loads older pages in batches until `targetSeq` is present, refolding once. */
+  loadUntilSeq: (taskId: string, targetSeq: number) => Promise<void>;
   /** Loads every remaining older page until `hasMore` becomes false. */
   loadAllEarlier: (taskId: string) => Promise<void>;
 }
@@ -1782,7 +1887,126 @@ function loadEarlierPage(
       }
       mergeLoadedEnvelopes(taskId, page.events);
       const buffer = loadedEnvelopesByTask.get(taskId) ?? [];
-      const rebuilt = applyTailEvents(taskId, buffer, page.hasMore);
+      const rebuilt = applyTailEvents(
+        taskId,
+        buffer,
+        page.hasMore,
+        latest.turnSummaries,
+      );
+      set((store) => {
+        if (!store.tasks[taskId]) return {};
+        return {
+          tasks: {
+            ...store.tasks,
+            [taskId]: {
+              ...rebuilt,
+              loading: latest.loading ?? false,
+              ready: true,
+              error: null,
+              loadingEarlier: false,
+            },
+          },
+        };
+      });
+    } catch (error) {
+      set((store) => {
+        const current = store.tasks[taskId];
+        if (!current) return {};
+        return {
+          tasks: {
+            ...store.tasks,
+            [taskId]: {
+              ...current,
+              loadingEarlier: false,
+              error: errorMessage(error),
+            },
+          },
+        };
+      });
+    } finally {
+      earlierInflight.delete(taskId);
+    }
+  })();
+  earlierInflight.set(taskId, operation);
+  return operation;
+}
+
+async function loadUntilTargetSeq(
+  taskId: string,
+  targetSeq: number,
+  set: (updater: (state: TranscriptStore) => Partial<TranscriptStore>) => void,
+  get: () => TranscriptStore,
+): Promise<void> {
+  const existing = earlierInflight.get(taskId);
+  if (existing) {
+    await existing;
+  }
+  const initial = get().tasks[taskId];
+  if (
+    !initial?.hasMore ||
+    (initial.earliestSeq > 0 && initial.earliestSeq <= targetSeq)
+  ) {
+    return;
+  }
+  const operation = (async () => {
+    set((store) => {
+      const current = store.tasks[taskId];
+      if (!current?.hasMore) return {};
+      return {
+        tasks: {
+          ...store.tasks,
+          [taskId]: { ...current, loadingEarlier: true },
+        },
+      };
+    });
+    let cursor = get().tasks[taskId]?.earliestSeq ?? initial.earliestSeq;
+    let hasMore = true;
+    const fetched: TaskEventEnvelope[] = [];
+    try {
+      while (hasMore && (cursor === 0 || cursor > targetSeq)) {
+        const page = await api.taskEventsTail(
+          taskId,
+          cursor || null,
+          JUMP_LOAD_BATCH_LIMIT,
+        );
+        if (page.events.length === 0) {
+          hasMore = false;
+          break;
+        }
+        fetched.push(...page.events);
+        const nextCursor = page.earliestSeq ?? page.events[0]?.seq ?? 0;
+        hasMore = page.hasMore && nextCursor > 0 && nextCursor < cursor;
+        cursor = nextCursor;
+      }
+      const latest = get().tasks[taskId] ?? initial;
+      if (fetched.length === 0) {
+        set((store) => {
+          const current = store.tasks[taskId];
+          if (!current) return {};
+          return {
+            tasks: {
+              ...store.tasks,
+              [taskId]: {
+                ...current,
+                loadingEarlier: false,
+                hasMore: false,
+              },
+            },
+          };
+        });
+        return;
+      }
+      if (!loadedEnvelopesByTask.has(taskId)) {
+        await fetchAllHistoryForRebuild(taskId, () => true);
+      }
+      mergeLoadedEnvelopes(taskId, fetched);
+      const buffer = loadedEnvelopesByTask.get(taskId) ?? [];
+      const rebuilt = applyTailEvents(
+        taskId,
+        buffer,
+        hasMore,
+        latest.turnSummaries,
+      );
       set((store) => {
         if (!store.tasks[taskId]) return {};
         return {
@@ -1931,6 +2155,10 @@ export const useTranscriptStore = create<TranscriptStore>((set, get) => ({
   loadEarlier: (taskId) => {
     connect();
     return loadEarlierPage(taskId, set, get);
+  },
+  loadUntilSeq: (taskId, targetSeq) => {
+    connect();
+    return loadUntilTargetSeq(taskId, targetSeq, set, get);
   },
   loadAllEarlier: (taskId) => {
     connect();

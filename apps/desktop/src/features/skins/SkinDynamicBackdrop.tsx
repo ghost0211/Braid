@@ -353,52 +353,52 @@ const SCENE_EFFECT_DEFAULTS: Readonly<
   >
 > = {
   flicker: {
-    size: 0.05,
+    size: 0.06,
     color: "#ffcf7a",
-    intensity: 0.78,
+    intensity: 0.92,
     angleDeg: 0,
-    baseDurationMs: 2100,
-    altDurationMs: 3700,
+    baseDurationMs: 1750,
+    altDurationMs: 3100,
   },
   smoke: {
-    size: 0.055,
-    color: "#dbe7f5",
-    intensity: 0.58,
-    angleDeg: 18,
-    baseDurationMs: 8800,
-    altDurationMs: 8800,
+    size: 0.072,
+    color: "#e6f1ff",
+    intensity: 0.88,
+    angleDeg: 20,
+    baseDurationMs: 7600,
+    altDurationMs: 7600,
   },
   twinkle: {
-    size: 0.018,
-    color: "#eef6ff",
-    intensity: 0.78,
+    size: 0.025,
+    color: "#f2f8ff",
+    intensity: 0.92,
     angleDeg: 0,
-    baseDurationMs: 4200,
-    altDurationMs: 5800,
+    baseDurationMs: 3400,
+    altDurationMs: 4900,
   },
   glow: {
-    size: 0.13,
-    color: "#dbeeff",
-    intensity: 0.55,
+    size: 0.18,
+    color: "#e2f2ff",
+    intensity: 0.82,
     angleDeg: 0,
-    baseDurationMs: 6800,
-    altDurationMs: 9200,
+    baseDurationMs: 5600,
+    altDurationMs: 7800,
   },
   beam: {
-    size: 0.26,
-    color: "#ffe8b0",
-    intensity: 0.48,
+    size: 0.3,
+    color: "#ffebb8",
+    intensity: 0.78,
     angleDeg: -174,
-    baseDurationMs: 7600,
-    altDurationMs: 5200,
+    baseDurationMs: 6800,
+    altDurationMs: 4800,
   },
   shimmer: {
-    size: 0.18,
-    color: "#a8dcff",
-    intensity: 0.46,
+    size: 0.2,
+    color: "#b8e4ff",
+    intensity: 0.78,
     angleDeg: 0,
-    baseDurationMs: 5400,
-    altDurationMs: 7100,
+    baseDurationMs: 4600,
+    altDurationMs: 6200,
   },
 };
 
@@ -407,6 +407,7 @@ function renderSceneEffectChildren(kind: SkinSceneEffectKind) {
     case "flicker":
       return (
         <>
+          <span className="skin-scene-flicker-pulse" />
           <span className="skin-scene-flicker-halo" />
           <span className="skin-scene-flicker-core" />
         </>
@@ -418,6 +419,8 @@ function renderSceneEffectChildren(kind: SkinSceneEffectKind) {
           <span className="skin-scene-smoke-puff skin-scene-smoke-puff--1" />
           <span className="skin-scene-smoke-puff skin-scene-smoke-puff--2" />
           <span className="skin-scene-smoke-puff skin-scene-smoke-puff--3" />
+          <span className="skin-scene-smoke-puff skin-scene-smoke-puff--4" />
+          <span className="skin-scene-smoke-puff skin-scene-smoke-puff--5" />
         </span>
       );
     case "twinkle":

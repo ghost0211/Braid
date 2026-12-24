@@ -1530,8 +1530,12 @@ describe("WP-121 Skin engine runtime, icons, security, and Appearance UI", () =>
         stage.querySelectorAll('[data-scene-effect-kind="flicker"]').length,
       ).toBeGreaterThanOrEqual(4);
       expect(
+        stage.querySelectorAll(".skin-scene-flicker-pulse").length,
+      ).toBeGreaterThanOrEqual(4);
+      expect(
         stage.querySelectorAll('[data-scene-effect-kind="smoke"]').length,
       ).toBe(1);
+      expect(stage.querySelectorAll(".skin-scene-smoke-puff").length).toBe(6);
       expect(
         stage.querySelectorAll('[data-scene-effect-kind="glow"]').length,
       ).toBe(1);

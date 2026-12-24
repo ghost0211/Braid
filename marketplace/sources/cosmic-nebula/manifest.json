@@ -3,7 +3,7 @@
   "id": "cosmic-nebula",
   "name": "Cosmic Nebula",
   "author": "Orbit Atelier",
-  "version": "2.1.0",
+  "version": "2.2.0",
   "description": "Deep-space observatory view: magenta and teal nebula clouds, twinkling bright stars, a glowing comet coma and ringed gas giant, with violet glass panels.",
   "tags": [
     "dark",
@@ -97,99 +97,99 @@
         "kind": "glow",
         "x": 0.2545,
         "y": 0.2665,
-        "size": 0.078,
+        "size": 0.103,
         "color": "#a8efff",
-        "intensity": 0.74,
+        "intensity": 0.95,
         "speed": 0.75
       },
       {
         "kind": "glow",
         "x": 0.688,
         "y": 0.662,
-        "size": 0.145,
+        "size": 0.1914,
         "color": "#a2dcff",
-        "intensity": 0.42,
+        "intensity": 0.54,
         "speed": 0.45
       },
       {
         "kind": "twinkle",
         "x": 0.5635,
         "y": 0.1343,
-        "size": 0.024,
+        "size": 0.0317,
         "color": "#fff4dc",
-        "intensity": 0.88,
+        "intensity": 1.0,
         "speed": 0.85
       },
       {
         "kind": "twinkle",
         "x": 0.4349,
         "y": 0.4676,
-        "size": 0.02,
+        "size": 0.0264,
         "color": "#f2e4ff",
-        "intensity": 0.82,
+        "intensity": 1.0,
         "speed": 0.94
       },
       {
         "kind": "twinkle",
         "x": 0.9135,
         "y": 0.4796,
-        "size": 0.022,
+        "size": 0.029,
         "color": "#dceeff",
-        "intensity": 0.84,
+        "intensity": 1.0,
         "speed": 0.78
       },
       {
         "kind": "twinkle",
         "x": 0.243,
         "y": 0.476,
-        "size": 0.02,
+        "size": 0.0264,
         "color": "#ffe6d4",
-        "intensity": 0.78,
+        "intensity": 1.0,
         "speed": 0.9
       },
       {
         "kind": "twinkle",
         "x": 0.1021,
         "y": 0.2944,
-        "size": 0.018,
+        "size": 0.0238,
         "color": "#d8ecff",
-        "intensity": 0.76,
+        "intensity": 0.97,
         "speed": 0.82
       },
       {
         "kind": "twinkle",
         "x": 0.8417,
         "y": 0.1204,
-        "size": 0.018,
+        "size": 0.0238,
         "color": "#f0e4ff",
-        "intensity": 0.76,
+        "intensity": 0.97,
         "speed": 0.96
       },
       {
         "kind": "twinkle",
         "x": 0.3531,
         "y": 0.2731,
-        "size": 0.017,
+        "size": 0.0224,
         "color": "#ffe2b8",
-        "intensity": 0.74,
+        "intensity": 0.95,
         "speed": 0.86
       },
       {
         "kind": "twinkle",
         "x": 0.924,
         "y": 0.2324,
-        "size": 0.017,
+        "size": 0.0224,
         "color": "#d4ecff",
-        "intensity": 0.72,
+        "intensity": 0.92,
         "speed": 0.76
       },
       {
         "kind": "twinkle",
         "x": 0.5563,
         "y": 0.6787,
-        "size": 0.016,
+        "size": 0.0211,
         "color": "#e8dcff",
-        "intensity": 0.72,
+        "intensity": 0.92,
         "speed": 0.92
       }
     ]

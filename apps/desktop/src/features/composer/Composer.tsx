@@ -53,13 +53,9 @@ import {
   isScratchWorkspace,
   useWorkspacesStore,
 } from "../../stores/workspaces";
-import { ContinuationBanner } from "../conversation/ContinuationBanner";
 import {
-  detectContinuation,
   detectQuotaHandoff,
-  dismissContinuation,
   dismissQuotaHandoff,
-  isContinuationDismissed,
   isQuotaHandoffDismissed,
   isTaskActive,
 } from "../conversation/continuation-detect";
@@ -178,34 +174,6 @@ function SessionHandoffBanners({
     return null;
   });
 
-  const contextWindow = useTranscriptStore((store) => {
-    if (!eligible) return null;
-    return store.tasks[task.id]?.contextWindow ?? null;
-  });
-
-  const turnCount = useTranscriptStore((store) => {
-    if (!eligible) return 0;
-    const state = store.tasks[task.id];
-    if (!state) return 0;
-    if (state.turns.length > 0) return state.turns.length;
-    let count = 0;
-    for (const item of state.items) {
-      if (item.kind === "user") count += 1;
-    }
-    return count;
-  });
-
-  const lastMessageTs = useTranscriptStore((store) => {
-    if (!eligible) return null;
-    const state = store.tasks[task.id];
-    if (!state) return null;
-    const lastItemTs = state.items.at(-1)?.ts ?? 0;
-    const lastTurn = state.turns.at(-1);
-    const lastTurnTs = lastTurn?.completedAt ?? lastTurn?.startedAt ?? 0;
-    const latest = Math.max(lastItemTs, lastTurnTs);
-    return latest > 0 ? latest : null;
-  });
-
   if (!eligible) return null;
   // Tie dismissal reads to local state increments after user dismissal clicks.
   void dismissVersion;
@@ -236,35 +204,6 @@ function SessionHandoffBanners({
         }
         onDismiss={() => {
           dismissQuotaHandoff(task.id, quotaSuggestion.dismissKey);
-          setDismissVersion((value) => value + 1);
-        }}
-      />
-    );
-  }
-
-  const continuationSuggestion = detectContinuation({
-    task,
-    contextWindow,
-    turnCount,
-    lastMessageTs,
-  });
-
-  if (
-    continuationSuggestion &&
-    !isContinuationDismissed(task.id, continuationSuggestion)
-  ) {
-    return (
-      <ContinuationBanner
-        suggestion={continuationSuggestion}
-        disabled={disabled}
-        onContinue={() =>
-          onOpenHandoff({
-            mode: "continue",
-            targetProvider: task.provider,
-          })
-        }
-        onDismiss={() => {
-          dismissContinuation(task.id, continuationSuggestion);
           setDismissVersion((value) => value + 1);
         }}
       />

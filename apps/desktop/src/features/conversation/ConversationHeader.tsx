@@ -11,6 +11,7 @@ import {
   FileJson,
   GitBranch,
   Hash,
+  Layers,
   LoaderCircle,
   Maximize2,
   MessageSquare,
@@ -51,6 +52,7 @@ import {
 } from "../../stores/workspaces";
 import { setReviewEntryHint } from "../changes/review/utils";
 import { HandoffDialog, TaskLineage } from "../handoff";
+import type { HandoffDialogMode } from "../handoff/HandoffDialog";
 import { parseRemoteProviderId } from "../settings/provider-meta";
 import {
   continueInBuiltinTerminal,
@@ -167,7 +169,11 @@ export function ConversationHeader({ taskId }: { taskId?: string } = {}) {
   const [editingTitle, setEditingTitle] = useState(false);
   const [titleDraft, setTitleDraft] = useState("");
   const [confirmDelete, setConfirmDelete] = useState(false);
-  const [handoffTaskId, setHandoffTaskId] = useState<string | null>(null);
+  const [handoffModal, setHandoffModal] = useState<{
+    taskId: string;
+    mode: HandoffDialogMode;
+    targetProvider: string | null;
+  } | null>(null);
   const [worktreeOpen, setWorktreeOpen] = useState(false);
   const [branchOpen, setBranchOpen] = useState(false);
   const [gitStatus, setGitStatus] = useState<GitStatus | null>(null);
@@ -738,7 +744,28 @@ export function ConversationHeader({ taskId }: { taskId?: string } = {}) {
 
             <DropdownMenu.Item
               className="ui-menu-item"
-              onSelect={() => setHandoffTaskId(task.id)}
+              disabled={isRunning || task.archived}
+              onSelect={() =>
+                setHandoffModal({
+                  taskId: task.id,
+                  mode: "continue",
+                  targetProvider: task.provider,
+                })
+              }
+            >
+              <Layers size={14} aria-hidden="true" />
+              {tr("conversation.continuation.actionContinue")}
+            </DropdownMenu.Item>
+
+            <DropdownMenu.Item
+              className="ui-menu-item"
+              onSelect={() =>
+                setHandoffModal({
+                  taskId: task.id,
+                  mode: "handoff",
+                  targetProvider: null,
+                })
+              }
             >
               <SquareArrowRight size={14} aria-hidden="true" />
               {tr("conversation.header.handoffTo")}
@@ -858,11 +885,13 @@ export function ConversationHeader({ taskId }: { taskId?: string } = {}) {
         )}
       </div>
 
-      {handoffTaskId === task.id && (
+      {handoffModal && handoffModal.taskId === task.id && (
         <HandoffDialog
-          key={task.id}
+          key={`${task.id}:${handoffModal.mode}`}
           task={task}
-          onClose={() => setHandoffTaskId(null)}
+          mode={handoffModal.mode}
+          initialTargetProvider={handoffModal.targetProvider}
+          onClose={() => setHandoffModal(null)}
         />
       )}
 

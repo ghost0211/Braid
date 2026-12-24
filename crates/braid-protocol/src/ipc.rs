@@ -677,6 +677,24 @@ pub struct SshTestResult {
     pub claude_version: Option<String>,
 }
 
+/// Lightweight summary of a single user turn for rendering the full conversation timeline rail
+/// even when only the latest tail events are hydrated (contract v1.56).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct TaskTurnSummary {
+    /// Sequence number of the `TurnStarted` event that opened this turn.
+    pub seq: u64,
+    /// Stable turn identifier matching `TranscriptUserItem.id` (`user:<turnId>`).
+    pub turn_id: crate::TurnId,
+    /// Millisecond timestamp of the `TurnStarted` event.
+    pub ts: i64,
+    /// Trimmed single-line user prompt / file-ref preview (base64 image payloads omitted).
+    pub preview: String,
+    /// True when the prompt includes at least one inline image attachment.
+    #[serde(default)]
+    pub has_image: bool,
+}
+
 /// One tail page of persisted task events in ascending sequence order.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
@@ -687,6 +705,12 @@ pub struct TaskEventsTailPage {
     pub has_more: bool,
     /// Earliest sequence in this page, or `null` when `events` is empty.
     pub earliest_seq: Option<u64>,
+    /// Complete chronological user-turn summaries for the task, populated on the initial
+    /// tail fetch (`before_seq == None`) so the timeline rail displays every historical turn
+    /// immediately without hydrating older events (contract v1.56).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
+    pub turn_summaries: Option<Vec<TaskTurnSummary>>,
 }
 
 /// An entry in a remote directory.

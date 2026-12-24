@@ -1,4 +1,4 @@
-import type { ContentBlock } from "@braid/protocol-ts";
+import type { ContentBlock, TaskTurnSummary } from "@braid/protocol-ts";
 import { formatClockTime, getLocale, type Locale, t } from "../../i18n";
 import type {
   TranscriptAgentItem,
@@ -8,7 +8,10 @@ import type { ConversationRow } from "./rows";
 
 export interface TurnAnchor {
   turnNumber: number;
+  /** Index in current virtual `rows`, or `-1` when this earlier turn has not been hydrated yet. */
   rowIndex: number;
+  /** Sequence number of the `TurnStarted` event when available (used for on-demand jump loading). */
+  seq?: number;
   itemId: string;
   ts: number;
   userText: string;
@@ -115,33 +118,100 @@ function cachedUserAnchorText(
   return resolved;
 }
 
-/** Locates each prompt using the current virtual row layout. */
+function formatTurnSummaryText(
+  summary: TaskTurnSummary,
+  locale: Locale,
+): string {
+  const parts: string[] = [];
+  const trimmed = summary.preview.trim();
+  if (trimmed) parts.push(trimmed);
+  if (summary.hasImage) {
+    parts.push(t("conversation.timeline.image", undefined, locale));
+  }
+  return (
+    parts.join(" ") ||
+    t("conversation.timeline.emptyMessage", undefined, locale)
+  );
+}
+
+/**
+ * Locates each prompt using the current virtual row layout.
+ *
+ * When `turnSummaries` (complete historical turn index from initial tail fetch) is supplied,
+ * earlier unhydrated turns are included in chronological order with `rowIndex: -1` and `seq`
+ * so the timeline rail always shows every day pill and turn dot immediately.
+ */
 export function extractTurnAnchors(
   rows: readonly ConversationRow[],
   locale?: Locale,
+  turnSummaries?: readonly TaskTurnSummary[] | null,
 ): TurnAnchor[] {
   const resolvedLocale = locale ?? getLocale();
-  const turns: TurnAnchor[] = [];
+  const loadedTurns: TurnAnchor[] = [];
   for (const [rowIndex, row] of rows.entries()) {
     if (row.kind !== "item") continue;
     const item = row.items[0];
     if (item?.kind === "user") {
-      turns.push({
-        turnNumber: turns.length + 1,
+      loadedTurns.push({
+        turnNumber: loadedTurns.length + 1,
         rowIndex,
+        seq: item.firstSeq ?? item.seq,
         itemId: item.id,
         ts: item.ts,
         userText: cachedUserAnchorText(item, resolvedLocale),
         agentPreview: "",
       });
     } else if (item?.kind === "agent") {
-      const turn = turns.at(-1);
+      const turn = loadedTurns.at(-1);
       if (turn && !turn.agentPreview) {
         turn.agentPreview = cachedAgentPreview(item);
       }
     }
   }
-  return turns;
+  if (!turnSummaries?.length) return loadedTurns;
+
+  const loadedByItemId = new Map<string, TurnAnchor>();
+  const loadedBySeq = new Map<number, TurnAnchor>();
+  for (const turn of loadedTurns) {
+    loadedByItemId.set(turn.itemId, turn);
+    if (turn.seq !== undefined) loadedBySeq.set(turn.seq, turn);
+  }
+
+  const merged: TurnAnchor[] = [];
+  const consumedLoadedIds = new Set<string>();
+  for (const summary of turnSummaries) {
+    const expectedItemId = `user:${summary.turnId}`;
+    const loaded =
+      loadedByItemId.get(expectedItemId) ?? loadedBySeq.get(summary.seq);
+    if (loaded) {
+      consumedLoadedIds.add(loaded.itemId);
+      merged.push({
+        ...loaded,
+        turnNumber: merged.length + 1,
+        seq: loaded.seq ?? summary.seq,
+      });
+    } else {
+      merged.push({
+        turnNumber: merged.length + 1,
+        rowIndex: -1,
+        seq: summary.seq,
+        itemId: expectedItemId,
+        ts: summary.ts,
+        userText: formatTurnSummaryText(summary, resolvedLocale),
+        agentPreview: "",
+      });
+    }
+  }
+
+  // Append any loaded turn not yet reflected in `turnSummaries` (e.g. legacy test fixtures).
+  for (const turn of loadedTurns) {
+    if (consumedLoadedIds.has(turn.itemId)) continue;
+    merged.push({
+      ...turn,
+      turnNumber: merged.length + 1,
+    });
+  }
+  return merged;
 }
 
 function localDayKey(date: Date): string {

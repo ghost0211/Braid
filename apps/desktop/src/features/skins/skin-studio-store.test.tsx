@@ -714,12 +714,12 @@ describe("WP-122 Visual Theme Studio & Online Community Skin Store", () => {
       "gruvbox-dark-medium",
     );
 
-    // WP-135 + WP-142 living-scene upgrade: winter-snow installs as v2.1.0 with
+    // WP-135 + WP-142 living-scene upgrade: winter-snow installs as v2.2.0 with
     // HD WebP artwork, native `snow` motion kind, pixel-locked sceneEffects, and folderRunning slot.
     const winterEntry = catalog.entries.find(
       (entry) => entry.id === "winter-snow",
     );
-    expect(winterEntry?.version).toBe("2.1.0");
+    expect(winterEntry?.version).toBe("2.2.0");
     expect(winterEntry?.minAppVersion).toBe("0.7.5");
     expect(winterEntry?.tags).toContain("hd");
 
@@ -731,7 +731,7 @@ describe("WP-122 Visual Theme Studio & Online Community Skin Store", () => {
       "cosmic-nebula",
     ]) {
       const livingEntry = catalog.entries.find((e) => e.id === livingId);
-      expect(livingEntry?.version).toBe("2.1.0");
+      expect(livingEntry?.version).toBe("2.2.0");
       expect(livingEntry?.tags).toContain("hd");
     }
 
@@ -770,7 +770,7 @@ describe("WP-122 Visual Theme Studio & Online Community Skin Store", () => {
         "winter-snow",
       );
       expect(installed.id).toBe("winter-snow");
-      expect(installed.version).toBe("2.1.0");
+      expect(installed.version).toBe("2.2.0");
       expect(installed.hasBackground).toBe(true);
       expect(installed.hasIcons).toBe(true);
       await useSkinsStore.getState().load();
