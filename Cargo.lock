@@ -437,6 +437,7 @@ dependencies = [
  "braid-pty",
  "braid-server",
  "braid-store",
+ "cc",
  "parking_lot 0.13.0",
  "serde",
  "serde_json",

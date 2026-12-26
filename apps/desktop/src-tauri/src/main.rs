@@ -31,7 +31,12 @@ fn main() {
     let window_state_flags =
         StateFlags::SIZE | StateFlags::POSITION | StateFlags::MAXIMIZED | StateFlags::FULLSCREEN;
 
-    let builder = tauri::Builder::default()
+    let builder = tauri::Builder::default();
+    // Observe full-screen transitions before window-state can restore the main window.
+    #[cfg(target_os = "macos")]
+    let builder = builder.plugin(macos::fullscreen_plugin());
+
+    let builder = builder
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_notification::init())
         .plugin(tauri_plugin_opener::init())

@@ -60,6 +60,29 @@ pub(super) fn prepare_path() {
     }
 }
 
+unsafe extern "C" {
+    fn braid_prepare_fullscreen();
+    fn braid_observe_fullscreen(window: *mut std::ffi::c_void);
+}
+
+pub(super) fn fullscreen_plugin<R: Runtime>() -> tauri::plugin::TauriPlugin<R> {
+    // SAFETY: main calls this before Tauri launches the AppKit event loop.
+    unsafe { braid_prepare_fullscreen() };
+    tauri::plugin::Builder::<R>::new("macos-fullscreen")
+        .on_window_ready(|window| {
+            if window.label() != "main" {
+                return;
+            }
+            match window.ns_window() {
+                // SAFETY: Tauri runs on_window_ready on the main thread. The
+                // NSWindow owns its observer for the rest of its lifetime.
+                Ok(raw) => unsafe { braid_observe_fullscreen(raw) },
+                Err(err) => warn!(error = %err, "Could not observe macOS full screen"),
+            }
+        })
+        .build()
+}
+
 pub(super) fn on_window_event<R: Runtime>(window: &Window<R>, event: &WindowEvent) {
     if let WindowEvent::CloseRequested { api, .. } = event
         && window.label() == "main"
