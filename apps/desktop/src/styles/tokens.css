@@ -66,6 +66,10 @@
   --sidebar-width: 236px;
   --right-panel-width: 380px;
   --rail-width: 48px;
+  --mac-window-close: #ff5f57;
+  --mac-window-minimize: #ffbd2e;
+  --mac-window-zoom: #28c840;
+  --mac-window-glyph: rgb(0 0 0 / 65%);
   --content-width: 760px;
   --shell-frame-gap: 8px;
   --radius-chip: 5px;

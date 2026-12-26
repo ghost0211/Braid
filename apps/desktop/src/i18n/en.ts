@@ -166,6 +166,7 @@ export const en: Record<MessageKey, string> = {
   "titlebar.minimize": "Minimize window",
   "titlebar.maximize": "Maximize window",
   "titlebar.restore": "Restore window",
+  "titlebar.exitFullscreen": "Exit Full Screen",
   "titlebar.close": "Close window",
   "titlebar.navHistory": "Navigation history",
   "titlebar.back": "Back",

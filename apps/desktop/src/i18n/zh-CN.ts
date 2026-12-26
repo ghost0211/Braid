@@ -163,6 +163,7 @@ export const zhCN = {
   "titlebar.minimize": "最小化窗口",
   "titlebar.maximize": "最大化窗口",
   "titlebar.restore": "还原窗口",
+  "titlebar.exitFullscreen": "退出全屏",
   "titlebar.close": "关闭窗口",
   "titlebar.navHistory": "导航历史",
   "titlebar.back": "后退",

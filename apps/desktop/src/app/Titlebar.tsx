@@ -31,6 +31,7 @@ import {
 import { isScratchWorkspace } from "../stores/workspaces";
 import { addWorkspace, newTask, reportError } from "./actions";
 import { COMPACT_MENU_BREAKPOINT, isNarrowViewport } from "./breakpoints";
+import { MacFullscreenControls } from "./MacFullscreenControls";
 import { useMacMenu } from "./mac-menu";
 import {
   hasSelectableActiveZone,
@@ -898,6 +899,7 @@ export function Titlebar() {
       data-macos={isMac || undefined}
       data-tauri-drag-region
     >
+      {isMac && isTauri() && <MacFullscreenControls />}
       <div className="titlebar-left" data-tauri-drag-region>
         <div className="titlebar-rail-slot" data-tauri-drag-region>
           <IconButton

@@ -1,5 +1,12 @@
+import { emit, TauriEvent } from "@tauri-apps/api/event";
 import { clearMocks, mockIPC, mockWindows } from "@tauri-apps/api/mocks";
-import { act, cleanup, render, waitFor } from "@testing-library/react";
+import {
+  act,
+  cleanup,
+  fireEvent,
+  render,
+  waitFor,
+} from "@testing-library/react";
 import { StrictMode } from "react";
 import { afterEach, expect, test, vi } from "vitest";
 import { TooltipProvider } from "../components/ui";
@@ -10,6 +17,7 @@ import {
 import { t } from "../i18n";
 import { isMac, platformShortcut, shortcutLabel } from "../lib/platform";
 import { useUiStore } from "../stores/ui";
+import { MacFullscreenControls } from "./MacFullscreenControls";
 import {
   bindShortcuts,
   effectiveShortcut,
@@ -104,6 +112,7 @@ test("native Mac uses the system menu at both widths and keeps history and sideb
   expect(container.querySelector(".titlebar-menus")).toBeNull();
   expect(container.querySelector(".titlebar-toggle")).not.toBeNull();
   expect(container.querySelectorAll(".titlebar-nav-btn")).toHaveLength(2);
+  expect(container.querySelector(".mac-fullscreen-controls")).toBeNull();
   await waitFor(() => expect(installed).toHaveBeenCalledOnce());
   expect(inserted.sort()).toEqual(["Braid", "File", "Help", "View"]);
   expect(items.has(t("titlebar.file.importSessions"))).toBe(true);
@@ -124,6 +133,63 @@ test("native Mac uses the system menu at both widths and keeps history and sideb
     ),
   );
   expect(installed).toHaveBeenCalledOnce();
+});
+
+test("Mac fullscreen controls close, restore and minimize after native exit", async () => {
+  mockWindows("main");
+  const fullscreen = vi.fn().mockResolvedValue(true);
+  const close = vi.fn();
+  const minimize = vi.fn();
+  const setFullscreen = vi.fn();
+  mockIPC(
+    (cmd, args) => {
+      switch (cmd) {
+        case "plugin:window|is_fullscreen":
+          return fullscreen();
+        case "plugin:window|set_fullscreen":
+          return setFullscreen(args);
+        case "plugin:window|minimize":
+          return minimize();
+        case "plugin:window|close":
+          return close();
+      }
+    },
+    { shouldMockEvents: true },
+  );
+  const { container, findByRole, getByRole, unmount } = render(
+    <StrictMode>
+      <MacFullscreenControls />
+    </StrictMode>,
+  );
+  const resize = () =>
+    emit(TauriEvent.WINDOW_RESIZED, { width: 1280, height: 800 });
+  const group = await findByRole("group", {
+    name: t("titlebar.windowControls"),
+  });
+  expect(group.querySelectorAll("button")).toHaveLength(3);
+  fireEvent.click(getByRole("button", { name: t("titlebar.close") }));
+  expect(close).toHaveBeenCalledOnce();
+  fireEvent.click(getByRole("button", { name: t("titlebar.exitFullscreen") }));
+  expect(setFullscreen).toHaveBeenCalledWith({ label: "main", value: false });
+  fullscreen.mockResolvedValue(false);
+  await act(resize);
+  expect(container.querySelector("button")).toBeNull();
+  expect(minimize).not.toHaveBeenCalled();
+  fullscreen.mockResolvedValue(true);
+  await act(resize);
+  fireEvent.click(getByRole("button", { name: t("titlebar.minimize") }));
+  expect(setFullscreen).toHaveBeenCalledTimes(2);
+  await act(resize);
+  expect(minimize).not.toHaveBeenCalled();
+  fullscreen.mockResolvedValue(false);
+  await act(resize);
+  await act(resize);
+  expect(minimize).toHaveBeenCalledOnce();
+  expect(container.querySelector("button")).toBeNull();
+  unmount();
+  fullscreen.mockClear();
+  await resize();
+  expect(fullscreen).not.toHaveBeenCalled();
 });
 
 test("Mac uses Command for defaults, preserves explicit Control overrides and Ctrl+Tab", () => {

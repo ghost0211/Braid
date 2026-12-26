@@ -1,7 +1,7 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "macos-menu",
-  "description": "Extend the macOS application menu and restore the main window for menu commands.",
+  "description": "Extend the macOS application menu, restore the main window and control the macOS fullscreen window.",
   "platforms": ["macOS"],
   "windows": ["main"],
   "permissions": [
@@ -12,6 +12,8 @@
     "core:menu:allow-set-as-app-menu",
     "core:menu:allow-set-text",
     "core:menu:allow-set-enabled",
+    "core:window:allow-is-fullscreen",
+    "core:window:allow-set-fullscreen",
     "core:window:allow-show"
   ]
 }

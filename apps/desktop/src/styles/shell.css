@@ -23,6 +23,53 @@
   padding-right: 10px;
 }
 
+/* Fullscreen hides AppKit's buttons. Use the existing 82px inset so the
+   sidebar and history buttons stay in place across Spaces transitions. */
+.mac-fullscreen-controls {
+  position: absolute;
+  left: 8px;
+  top: 50%;
+  transform: translateY(-50%);
+  display: flex;
+  margin: 0;
+  border: 0;
+  padding: 0;
+  min-width: 0;
+}
+
+.mac-fullscreen-controls button {
+  width: 22px;
+  height: 26px;
+  padding: 0;
+  display: grid;
+  place-items: center;
+  border-radius: var(--radius-pill);
+  cursor: default;
+}
+
+.mac-fullscreen-controls svg {
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  color: transparent;
+}
+
+.mac-fullscreen-controls .mac-close {
+  background: var(--mac-window-close);
+}
+
+.mac-fullscreen-controls .mac-minimize {
+  background: var(--mac-window-minimize);
+}
+
+.mac-fullscreen-controls .mac-zoom {
+  background: var(--mac-window-zoom);
+}
+
+.mac-fullscreen-controls:where(:hover, :focus-within) svg {
+  color: var(--mac-window-glyph);
+}
+
 .titlebar-left {
   display: flex;
   flex: none;
