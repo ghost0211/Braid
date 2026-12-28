@@ -4,7 +4,13 @@
 > 状态：未开始 / 进行中 / 待合并 / 已合并 / 阻塞
 
 ## 当前阶段
-`v0.8.3` 已发布：在 `v0.8.2` 基础上新增单项目 **「主目录 + 附加目录」多根工作区** 全链路支持（契约 `v1.57`，零数据库迁移）：
+`v0.8.4` 已发布：在 `v0.8.3` 基础上合入动态皮肤引擎增强、全新「海风磨坊 1.1.0」动态皮肤（WP-143 ~ WP-145）、顶部菜单防误触修复与发版流水线调整：
+- **玻璃面板下动态皮肤可见性修复（WP-144）**：将粒子/花瓣/水波/极光/网格动效改为外层单次强度与平方根曲线补偿，修正花瓣首帧错峰与水波周期并补充商店大图静态预览说明，15 套市场动态皮肤在默认玻璃面板下可见性显著提升（已有皮肤无需重装）；
+- **「Windmill Coast · 海风磨坊 1.1.0」与独立背景侧栏圆角对齐（WP-143 + WP-145）**：官方皮肤市场扩至 33 套，新增 1080p 静音循环视频壁纸（四叶风车转动、塔身投影、薄云慢移、海面碎光、草穗摆动与 4 处波光，支持失焦暂停与减少动态回退静态封面），同步为带独立背景的桌面左侧栏统一 `--radius-frame` 圆角、边框与三栏对齐；
+- **顶部菜单防误触修复（`4b8a727`）**：在 `overlays.tsx` 为 `DropdownMenu` / `ContextMenu` 各类菜单项增加 `pointerdown` 归属守卫，拦截未经该项按下而直接 `pointerup` 触发的 Radix 合成点击，根治快速点击标题栏「文件 / 编辑 / 视图 / 帮助」并顺势微移松手时误进第一项的问题；
+- **发版流水线默认跳过 macOS 构建（`a14a330`）**：鉴于 GitHub 托管 macOS runner 持续排队 15 分钟超时取消，`.github/workflows/release.yml` 暂时默认跳过 `build-macos`，保留手动 `workflow_dispatch` 开启 `include_macos=true` 按需构建能力。
+
+`v0.8.3` 摘要：在 `v0.8.2` 基础上新增单项目 **「主目录 + 附加目录」多根工作区** 全链路支持（契约 `v1.57`，零数据库迁移）：
 - **协议与持久化（`ac63d77`）**：`Workspace` 与 `WorkspacePatch` 向后兼容追加 `additionalPaths`，持久化于既有 `workspaces.settings_json`，后端严格校验本地/同 SSH 主机目录存在性、规范化去重并在变更时自动失效文件索引缓存；
 - **编辑项目多目录管理（`ac63d77`）**：主目录只读带徽标且不可删除，附加目录支持本机多选与同主机 SSH 远端目录浏览器（`RemoteDirPickerDialog`）增删（仅解除关联不删磁盘文件），有运行中会话时温和提示且不中断任务；
 - **Agent 透传与文件作用域打通（`ac63d77`）**：`SessionSpec.additional_dirs` 自动透传至 `agy`/`claude`（`--add-dir`）与 `codex`（`workspaceWrite.writableRoots`）；附加目录纳入工作区一级只读预览范围（本机/SSH 一致，凭据硬黑名单持续生效），`@` 文件引用与右侧 `FilesPanel` 支持目录切换与来源徽标。
@@ -196,6 +202,9 @@ SP-01 结论已同步：ADR-001 改为默认共享进程池；WP-12、WP-13 任�
 | WP-140 | SSH 断网/休眠唤醒重连恢复 + 超大历史会话尾部分页减负 | v0.8.0-W2 | 已合并 | wp/140-ssh-reconnect-large-session-paging | 兼容追加契约 `v1.54`（`TaskEventsTailPage`、`task_events_tail`、`ssh_host_reconnect`，零迁移）：SSH 瞬断转可恢复 Notice 回退 `Idle` 保留会话 ID，支持 `online`/长时唤醒防抖探活与 `SshReconnectBar`；SQLite `Events::tail` 首屏 250 条尾部加载与顶部无跳动 `LoadEarlierBar` 懒加载 |
 | WP-141 | 主流 Agent 最新协议对齐（5 家内置 CLI） | v0.8.0-W1 | 已合并 | wp/141-agent-protocol-alignment | 零契约变更、纯 Provider/ACP 层：Claude 2.1.35x（`--forward-subagent-text`/`--effort`/`--fork-session`）、Codex 0.180.0（schema/`thread/sample/textDelta`/审阅 `effort` 回退）、agy 1.6.3（网络超时归类/`-32002`/`--add-dir`/`--sandbox`）、OpenCode ACP（`-32003` `quota_exhausted`）与 Pi 1.11.0（`--fork`/`excludeFromContext`） |
 | WP-142 | 皮肤场景锚点微动效（灯火/炊烟/星芒/波光）与静音循环视频壁纸 | v0.8.0-W2 | 已合并 | wp/142-live-scene-effects-and-video-wallpapers | 兼容追加契约 `v1.55`（仅 `skins.rs`，零迁移）：6 种与 `cover` 像素锁定的零脚本 GPU 微动效，升级 `winter-snow`（14 锚点：炉火/炊烟/月晕/星芒 + 三层飘雪）及 4 套高清皮肤至 `v2.1.0`；受控放行 `.webm`/`.mp4` 静音循环视频壁纸（EBML/`ftyp` 魔数与 15 MiB 校验、失焦暂停、减少动态展示封面与工坊导入） |
+| WP-143 | 「海风磨坊」动态视频皮肤（Windmill Coast 1.0.0） | v0.8.4-Skins | 已合并 | wp/143-windmill-coast | 零契约变更：官方市场扩至 33 套，新增 `windmill-coast` 1080p 静音循环视频壁纸（四叶风车顺时针转动与 4 处海面波光）、WebP 封面与 4 枚自定义 SVG 图标 |
+| WP-144 | 市场动态皮肤玻璃面板可见性修复 | v0.8.4-Skins | 已合并 | wp/144-skin-motion-visibility | 纯前端、零契约变更：粒子/花瓣/水波/极光/网格改为外层单次强度与平方根曲线、修正花瓣首帧错峰与水波周期，商店大图补静态预览提示，附 `e2e/skin-motion.spec.ts` 回归 |
+| WP-145 | 海风磨坊 1.1.0 环境动效与独立背景侧栏圆角对齐 | v0.8.4-Skins | 已合并 | wp/145-windmill-breeze | 零契约变更：升级 `windmill-coast` 至 `1.1.0`（薄云慢移、海面碎光、草穗随风摆动与日照变化，10 秒循环），为带独立背景的桌面左侧栏统一 `--radius-frame` 圆角与三栏对齐，附 `e2e/windmill-coast.spec.ts` 回归 |
 
 ## Backlog
 （联调中发现、暂不处理的问题）
