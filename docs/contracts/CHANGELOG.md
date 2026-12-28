@@ -703,3 +703,17 @@
   - `Workspace` 末尾追加可选字段 `additionalPaths?: string[]`（Rust：`additional_paths: Vec<String>`，`#[serde(default, skip_serializing_if = "Vec::is_empty")]`）。
   - `WorkspacePatch` 末尾追加可选可空字段 `additionalPaths?: string[] | null`（Rust：`additional_paths: Option<Vec<String>>`；省略或 `null` 表示保持不变，`[]` 表示清空所有附加目录，非空数组表示替换为经校验去重后的同端目录列表）。
 - **影响范围**：`braid-protocol` / `@braid/protocol-ts`、`braid-store`（`workspaces.rs`）、`braid-core`（`workspace.rs`、`support.rs`、`diff.rs`、`provider.rs`、`session.rs`、`side_question.rs`）、`braid-provider-{agy,claude,codex}` 与前端 `lib/ipc/mock.ts`、`features/sidebar/{WorkspaceRowMenu.tsx, RemoteDirPickerDialog.tsx}`、`features/changes/FilesPanel.tsx`、`styles/shell.css`、`i18n/{zh-CN,en}.ts`。均为向后兼容追加。
+
+## v1.58 · 2026-12-28 · 输入框可调节磨砂玻璃、皮肤样式与动态效果（兼容追加）
+
+依据 `02-architecture.md` 第 10 节流程，在 `SkinBackgroundConfig` 与 `SkinEffectsConfig` 末尾向后兼容追加可选字段并新增 `SkinComposerStyle` / `SkinComposerEffect` 枚举，不修改任何既有命令签名，零 SQLite 表结构迁移、零新增第三方依赖。
+
+- **动机**：带壁纸与毛玻璃面板的皮肤下，主输入框卡片 `.prompt-editor` 原本保持实心不透明底色且无法由皮肤声明样式或动效。通过新增可调节磨砂玻璃参数与声明式零脚本样式/动效字段，允许皮肤作者和用户在外观页微调卡片与皮肤工坊中自由定制输入框的通透度、模糊度、外观风格与纯 GPU 动效（旧版皮肤无需重新打包即可在玻璃皮肤下自动获得柔和磨砂效果，未知未来枚举沿用 WP-136 前向兼容优雅降级）。
+- **新增与扩展 DTO（`crates/braid-protocol/src/skins.rs` → `@braid/protocol-ts`）**：
+  - `SkinBackgroundConfig` 追加可选可空字段 `composerOpacity?: number | null`（`0.25..=1.0`）与 `composerBlurPx?: number | null`（`0.0..=24.0`）。
+  - 新增 `SkinComposerStyle`（`default | glass | pill | minimal | bordered | floating`）与 `SkinComposerEffect`（`none | glow | borderFlow | shimmer | aurora | pulse`）。
+  - `SkinEffectsConfig` 追加可选可空字段 `composerStyle?: SkinComposerStyle | null` 与 `composerEffect?: SkinComposerEffect | null`。
+- **安全与前向兼容校验（`crates/braid-core/src/skins.rs`）**：
+  - 校验 `background.composerOpacity`（`0.25..=1.0`）与 `background.composerBlurPx`（`0.0..=24.0`），并将二者纳入 `has_background_config` 判定。
+  - 清单前向兼容预处理器对未知未来 `effects.composerStyle` / `effects.composerEffect` 记录 `tracing::warn!` 并自动降级为默认。
+- **影响范围**：`braid-protocol` / `@braid/protocol-ts`、`braid-core/src/skins.rs`、前端 `styles/tokens.css`、`stores/{skin-overrides.ts, skins.ts}`、`features/skins/{runtime.ts, SkinDisplayTuningCard.tsx, SkinStudioDialog.tsx, skins.css}`、`features/composer/PromptEditor.tsx`、`i18n/{zh-CN,en}.ts` 与官方市场 5 套代表性皮肤升级。均为向后兼容追加。

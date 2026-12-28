@@ -7,7 +7,7 @@
       "id": "midnight-sakura",
       "name": "Midnight Sakura",
       "author": "Braid Community",
-      "version": "2.3.0",
+      "version": "2.4.0",
       "description": "Soft plum moonlit sakura garden with a warm flickering stone lantern, gentle pond shimmer, drifting petals, and frosted glass accents.",
       "tags": [
         "dark",
@@ -27,9 +27,9 @@
         "#4ade80"
       ],
       "previewImageUrl": "https://raw.githubusercontent.com/ghost0211/Braid/main/marketplace/previews/midnight-sakura.png",
-      "downloadUrl": "https://raw.githubusercontent.com/ghost0211/Braid/main/marketplace/packages/midnight-sakura-2.3.0.braid-skin",
-      "sha256": "309e3a521168f86d19a7a21b9e42b4d6b2410fa25947b7623df3607ab79fdee7",
-      "sizeBytes": 192270,
+      "downloadUrl": "https://raw.githubusercontent.com/ghost0211/Braid/main/marketplace/packages/midnight-sakura-2.4.0.braid-skin",
+      "sha256": "53e1eec807eac31e8101d653ad5d9bd4838baf2cc8fb9af22918a4080d071076",
+      "sizeBytes": 192302,
       "minAppVersion": "0.6.0"
     },
     {
@@ -203,7 +203,7 @@
       "id": "ocean-abyss",
       "name": "Ocean Abyss",
       "author": "Tidal Studio",
-      "version": "2.0.0",
+      "version": "2.1.0",
       "description": "Deep-sea teal workspace with caustic light rays, glass panels, and calm high-contrast code colors.",
       "tags": [
         "dark",
@@ -224,9 +224,9 @@
         "#38bdf8"
       ],
       "previewImageUrl": "https://raw.githubusercontent.com/ghost0211/Braid/main/marketplace/previews/ocean-abyss.png",
-      "downloadUrl": "https://raw.githubusercontent.com/ghost0211/Braid/main/marketplace/packages/ocean-abyss-2.0.0.braid-skin",
-      "sha256": "01d97c0f8c01882523c9355beb7d064c83f2a54ccc10b0e519b6089e5ab5d0a6",
-      "sizeBytes": 72440,
+      "downloadUrl": "https://raw.githubusercontent.com/ghost0211/Braid/main/marketplace/packages/ocean-abyss-2.1.0.braid-skin",
+      "sha256": "91c98dd889b148bba9999ca08f16bc0ea48c0a69ac2c11624e35aaf32dc02b24",
+      "sizeBytes": 72461,
       "minAppVersion": "0.6.0"
     },
     {
@@ -804,7 +804,7 @@
       "id": "blueprint-draft",
       "name": "Blueprint Draft",
       "author": "Drafting Room",
-      "version": "2.0.0",
+      "version": "2.1.0",
       "description": "Engineering cyanotype with a fine drafting grid, white-line gear schematic, dimension arrows and a title block; crisp technical type and highlighter-yellow accents.",
       "tags": [
         "dark",
@@ -826,9 +826,9 @@
         "#7fd4ff"
       ],
       "previewImageUrl": "https://raw.githubusercontent.com/ghost0211/Braid/main/marketplace/previews/blueprint-draft.png",
-      "downloadUrl": "https://raw.githubusercontent.com/ghost0211/Braid/main/marketplace/packages/blueprint-draft-2.0.0.braid-skin",
-      "sha256": "c80b20d3617dbe73ce32f47c1662cdb1a47fe00b0f2a02e97e36fbdd2c40359a",
-      "sizeBytes": 252948,
+      "downloadUrl": "https://raw.githubusercontent.com/ghost0211/Braid/main/marketplace/packages/blueprint-draft-2.1.0.braid-skin",
+      "sha256": "a15cb206229058b8b22f685b76d874b01d7a5fbc89859c06d13b59a89cabe472",
+      "sizeBytes": 252975,
       "minAppVersion": "0.6.0"
     },
     {
@@ -924,7 +924,7 @@
       "id": "winter-snow",
       "name": "Winter Snowfall",
       "author": "Snowfield Studio",
-      "version": "2.3.0",
+      "version": "2.4.0",
       "description": "Blue-hour winter valley with snow-laden pines, a warm-lit cabin with flickering windows and curling chimney smoke, moonlit drifts, twinkling stars, and live three-layer parallax snowfall.",
       "tags": [
         "dark",
@@ -946,16 +946,16 @@
         "#ffcf7a"
       ],
       "previewImageUrl": "https://raw.githubusercontent.com/ghost0211/Braid/main/marketplace/previews/winter-snow.png",
-      "downloadUrl": "https://raw.githubusercontent.com/ghost0211/Braid/main/marketplace/packages/winter-snow-2.3.0.braid-skin",
-      "sha256": "975bf701a15881f4c3e9ad97bf04ae64f6bf5481d1596e1208db9ca8e9fdc653",
-      "sizeBytes": 186410,
+      "downloadUrl": "https://raw.githubusercontent.com/ghost0211/Braid/main/marketplace/packages/winter-snow-2.4.0.braid-skin",
+      "sha256": "a846bd9cb809090469d4058d8d50a74cc6b5117956623b34985e04de8bb0c76b",
+      "sizeBytes": 186436,
       "minAppVersion": "0.7.5"
     },
     {
       "id": "windmill-coast",
       "name": "Windmill Coast · 海风磨坊",
       "author": "Braid",
-      "version": "1.1.0",
+      "version": "1.2.0",
       "description": "薄云缓缓飘过，风车的帆影掠过白墙。海面泛着碎金，草穗随风起伏。Slow clouds, turning sails, glints on the bay and sunlight sweeping across windblown grass.",
       "tags": [
         "dark",
@@ -976,9 +976,9 @@
         "#fff8e8"
       ],
       "previewImageUrl": "https://raw.githubusercontent.com/ghost0211/Braid/main/marketplace/previews/windmill-coast.png",
-      "downloadUrl": "https://raw.githubusercontent.com/ghost0211/Braid/main/marketplace/packages/windmill-coast-1.1.0.braid-skin",
-      "sha256": "9156f2ad60f80983451690e92e481f1e5931252f05b68174410cfa22ef87f832",
-      "sizeBytes": 9944396,
+      "downloadUrl": "https://raw.githubusercontent.com/ghost0211/Braid/main/marketplace/packages/windmill-coast-1.2.0.braid-skin",
+      "sha256": "6bc90bbbf981f32cebaf3e47de7de2c886fb6e44535b299eb5e5a230e0aaabce",
+      "sizeBytes": 9944418,
       "minAppVersion": "0.8.0"
     }
   ]

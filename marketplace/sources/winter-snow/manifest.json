@@ -3,7 +3,7 @@
   "id": "winter-snow",
   "name": "Winter Snowfall",
   "author": "Snowfield Studio",
-  "version": "2.3.0",
+  "version": "2.4.0",
   "description": "Blue-hour winter valley with snow-laden pines, a warm-lit cabin with flickering windows and curling chimney smoke, moonlit drifts, twinkling stars, and live three-layer parallax snowfall.",
   "tags": [
     "dark",
@@ -135,6 +135,8 @@
     },
     "panelOpacity": 0.66,
     "panelBlurPx": 4,
+    "composerOpacity": 0.6,
+    "composerBlurPx": 14,
     "motion": {
       "kind": "snow",
       "intensity": 0.75,
@@ -288,6 +290,8 @@
     "runningEffect": "sparkle",
     "dockStyle": "floating",
     "folderStyle": "tinted",
-    "projectRunningEffect": "shimmer"
+    "projectRunningEffect": "shimmer",
+    "composerStyle": "glass",
+    "composerEffect": "glow"
   }
 }

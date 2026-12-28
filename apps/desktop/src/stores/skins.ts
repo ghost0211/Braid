@@ -1,6 +1,8 @@
 import type {
   SaveCustomSkinInput,
   SkinBackgroundMotion,
+  SkinComposerEffect,
+  SkinComposerStyle,
   SkinDetail,
   SkinDockStyle,
   SkinFolderStyle,
@@ -44,6 +46,8 @@ interface SkinsState {
   dockStyle: SkinDockStyle;
   folderStyle: SkinFolderStyle;
   projectRunningEffect: SkinProjectRunningEffect;
+  composerStyle: SkinComposerStyle;
+  composerEffect: SkinComposerEffect;
   backgroundMotion: SkinBackgroundMotion | null;
   sceneBackdrop: ResolvedSceneBackdrop | null;
   videoBackdrop: ResolvedVideoBackdrop | null;
@@ -94,6 +98,8 @@ export const useSkinsStore = create<SkinsState>((set, get) => {
       dockStyle: applied.dockStyle,
       folderStyle: applied.folderStyle,
       projectRunningEffect: applied.projectRunningEffect,
+      composerStyle: applied.composerStyle,
+      composerEffect: applied.composerEffect,
       backgroundMotion: applied.backgroundMotion,
       sceneBackdrop: applied.sceneBackdrop,
       videoBackdrop: applied.videoBackdrop,
@@ -112,6 +118,8 @@ export const useSkinsStore = create<SkinsState>((set, get) => {
     dockStyle: "default",
     folderStyle: "default",
     projectRunningEffect: "pulse",
+    composerStyle: "default",
+    composerEffect: "none",
     backgroundMotion: null,
     sceneBackdrop: null,
     videoBackdrop: null,
@@ -220,6 +228,8 @@ export const useSkinsStore = create<SkinsState>((set, get) => {
         dockStyle: applied.dockStyle,
         folderStyle: applied.folderStyle,
         projectRunningEffect: applied.projectRunningEffect,
+        composerStyle: applied.composerStyle,
+        composerEffect: applied.composerEffect,
         backgroundMotion: applied.backgroundMotion,
         sceneBackdrop: applied.sceneBackdrop,
         videoBackdrop: applied.videoBackdrop,
@@ -240,6 +250,8 @@ export const useSkinsStore = create<SkinsState>((set, get) => {
         dockStyle: "default",
         folderStyle: "default",
         projectRunningEffect: "pulse",
+        composerStyle: "default",
+        composerEffect: "none",
         backgroundMotion: null,
         sceneBackdrop: null,
         videoBackdrop: null,

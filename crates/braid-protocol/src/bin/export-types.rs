@@ -258,6 +258,8 @@ fn generate(out_dir: &Path) -> Result<(), Box<dyn Error>> {
         braid_protocol::SkinFolderStyle,
         braid_protocol::SkinDockStyle,
         braid_protocol::SkinProjectRunningEffect,
+        braid_protocol::SkinComposerStyle,
+        braid_protocol::SkinComposerEffect,
         braid_protocol::SkinEffectsConfig,
         braid_protocol::SkinCodeTheme,
         braid_protocol::SkinFontFace,

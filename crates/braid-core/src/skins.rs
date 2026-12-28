@@ -26,10 +26,11 @@ use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
 use braid_protocol::{
     SaveCustomSkinInput, SkinAssetData, SkinBackgroundConfig, SkinBackgroundFit,
-    SkinBackgroundLayer, SkinBackgroundMotionKind, SkinCodeTheme, SkinContrastWarning, SkinDetail,
-    SkinDockStyle, SkinFolderStyle, SkinFontFace, SkinIconSlot, SkinManifest, SkinPolarity,
-    SkinProjectRunningEffect, SkinRunningEffect, SkinSceneEffect, SkinSceneEffectKind,
-    SkinSettings, SkinSummary, SkinVariants,
+    SkinBackgroundLayer, SkinBackgroundMotionKind, SkinCodeTheme, SkinComposerEffect,
+    SkinComposerStyle, SkinContrastWarning, SkinDetail, SkinDockStyle, SkinFolderStyle,
+    SkinFontFace, SkinIconSlot, SkinManifest, SkinPolarity, SkinProjectRunningEffect,
+    SkinRunningEffect, SkinSceneEffect, SkinSceneEffectKind, SkinSettings, SkinSummary,
+    SkinVariants,
 };
 use braid_store::Store;
 use parking_lot::Mutex as SyncMutex;
@@ -2168,6 +2169,36 @@ fn downgrade_unknown_future_manifest_enums(value: &mut serde_json::Value) {
             effects.remove("projectRunningEffect");
             stripped = true;
         }
+        if let Some(raw) = effects
+            .get("composerStyle")
+            .and_then(serde_json::Value::as_str)
+            .map(str::to_owned)
+            && serde_json::from_value::<SkinComposerStyle>(serde_json::Value::String(raw.clone()))
+                .is_err()
+        {
+            warn!(
+                skin_id = %skin_id,
+                composer_style = %raw,
+                "Downgrading unknown future effects.composerStyle to default"
+            );
+            effects.remove("composerStyle");
+            stripped = true;
+        }
+        if let Some(raw) = effects
+            .get("composerEffect")
+            .and_then(serde_json::Value::as_str)
+            .map(str::to_owned)
+            && serde_json::from_value::<SkinComposerEffect>(serde_json::Value::String(raw.clone()))
+                .is_err()
+        {
+            warn!(
+                skin_id = %skin_id,
+                composer_effect = %raw,
+                "Downgrading unknown future effects.composerEffect to default"
+            );
+            effects.remove("composerEffect");
+            stripped = true;
+        }
         if stripped && effects.is_empty() {
             root.remove("effects");
         }
@@ -2278,6 +2309,12 @@ fn validate_and_normalize_manifest(
         }
         if let Some(blur) = bg.panel_blur_px {
             validate_range(blur, 0.0, 24.0, "background.panelBlurPx")?;
+        }
+        if let Some(opacity) = bg.composer_opacity {
+            validate_range(opacity, 0.25, 1.0, "background.composerOpacity")?;
+        }
+        if let Some(blur) = bg.composer_blur_px {
+            validate_range(blur, 0.0, 24.0, "background.composerBlurPx")?;
         }
         if let Some(motion) = bg.motion.take() {
             if let Some(intensity) = motion.intensity {
@@ -3590,6 +3627,8 @@ fn has_background_config(bg: Option<&SkinBackgroundConfig>) -> bool {
             || cfg.conversation.is_some()
             || cfg.panel_opacity.is_some_and(|v| v < 0.999)
             || cfg.panel_blur_px.is_some_and(|v| v > 0.0)
+            || cfg.composer_opacity.is_some_and(|v| v < 0.999)
+            || cfg.composer_blur_px.is_some_and(|v| v > 0.0)
             || cfg.motion.as_ref().is_some_and(|motion| {
                 !matches!(motion.kind, braid_protocol::SkinBackgroundMotionKind::None)
             })
@@ -4523,6 +4562,8 @@ mod tests {
                         conversation: None,
                         panel_opacity: Some(0.9),
                         panel_blur_px: Some(8.0),
+                        composer_opacity: Some(0.62),
+                        composer_blur_px: Some(12.0),
                         motion: None,
                         scene_effects: vec![],
                         scene_aspect_ratio: None,
@@ -5229,7 +5270,9 @@ mod tests {
                 "runningEffect": "wave",
                 "dockStyle": "glassIsland",
                 "folderStyle": "neonTab",
-                "projectRunningEffect": "hologram"
+                "projectRunningEffect": "hologram",
+                "composerStyle": "crystalDeck",
+                "composerEffect": "plasmaArc"
             }
         })
         .to_string();
@@ -5277,6 +5320,8 @@ mod tests {
         assert!(effects.dock_style.is_none());
         assert!(effects.folder_style.is_none());
         assert!(effects.project_running_effect.is_none());
+        assert!(effects.composer_style.is_none());
+        assert!(effects.composer_effect.is_none());
 
         // Even unreferenced future SVG assets are still sanitized on install!
         let sanitized_future =
@@ -5779,5 +5824,88 @@ mod tests {
             .await
             .expect_err("missing posterAsset must be rejected");
         assert!(err.message.contains("missing file"), "{}", err.message);
+    }
+
+    #[tokio::test]
+    async fn composer_glass_and_effects_validation_and_roundtrip() {
+        let tmp = tempfile::tempdir().unwrap();
+        let store = Store::open_in(tmp.path().join("store")).await.unwrap();
+
+        // 1. Valid composer frosted glass + style + effect installs and round-trips cleanly.
+        let valid = serde_json::json!({
+            "schemaVersion": 1,
+            "id": "composer-glass-skin",
+            "name": "Composer Glass Skin",
+            "variants": {
+                "dark": {
+                    "--bg-app": "#0c1320",
+                    "--bg-panel": "#132033",
+                    "--text-primary": "#eef4ff",
+                    "--accent": "#73e4d4",
+                    "--text-on-accent": "#071a1c"
+                }
+            },
+            "background": {
+                "composerOpacity": 0.56,
+                "composerBlurPx": 14.0
+            },
+            "effects": {
+                "composerStyle": "floating",
+                "composerEffect": "borderFlow"
+            }
+        })
+        .to_string();
+
+        let summary = install_skin_from_json(&store, &valid)
+            .await
+            .expect("valid composer glass manifest should install");
+        assert!(summary.has_background);
+
+        let detail = get_skin(&store, "composer-glass-skin")
+            .await
+            .expect("get installed composer skin");
+        let bg = detail.manifest.background.as_ref().expect("background");
+        assert_eq!(bg.composer_opacity, Some(0.56));
+        assert_eq!(bg.composer_blur_px, Some(14.0));
+        let effects = detail.manifest.effects.as_ref().expect("effects");
+        assert_eq!(effects.composer_style, Some(SkinComposerStyle::Floating));
+        assert_eq!(
+            effects.composer_effect,
+            Some(SkinComposerEffect::BorderFlow)
+        );
+
+        // 2. Out-of-range composerOpacity (< 0.25 or > 1.0) is rejected.
+        for bad_opacity in [0.1, 0.24, 1.01] {
+            let bad = serde_json::json!({
+                "schemaVersion": 1,
+                "id": "bad-composer-opacity",
+                "name": "Bad Opacity",
+                "variants": { "dark": { "--bg-app": "#111316" } },
+                "background": { "composerOpacity": bad_opacity }
+            })
+            .to_string();
+            let err = install_skin_from_json(&store, &bad)
+                .await
+                .expect_err("out-of-range composerOpacity must be rejected");
+            assert_eq!(err.code, BraidError::INVALID_PATH);
+            assert!(err.message.contains("composerOpacity"), "{}", err.message);
+        }
+
+        // 3. Out-of-range composerBlurPx (< 0.0 or > 24.0) is rejected.
+        for bad_blur in [-1.0, 24.5, 40.0] {
+            let bad = serde_json::json!({
+                "schemaVersion": 1,
+                "id": "bad-composer-blur",
+                "name": "Bad Blur",
+                "variants": { "dark": { "--bg-app": "#111316" } },
+                "background": { "composerBlurPx": bad_blur }
+            })
+            .to_string();
+            let err = install_skin_from_json(&store, &bad)
+                .await
+                .expect_err("out-of-range composerBlurPx must be rejected");
+            assert_eq!(err.code, BraidError::INVALID_PATH);
+            assert!(err.message.contains("composerBlurPx"), "{}", err.message);
+        }
     }
 }

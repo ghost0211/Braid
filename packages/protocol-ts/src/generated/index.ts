@@ -134,6 +134,8 @@ export type { SkinBackgroundLayer } from "./SkinBackgroundLayer.js";
 export type { SkinBackgroundMotion } from "./SkinBackgroundMotion.js";
 export type { SkinBackgroundMotionKind } from "./SkinBackgroundMotionKind.js";
 export type { SkinCodeTheme } from "./SkinCodeTheme.js";
+export type { SkinComposerEffect } from "./SkinComposerEffect.js";
+export type { SkinComposerStyle } from "./SkinComposerStyle.js";
 export type { SkinContrastWarning } from "./SkinContrastWarning.js";
 export type { SkinDetail } from "./SkinDetail.js";
 export type { SkinDockStyle } from "./SkinDockStyle.js";

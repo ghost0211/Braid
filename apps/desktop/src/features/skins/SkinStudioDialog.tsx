@@ -6,6 +6,8 @@ import type {
   SkinBackgroundFit,
   SkinBackgroundLayer,
   SkinBackgroundMotionKind,
+  SkinComposerEffect,
+  SkinComposerStyle,
   SkinDetail,
   SkinDockStyle,
   SkinFolderStyle,
@@ -254,6 +256,8 @@ interface StudioDraft {
   radiusControlPx: number;
   panelOpacity: number;
   panelBlurPx: number;
+  composerOpacity: number;
+  composerBlurPx: number;
   bgApp: SkinBackgroundLayer | null;
   bgSidebar: SkinBackgroundLayer | null;
   bgConversation: SkinBackgroundLayer | null;
@@ -266,6 +270,8 @@ interface StudioDraft {
   dockStyle: SkinDockStyle;
   folderStyle: SkinFolderStyle;
   projectRunningEffect: SkinProjectRunningEffect;
+  composerStyle: SkinComposerStyle;
+  composerEffect: SkinComposerEffect;
   motionKind: SkinBackgroundMotionKind;
   motionIntensity: number;
   motionSpeed: number;
@@ -333,6 +339,8 @@ function createInitialDraft(
       radiusControlPx: 8,
       panelOpacity: 1,
       panelBlurPx: 0,
+      composerOpacity: 1,
+      composerBlurPx: 0,
       bgApp: null,
       bgSidebar: null,
       bgConversation: null,
@@ -345,6 +353,8 @@ function createInitialDraft(
       dockStyle: "default",
       folderStyle: "default",
       projectRunningEffect: "pulse",
+      composerStyle: "default",
+      composerEffect: "none",
       motionKind: "none",
       motionIntensity: 0.5,
       motionSpeed: 1,
@@ -384,6 +394,8 @@ function createInitialDraft(
     radiusControlPx: parsePxToken(sampleTokens["--radius-control"], 8),
     panelOpacity: m.background?.panelOpacity ?? 1,
     panelBlurPx: m.background?.panelBlurPx ?? 0,
+    composerOpacity: m.background?.composerOpacity ?? 1,
+    composerBlurPx: m.background?.composerBlurPx ?? 0,
     bgApp: m.background?.app ? { ...m.background.app } : null,
     bgSidebar: m.background?.sidebar ? { ...m.background.sidebar } : null,
     bgConversation: m.background?.conversation
@@ -398,6 +410,8 @@ function createInitialDraft(
     dockStyle: m.effects?.dockStyle ?? "default",
     folderStyle: m.effects?.folderStyle ?? "default",
     projectRunningEffect: m.effects?.projectRunningEffect ?? "pulse",
+    composerStyle: m.effects?.composerStyle ?? "default",
+    composerEffect: m.effects?.composerEffect ?? "none",
     motionKind: m.background?.motion?.kind ?? "none",
     motionIntensity: m.background?.motion?.intensity ?? 0.5,
     motionSpeed: m.background?.motion?.speed ?? 1,
@@ -448,6 +462,8 @@ function buildManifestFromDraft(draft: StudioDraft): SkinManifest {
     .filter((v): v is string => Boolean(v && parseHexRgb(v)));
 
   const hasGlass = draft.panelOpacity < 0.999 || draft.panelBlurPx > 0;
+  const hasComposerGlass =
+    draft.composerOpacity < 0.999 || draft.composerBlurPx > 0;
   const motion =
     draft.motionKind !== "none"
       ? {
@@ -462,6 +478,7 @@ function buildManifestFromDraft(draft: StudioDraft): SkinManifest {
     draft.bgSidebar ||
     draft.bgConversation ||
     hasGlass ||
+    hasComposerGlass ||
     motion ||
     hasSceneEffects
       ? {
@@ -470,6 +487,8 @@ function buildManifestFromDraft(draft: StudioDraft): SkinManifest {
           conversation: draft.bgConversation,
           panelOpacity: hasGlass ? draft.panelOpacity : null,
           panelBlurPx: hasGlass ? draft.panelBlurPx : null,
+          composerOpacity: hasComposerGlass ? draft.composerOpacity : null,
+          composerBlurPx: hasComposerGlass ? draft.composerBlurPx : null,
           motion,
           sceneEffects: hasSceneEffects ? draft.sceneEffects : undefined,
           sceneAspectRatio:
@@ -483,13 +502,17 @@ function buildManifestFromDraft(draft: StudioDraft): SkinManifest {
     draft.runningEffect !== "spinner" ||
     draft.dockStyle !== "default" ||
     draft.folderStyle !== "default" ||
-    draft.projectRunningEffect !== "pulse";
+    draft.projectRunningEffect !== "pulse" ||
+    draft.composerStyle !== "default" ||
+    draft.composerEffect !== "none";
   const effects = hasEffects
     ? {
         runningEffect: draft.runningEffect,
         dockStyle: draft.dockStyle,
         folderStyle: draft.folderStyle,
         projectRunningEffect: draft.projectRunningEffect,
+        composerStyle: draft.composerStyle,
+        composerEffect: draft.composerEffect,
       }
     : null;
 
@@ -988,6 +1011,12 @@ export function SkinStudioDialog({
               prev.panelOpacity >= 0.99 && prev.panelBlurPx === 0
                 ? 8
                 : prev.panelBlurPx,
+            composerOpacity:
+              prev.composerOpacity >= 0.99 ? 0.62 : prev.composerOpacity,
+            composerBlurPx:
+              prev.composerOpacity >= 0.99 && prev.composerBlurPx === 0
+                ? 12
+                : prev.composerBlurPx,
           };
         }
         if (layerKey === "sidebar") return { ...prev, bgSidebar: nextLayer };
@@ -1377,6 +1406,30 @@ export function SkinStudioDialog({
           value,
           label: t(
             `skins.studio.effects.projectRunning.${value}` as MessageKey,
+          ),
+        }),
+      ),
+    [t],
+  );
+
+  const composerStyleOptions = useMemo(
+    () =>
+      ["default", "glass", "pill", "minimal", "bordered", "floating"].map(
+        (value) => ({
+          value,
+          label: t(`skins.studio.effects.composerStyle.${value}` as MessageKey),
+        }),
+      ),
+    [t],
+  );
+
+  const composerEffectOptions = useMemo(
+    () =>
+      ["none", "glow", "borderFlow", "shimmer", "aurora", "pulse"].map(
+        (value) => ({
+          value,
+          label: t(
+            `skins.studio.effects.composerEffect.${value}` as MessageKey,
           ),
         }),
       ),
@@ -1864,6 +1917,46 @@ export function SkinStudioDialog({
                         }
                       />
                     </label>
+                    <label className="skin-studio-slider-row">
+                      <span>
+                        {t("skins.studio.surface.composerOpacity")}:{" "}
+                        <strong>
+                          {Math.round(draft.composerOpacity * 100)}%
+                        </strong>
+                      </span>
+                      <input
+                        type="range"
+                        min={0.25}
+                        max={1}
+                        step={0.01}
+                        value={draft.composerOpacity}
+                        onChange={(event) =>
+                          setDraft((prev) => ({
+                            ...prev,
+                            composerOpacity: Number(event.target.value),
+                          }))
+                        }
+                      />
+                    </label>
+                    <label className="skin-studio-slider-row">
+                      <span>
+                        {t("skins.studio.surface.composerBlur")}:{" "}
+                        <strong>{draft.composerBlurPx}px</strong>
+                      </span>
+                      <input
+                        type="range"
+                        min={0}
+                        max={24}
+                        step={1}
+                        value={draft.composerBlurPx}
+                        onChange={(event) =>
+                          setDraft((prev) => ({
+                            ...prev,
+                            composerBlurPx: Number(event.target.value),
+                          }))
+                        }
+                      />
+                    </label>
                   </div>
                 </div>
 
@@ -2241,6 +2334,38 @@ export function SkinStudioDialog({
                             ...prev,
                             projectRunningEffect:
                               value as SkinProjectRunningEffect,
+                          }))
+                        }
+                      />
+                    </div>
+                    <div className="skin-studio-field">
+                      <span className="skin-studio-label">
+                        {t("skins.studio.effects.composerStyleLabel")}
+                      </span>
+                      <Select
+                        label={t("skins.studio.effects.composerStyleLabel")}
+                        value={draft.composerStyle}
+                        options={composerStyleOptions}
+                        onValueChange={(value) =>
+                          setDraft((prev) => ({
+                            ...prev,
+                            composerStyle: value as SkinComposerStyle,
+                          }))
+                        }
+                      />
+                    </div>
+                    <div className="skin-studio-field">
+                      <span className="skin-studio-label">
+                        {t("skins.studio.effects.composerEffectLabel")}
+                      </span>
+                      <Select
+                        label={t("skins.studio.effects.composerEffectLabel")}
+                        value={draft.composerEffect}
+                        options={composerEffectOptions}
+                        onValueChange={(value) =>
+                          setDraft((prev) => ({
+                            ...prev,
+                            composerEffect: value as SkinComposerEffect,
                           }))
                         }
                       />

@@ -238,6 +238,14 @@ pub struct SkinBackgroundConfig {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional = nullable)]
     pub panel_blur_px: Option<f64>,
+    /// Translucent composer card opacity (`0.25..=1.0`, contract v1.58).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
+    pub composer_opacity: Option<f64>,
+    /// Composer card frosted blur radius in pixels (`0.0..=24.0`, contract v1.58).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
+    pub composer_blur_px: Option<f64>,
     /// Optional zero-script GPU dynamic background layer.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional = nullable)]
@@ -322,7 +330,45 @@ pub enum SkinProjectRunningEffect {
     Minimal,
 }
 
-/// Optional expressive runtime effects for running indicators, folders, and the left dock.
+/// Visual treatment applied to the floating prompt composer card (contract v1.58).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub enum SkinComposerStyle {
+    /// Classic elevated card (default).
+    #[default]
+    Default,
+    /// Specular frosted glass card with luminous top highlight rim.
+    Glass,
+    /// Soft rounded capsule composer silhouette.
+    Pill,
+    /// Minimal low-chrome borderless treatment that blends with artwork.
+    Minimal,
+    /// Crisp architectural double-accent border treatment.
+    Bordered,
+    /// Elevated floating depth shadow with subtle focus lift.
+    Floating,
+}
+
+/// Zero-script GPU dynamic effect applied to the prompt composer card (contract v1.58).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub enum SkinComposerEffect {
+    /// No composer animation (default).
+    #[default]
+    None,
+    /// Soft breathing accent halo around the composer.
+    Glow,
+    /// Luminous accent beam flowing continuously along the composer perimeter.
+    BorderFlow,
+    /// Periodic diagonal frosted-glass light sheen sweep.
+    Shimmer,
+    /// Low-saturation multi-stop aurora ribbon drifting across the glass edge.
+    Aurora,
+    /// Rhythmic focus/active border pulse ring.
+    Pulse,
+}
+
+/// Optional expressive runtime effects for running indicators, folders, the left dock, and the composer.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
 pub struct SkinEffectsConfig {
@@ -342,6 +388,14 @@ pub struct SkinEffectsConfig {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional = nullable)]
     pub project_running_effect: Option<SkinProjectRunningEffect>,
+    /// Prompt composer card visual style (contract v1.58).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
+    pub composer_style: Option<SkinComposerStyle>,
+    /// Prompt composer card dynamic GPU effect (contract v1.58).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
+    pub composer_effect: Option<SkinComposerEffect>,
 }
 
 /// Optional Shiki syntax-highlighting theme IDs for dark and light modes.
@@ -655,6 +709,8 @@ mod tests {
                 conversation: None,
                 panel_opacity: Some(0.84),
                 panel_blur_px: Some(12.0),
+                composer_opacity: Some(0.58),
+                composer_blur_px: Some(14.0),
                 motion: None,
                 scene_effects: vec![SkinSceneEffect {
                     kind: SkinSceneEffectKind::Flicker,
@@ -682,6 +738,8 @@ mod tests {
                 dock_style: Some(SkinDockStyle::Glow),
                 folder_style: Some(SkinFolderStyle::Badge),
                 project_running_effect: Some(SkinProjectRunningEffect::Aurora),
+                composer_style: Some(SkinComposerStyle::Glass),
+                composer_effect: Some(SkinComposerEffect::BorderFlow),
             }),
         };
 
@@ -697,6 +755,8 @@ mod tests {
         );
         assert_eq!(val["background"]["panelOpacity"], 0.84);
         assert_eq!(val["background"]["panelBlurPx"], 12.0);
+        assert_eq!(val["background"]["composerOpacity"], 0.58);
+        assert_eq!(val["background"]["composerBlurPx"], 14.0);
         assert_eq!(val["background"]["sceneEffects"][0]["kind"], "flicker");
         assert_eq!(val["background"]["sceneEffects"][0]["color"], "#ffcf7a");
         assert!(val["background"]["sceneAspectRatio"].as_f64().unwrap() > 1.77);
@@ -708,6 +768,8 @@ mod tests {
         assert_eq!(val["effects"]["dockStyle"], "glow");
         assert_eq!(val["effects"]["folderStyle"], "badge");
         assert_eq!(val["effects"]["projectRunningEffect"], "aurora");
+        assert_eq!(val["effects"]["composerStyle"], "glass");
+        assert_eq!(val["effects"]["composerEffect"], "borderFlow");
 
         let back: SkinManifest = serde_json::from_value(val).expect("deserialize manifest");
         assert_eq!(back, manifest);
@@ -757,6 +819,26 @@ mod tests {
             serde_json::to_value(SkinProjectRunningEffect::Shimmer).unwrap(),
             "shimmer"
         );
+        for (style, expected) in [
+            (SkinComposerStyle::Default, "default"),
+            (SkinComposerStyle::Glass, "glass"),
+            (SkinComposerStyle::Pill, "pill"),
+            (SkinComposerStyle::Minimal, "minimal"),
+            (SkinComposerStyle::Bordered, "bordered"),
+            (SkinComposerStyle::Floating, "floating"),
+        ] {
+            assert_eq!(serde_json::to_value(style).unwrap(), expected);
+        }
+        for (effect, expected) in [
+            (SkinComposerEffect::None, "none"),
+            (SkinComposerEffect::Glow, "glow"),
+            (SkinComposerEffect::BorderFlow, "borderFlow"),
+            (SkinComposerEffect::Shimmer, "shimmer"),
+            (SkinComposerEffect::Aurora, "aurora"),
+            (SkinComposerEffect::Pulse, "pulse"),
+        ] {
+            assert_eq!(serde_json::to_value(effect).unwrap(), expected);
+        }
         assert_eq!(
             serde_json::to_value(SkinIconSlot::FolderRunning).unwrap(),
             "folderRunning"

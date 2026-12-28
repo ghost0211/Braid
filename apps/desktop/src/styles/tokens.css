@@ -104,6 +104,8 @@
   --skin-bg-conversation-scrim-opacity: 0;
   --skin-panel-opacity: 1;
   --skin-panel-blur: 0px;
+  --skin-composer-opacity: 1;
+  --skin-composer-blur: 0px;
   --icon-stroke-width: 1.75;
 }
 

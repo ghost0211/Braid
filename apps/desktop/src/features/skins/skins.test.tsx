@@ -1328,9 +1328,13 @@ describe("WP-121 Skin engine runtime, icons, security, and Appearance UI", () =>
 
     const tuningCard = await screen.findByTestId("skin-display-tuning");
     expect(tuningCard.textContent).toContain("Rich Skin hd-tune-alpha");
-    expect(
-      document.getElementById(ACTIVE_SKIN_STYLE_ID)?.textContent,
-    ).toContain("--skin-panel-blur: 10px;");
+    const initialCss =
+      document.getElementById(ACTIVE_SKIN_STYLE_ID)?.textContent ?? "";
+    expect(initialCss).toContain("--skin-panel-blur: 10px;");
+    // Glass skin without explicit composerOpacity/composerBlurPx gets smart frosted-glass fallback.
+    expect(initialCss).toContain("--skin-composer-blur: 10px;");
+    expect(initialCss).toContain("--skin-composer-opacity: 0.88;");
+    expect(document.documentElement.dataset.skinComposerGlass).toBe("true");
 
     // One-click "Crisp Wallpaper (0px Blur)" preset immediately updates live CSS variables.
     fireEvent.click(within(tuningCard).getByTestId("skin-tuning-preset-crisp"));
@@ -1339,11 +1343,16 @@ describe("WP-121 Skin engine runtime, icons, security, and Appearance UI", () =>
     expect(afterCrispCss).toContain("--skin-panel-blur: 0px;");
     expect(afterCrispCss).toContain("--skin-panel-opacity: 0.62;");
     expect(afterCrispCss).toContain("--skin-bg-app-scrim-opacity: 0.08;");
+    expect(afterCrispCss).toContain("--skin-composer-blur: 10px;");
+    expect(afterCrispCss).toContain("--skin-composer-opacity: 0.56;");
     expect(document.documentElement.dataset.skinGlass).toBe("true");
+    expect(document.documentElement.dataset.skinComposerGlass).toBe("true");
     expect(getSkinDisplayOverride("hd-tune-alpha")).toEqual({
       panelBlurPx: 0,
       panelOpacity: 0.62,
       bgScrimOpacity: 0.08,
+      composerBlurPx: 10,
+      composerOpacity: 0.56,
     });
 
     // Individual range slider overrides persist and apply immediately.
@@ -1356,11 +1365,19 @@ describe("WP-121 Skin engine runtime, icons, security, and Appearance UI", () =>
     fireEvent.change(within(tuningCard).getByLabelText("背景暗度遮罩"), {
       target: { value: "0.04" },
     });
+    fireEvent.change(within(tuningCard).getByLabelText("输入框磨砂模糊"), {
+      target: { value: "18" },
+    });
+    fireEvent.change(within(tuningCard).getByLabelText("输入框不透明度"), {
+      target: { value: "0.48" },
+    });
     const afterSlidersCss =
       document.getElementById(ACTIVE_SKIN_STYLE_ID)?.textContent ?? "";
     expect(afterSlidersCss).toContain("--skin-panel-blur: 3px;");
     expect(afterSlidersCss).toContain("--skin-panel-opacity: 0.52;");
     expect(afterSlidersCss).toContain("--skin-bg-app-scrim-opacity: 0.04;");
+    expect(afterSlidersCss).toContain("--skin-composer-blur: 18px;");
+    expect(afterSlidersCss).toContain("--skin-composer-opacity: 0.48;");
 
     // Switching to another skin keeps overrides isolated per skin.
     await act(async () => {
@@ -1375,9 +1392,11 @@ describe("WP-121 Skin engine runtime, icons, security, and Appearance UI", () =>
     await act(async () => {
       await useSkinsStore.getState().selectSkin("hd-tune-alpha");
     });
-    expect(
-      document.getElementById(ACTIVE_SKIN_STYLE_ID)?.textContent,
-    ).toContain("--skin-panel-blur: 3px;");
+    const restoredCss =
+      document.getElementById(ACTIVE_SKIN_STYLE_ID)?.textContent ?? "";
+    expect(restoredCss).toContain("--skin-panel-blur: 3px;");
+    expect(restoredCss).toContain("--skin-composer-blur: 18px;");
+    expect(restoredCss).toContain("--skin-composer-opacity: 0.48;");
 
     // Theme Studio live preview ignores saved display overrides so draft edits stay faithful.
     const alphaDetail = await api.skinGet("hd-tune-alpha");

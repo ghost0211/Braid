@@ -3,7 +3,7 @@
   "id": "windmill-coast",
   "name": "Windmill Coast · 海风磨坊",
   "author": "Braid",
-  "version": "1.1.0",
+  "version": "1.2.0",
   "description": "薄云缓缓飘过，风车的帆影掠过白墙。海面泛着碎金，草穗随风起伏。Slow clouds, turning sails, glints on the bay and sunlight sweeping across windblown grass.",
   "tags": [
     "dark",
@@ -135,6 +135,8 @@
     },
     "panelOpacity": 0.55,
     "panelBlurPx": 0.6,
+    "composerOpacity": 0.56,
+    "composerBlurPx": 12,
     "sceneAspectRatio": 1.77778,
     "sceneEffects": [
       {
@@ -197,6 +199,8 @@
     "runningEffect": "spinner",
     "dockStyle": "floating",
     "folderStyle": "tinted",
-    "projectRunningEffect": "shimmer"
+    "projectRunningEffect": "shimmer",
+    "composerStyle": "glass",
+    "composerEffect": "shimmer"
   }
 }

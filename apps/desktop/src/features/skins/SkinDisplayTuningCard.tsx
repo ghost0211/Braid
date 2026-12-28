@@ -5,9 +5,13 @@ import { type MessageKey, useT } from "../../i18n";
 import {
   clearSkinDisplayOverride,
   MAX_OVERRIDE_BG_SCRIM_OPACITY,
+  MAX_OVERRIDE_COMPOSER_BLUR_PX,
+  MAX_OVERRIDE_COMPOSER_OPACITY,
   MAX_OVERRIDE_PANEL_BLUR_PX,
   MAX_OVERRIDE_PANEL_OPACITY,
   MIN_OVERRIDE_BG_SCRIM_OPACITY,
+  MIN_OVERRIDE_COMPOSER_BLUR_PX,
+  MIN_OVERRIDE_COMPOSER_OPACITY,
   MIN_OVERRIDE_PANEL_BLUR_PX,
   MIN_OVERRIDE_PANEL_OPACITY,
   SKIN_DISPLAY_PRESETS,
@@ -30,7 +34,8 @@ export interface SkinDisplayTuningCardProps {
 /**
  * Live per-skin display override card in Settings -> Appearance.
  * Lets users tune frosted panel blur (down to 0px crisp wallpaper), panel opacity,
- * and background scrim darkness on any active wallpaper skin without editing the package.
+ * background scrim darkness, and composer frosted glass on any active wallpaper skin
+ * without editing the package.
  */
 export function SkinDisplayTuningCard({
   detail,
@@ -48,16 +53,33 @@ export function SkinDisplayTuningCard({
   const defaultPanelOpacity = Math.round((bg.panelOpacity ?? 1) * 100) / 100;
   const defaultScrimOpacity =
     Math.round((appLayer.scrimOpacity ?? 0) * 100) / 100;
+  const hasPanelGlass = defaultPanelOpacity < 0.999 || defaultBlurPx > 0;
+  const defaultComposerBlurPx = Math.round(
+    bg.composerBlurPx ?? (hasPanelGlass ? Math.max(8, defaultBlurPx) : 0),
+  );
+  const defaultComposerOpacity =
+    Math.round(
+      (bg.composerOpacity ??
+        (hasPanelGlass
+          ? Math.min(0.9, Math.max(0.5, defaultPanelOpacity + 0.06))
+          : 1)) * 100,
+    ) / 100;
 
   const currentBlurPx = override?.panelBlurPx ?? defaultBlurPx;
   const currentPanelOpacity = override?.panelOpacity ?? defaultPanelOpacity;
   const currentScrimOpacity = override?.bgScrimOpacity ?? defaultScrimOpacity;
+  const currentComposerBlurPx =
+    override?.composerBlurPx ?? defaultComposerBlurPx;
+  const currentComposerOpacity =
+    override?.composerOpacity ?? defaultComposerOpacity;
 
   const hasCustomOverride = Boolean(
     override &&
       (override.panelBlurPx !== undefined ||
         override.panelOpacity !== undefined ||
-        override.bgScrimOpacity !== undefined),
+        override.bgScrimOpacity !== undefined ||
+        override.composerBlurPx !== undefined ||
+        override.composerOpacity !== undefined),
   );
 
   const applyPreset = (presetId: SkinDisplayPresetId) => {
@@ -98,7 +120,9 @@ export function SkinDisplayTuningCard({
           const active =
             currentBlurPx === preset.panelBlurPx &&
             Math.abs(currentPanelOpacity - preset.panelOpacity) < 0.015 &&
-            Math.abs(currentScrimOpacity - preset.bgScrimOpacity) < 0.015;
+            Math.abs(currentScrimOpacity - preset.bgScrimOpacity) < 0.015 &&
+            currentComposerBlurPx === preset.composerBlurPx &&
+            Math.abs(currentComposerOpacity - preset.composerOpacity) < 0.015;
           return (
             <button
               key={presetId}
@@ -182,6 +206,54 @@ export function SkinDisplayTuningCard({
             onChange={(event) =>
               setSkinDisplayOverride(skinId, {
                 bgScrimOpacity: Number(event.target.value),
+              })
+            }
+          />
+        </label>
+
+        <label className="skin-tuning-slider-field">
+          <span className="skin-tuning-slider-label">
+            <span>{t("skins.tuning.composerBlur")}</span>
+            <strong className="skin-tuning-slider-value">
+              {currentComposerBlurPx === 0
+                ? t("skins.tuning.blurOff")
+                : `${currentComposerBlurPx}px`}
+            </strong>
+          </span>
+          <input
+            type="range"
+            className="skin-tuning-range"
+            aria-label={t("skins.tuning.composerBlur")}
+            min={MIN_OVERRIDE_COMPOSER_BLUR_PX}
+            max={MAX_OVERRIDE_COMPOSER_BLUR_PX}
+            step={1}
+            value={currentComposerBlurPx}
+            onChange={(event) =>
+              setSkinDisplayOverride(skinId, {
+                composerBlurPx: Number(event.target.value),
+              })
+            }
+          />
+        </label>
+
+        <label className="skin-tuning-slider-field">
+          <span className="skin-tuning-slider-label">
+            <span>{t("skins.tuning.composerOpacity")}</span>
+            <strong className="skin-tuning-slider-value">
+              {Math.round(currentComposerOpacity * 100)}%
+            </strong>
+          </span>
+          <input
+            type="range"
+            className="skin-tuning-range"
+            aria-label={t("skins.tuning.composerOpacity")}
+            min={MIN_OVERRIDE_COMPOSER_OPACITY}
+            max={MAX_OVERRIDE_COMPOSER_OPACITY}
+            step={0.02}
+            value={currentComposerOpacity}
+            onChange={(event) =>
+              setSkinDisplayOverride(skinId, {
+                composerOpacity: Number(event.target.value),
               })
             }
           />

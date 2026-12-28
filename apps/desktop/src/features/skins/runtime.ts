@@ -3,6 +3,8 @@ import type {
   SkinBackgroundFit,
   SkinBackgroundLayer,
   SkinBackgroundMotion,
+  SkinComposerEffect,
+  SkinComposerStyle,
   SkinDetail,
   SkinDockStyle,
   SkinFolderStyle,
@@ -65,6 +67,8 @@ export interface AppliedSkinRuntimeState {
   dockStyle: SkinDockStyle;
   folderStyle: SkinFolderStyle;
   projectRunningEffect: SkinProjectRunningEffect;
+  composerStyle: SkinComposerStyle;
+  composerEffect: SkinComposerEffect;
   backgroundMotion: SkinBackgroundMotion | null;
   sceneBackdrop: ResolvedSceneBackdrop | null;
   videoBackdrop: ResolvedVideoBackdrop | null;
@@ -72,12 +76,19 @@ export interface AppliedSkinRuntimeState {
 
 const DEFAULT_RUNTIME_EFFECTS: Pick<
   AppliedSkinRuntimeState,
-  "runningEffect" | "dockStyle" | "folderStyle" | "projectRunningEffect"
+  | "runningEffect"
+  | "dockStyle"
+  | "folderStyle"
+  | "projectRunningEffect"
+  | "composerStyle"
+  | "composerEffect"
 > = {
   runningEffect: "spinner",
   dockStyle: "default",
   folderStyle: "default",
   projectRunningEffect: "pulse",
+  composerStyle: "default",
+  composerEffect: "none",
 };
 
 function clampNumber(
@@ -214,6 +225,8 @@ function buildAppliedState(
     | "dockStyle"
     | "folderStyle"
     | "projectRunningEffect"
+    | "composerStyle"
+    | "composerEffect"
     | "backgroundMotion"
     | "sceneBackdrop"
     | "videoBackdrop"
@@ -231,6 +244,10 @@ function buildAppliedState(
     projectRunningEffect:
       effects?.projectRunningEffect ??
       DEFAULT_RUNTIME_EFFECTS.projectRunningEffect,
+    composerStyle:
+      effects?.composerStyle ?? DEFAULT_RUNTIME_EFFECTS.composerStyle,
+    composerEffect:
+      effects?.composerEffect ?? DEFAULT_RUNTIME_EFFECTS.composerEffect,
     backgroundMotion: resolveBackgroundMotion(bg?.motion),
     sceneBackdrop: resolveSceneBackdrop(detail, urlMap),
     videoBackdrop: resolveVideoBackdrop(detail, urlMap),
@@ -454,10 +471,13 @@ function clearSkinDomAttributes(root: HTMLElement) {
   delete root.dataset.skinBgSidebar;
   delete root.dataset.skinBgConversation;
   delete root.dataset.skinGlass;
+  delete root.dataset.skinComposerGlass;
   delete root.dataset.skinRunningEffect;
   delete root.dataset.skinDockStyle;
   delete root.dataset.skinFolderStyle;
   delete root.dataset.skinProjectRunningEffect;
+  delete root.dataset.skinComposerStyle;
+  delete root.dataset.skinComposerEffect;
   delete root.dataset.skinBgMotion;
   delete root.dataset.skinSceneEffects;
 }
@@ -597,11 +617,44 @@ function renderActiveSkinToDom(): AppliedSkinRuntimeState {
       ((effectivePanelOpacity !== null && effectivePanelOpacity < 0.999) ||
         (effectivePanelBlurPx !== null && effectivePanelBlurPx > 0)),
   );
+  const defaultComposerOpacityFromGlass = hasGlass
+    ? Math.round(
+        Math.min(0.9, Math.max(0.5, (effectivePanelOpacity ?? 0.72) + 0.06)) *
+          100,
+      ) / 100
+    : null;
+  const defaultComposerBlurFromGlass = hasGlass
+    ? Math.max(8, Math.round(effectivePanelBlurPx ?? 0))
+    : null;
+
+  const effectiveComposerOpacity =
+    typeof displayOverride?.composerOpacity === "number"
+      ? Math.min(1, Math.max(0.25, displayOverride.composerOpacity))
+      : typeof bg?.composerOpacity === "number"
+        ? Math.min(1, Math.max(0.25, bg.composerOpacity))
+        : defaultComposerOpacityFromGlass;
+  const effectiveComposerBlurPx =
+    typeof displayOverride?.composerBlurPx === "number"
+      ? Math.min(24, Math.max(0, displayOverride.composerBlurPx))
+      : typeof bg?.composerBlurPx === "number"
+        ? Math.min(24, Math.max(0, bg.composerBlurPx))
+        : defaultComposerBlurFromGlass;
+  const hasComposerGlass = Boolean(
+    (effectiveComposerOpacity !== null && effectiveComposerOpacity < 0.999) ||
+      (effectiveComposerBlurPx !== null && effectiveComposerBlurPx > 0),
+  );
+
   if (effectivePanelOpacity !== null) {
     rootDecls.push(`  --skin-panel-opacity: ${effectivePanelOpacity};`);
   }
   if (effectivePanelBlurPx !== null) {
     rootDecls.push(`  --skin-panel-blur: ${effectivePanelBlurPx}px;`);
+  }
+  if (effectiveComposerOpacity !== null) {
+    rootDecls.push(`  --skin-composer-opacity: ${effectiveComposerOpacity};`);
+  }
+  if (effectiveComposerBlurPx !== null) {
+    rootDecls.push(`  --skin-composer-blur: ${effectiveComposerBlurPx}px;`);
   }
   if (typeof detail.manifest.iconStrokeWidth === "number") {
     const clamped = Math.min(
@@ -643,6 +696,7 @@ function renderActiveSkinToDom(): AppliedSkinRuntimeState {
   if (sidebarBg.active) root.dataset.skinBgSidebar = "true";
   if (convBg.active) root.dataset.skinBgConversation = "true";
   if (hasGlass) root.dataset.skinGlass = "true";
+  if (hasComposerGlass) root.dataset.skinComposerGlass = "true";
 
   const candidateCodeTheme =
     effectiveTheme === "light"
@@ -668,6 +722,12 @@ function renderActiveSkinToDom(): AppliedSkinRuntimeState {
   }
   if (effects?.projectRunningEffect) {
     root.dataset.skinProjectRunningEffect = effects.projectRunningEffect;
+  }
+  if (effects?.composerStyle) {
+    root.dataset.skinComposerStyle = effects.composerStyle;
+  }
+  if (effects?.composerEffect) {
+    root.dataset.skinComposerEffect = effects.composerEffect;
   }
   const resolvedMotion = resolveBackgroundMotion(bg?.motion);
   if (resolvedMotion) {

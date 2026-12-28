@@ -5604,6 +5604,24 @@ function validateManifest(skinId, manifest, sourceDir) {
   ) {
     fail("background.sceneAspectRatio must be between 0.25 and 8.0");
   }
+  if (
+    manifest.background?.composerOpacity !== undefined &&
+    manifest.background?.composerOpacity !== null &&
+    (typeof manifest.background.composerOpacity !== "number" ||
+      manifest.background.composerOpacity < 0.25 ||
+      manifest.background.composerOpacity > 1.0)
+  ) {
+    fail("background.composerOpacity must be between 0.25 and 1.0");
+  }
+  if (
+    manifest.background?.composerBlurPx !== undefined &&
+    manifest.background?.composerBlurPx !== null &&
+    (typeof manifest.background.composerBlurPx !== "number" ||
+      manifest.background.composerBlurPx < 0 ||
+      manifest.background.composerBlurPx > 24)
+  ) {
+    fail("background.composerBlurPx must be between 0 and 24");
+  }
   if (manifest.effects) {
     const runningEffects = [
       "spinner",
@@ -5622,6 +5640,22 @@ function validateManifest(skinId, manifest, sourceDir) {
       "border",
       "aurora",
       "minimal",
+    ];
+    const composerStyles = [
+      "default",
+      "glass",
+      "pill",
+      "minimal",
+      "bordered",
+      "floating",
+    ];
+    const composerEffects = [
+      "none",
+      "glow",
+      "borderFlow",
+      "shimmer",
+      "aurora",
+      "pulse",
     ];
     const effects = manifest.effects;
     if (
@@ -5643,6 +5677,18 @@ function validateManifest(skinId, manifest, sourceDir) {
       fail(
         `unsupported effects.projectRunningEffect '${effects.projectRunningEffect}'`,
       );
+    }
+    if (
+      effects.composerStyle &&
+      !composerStyles.includes(effects.composerStyle)
+    ) {
+      fail(`unsupported effects.composerStyle '${effects.composerStyle}'`);
+    }
+    if (
+      effects.composerEffect &&
+      !composerEffects.includes(effects.composerEffect)
+    ) {
+      fail(`unsupported effects.composerEffect '${effects.composerEffect}'`);
     }
   }
   const referenced = new Set();

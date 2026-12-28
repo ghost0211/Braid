@@ -2150,9 +2150,13 @@ mod tests {
                     | "harbor-dusk"
                     | "cosmic-nebula"
             ) {
+                let expected_version = match id.as_str() {
+                    "winter-snow" | "midnight-sakura" => "2.4.0",
+                    _ => "2.3.0",
+                };
                 assert_eq!(
-                    summary.version, "2.3.0",
-                    "{id} should be upgraded to v2.3.0"
+                    summary.version, expected_version,
+                    "{id} should be upgraded to v{expected_version}"
                 );
                 let bg = detail
                     .manifest
@@ -2167,6 +2171,55 @@ mod tests {
                     bg.scene_aspect_ratio.is_some(),
                     "{id} must define sceneAspectRatio"
                 );
+            }
+            if let Some((expected_ver, expected_style, expected_effect)) = match id.as_str() {
+                "windmill-coast" => Some((
+                    "1.2.0",
+                    braid_protocol::SkinComposerStyle::Glass,
+                    braid_protocol::SkinComposerEffect::Shimmer,
+                )),
+                "winter-snow" => Some((
+                    "2.4.0",
+                    braid_protocol::SkinComposerStyle::Glass,
+                    braid_protocol::SkinComposerEffect::Glow,
+                )),
+                "midnight-sakura" => Some((
+                    "2.4.0",
+                    braid_protocol::SkinComposerStyle::Floating,
+                    braid_protocol::SkinComposerEffect::BorderFlow,
+                )),
+                "ocean-abyss" => Some((
+                    "2.1.0",
+                    braid_protocol::SkinComposerStyle::Pill,
+                    braid_protocol::SkinComposerEffect::Aurora,
+                )),
+                "blueprint-draft" => Some((
+                    "2.1.0",
+                    braid_protocol::SkinComposerStyle::Bordered,
+                    braid_protocol::SkinComposerEffect::Pulse,
+                )),
+                _ => None,
+            } {
+                assert_eq!(
+                    summary.version, expected_ver,
+                    "{id} should be upgraded to v{expected_ver}"
+                );
+                let bg = detail
+                    .manifest
+                    .background
+                    .as_ref()
+                    .expect("adapted composer skin must have background");
+                assert!(
+                    bg.composer_opacity.is_some() && bg.composer_blur_px.is_some(),
+                    "{id} must define composerOpacity and composerBlurPx"
+                );
+                let eff = detail
+                    .manifest
+                    .effects
+                    .as_ref()
+                    .expect("adapted composer skin must have effects");
+                assert_eq!(eff.composer_style, Some(expected_style));
+                assert_eq!(eff.composer_effect, Some(expected_effect));
             }
         }
         assert!(

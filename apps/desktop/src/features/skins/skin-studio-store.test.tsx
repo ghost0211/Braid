@@ -715,24 +715,24 @@ describe("WP-122 Visual Theme Studio & Online Community Skin Store", () => {
       "gruvbox-dark-medium",
     );
 
-    // WP-135 + WP-142 living-scene upgrade: winter-snow installs as v2.3.0 with
-    // HD WebP artwork, native `snow` motion kind, pixel-locked sceneEffects, and folderRunning slot.
+    // WP-135 + WP-142 + composer glass upgrade: winter-snow installs as v2.4.0 with
+    // HD WebP artwork, native `snow` motion kind, pixel-locked sceneEffects, composer glass, and folderRunning slot.
     const winterEntry = catalog.entries.find(
       (entry) => entry.id === "winter-snow",
     );
-    expect(winterEntry?.version).toBe("2.3.0");
+    expect(winterEntry?.version).toBe("2.4.0");
     expect(winterEntry?.minAppVersion).toBe("0.7.5");
     expect(winterEntry?.tags).toContain("hd");
 
-    for (const livingId of [
-      "winter-snow",
-      "midnight-sakura",
-      "old-town-water",
-      "harbor-dusk",
-      "cosmic-nebula",
-    ]) {
+    for (const [livingId, expectedVer] of [
+      ["winter-snow", "2.4.0"],
+      ["midnight-sakura", "2.4.0"],
+      ["old-town-water", "2.3.0"],
+      ["harbor-dusk", "2.3.0"],
+      ["cosmic-nebula", "2.3.0"],
+    ] as const) {
       const livingEntry = catalog.entries.find((e) => e.id === livingId);
-      expect(livingEntry?.version).toBe("2.3.0");
+      expect(livingEntry?.version).toBe(expectedVer);
       expect(livingEntry?.tags).toContain("hd");
     }
 
@@ -761,7 +761,9 @@ describe("WP-122 Visual Theme Studio & Online Community Skin Store", () => {
       "terracotta-dusk",
     ]) {
       const upgraded = catalog.entries.find((e) => e.id === expectedHdId);
-      expect(upgraded?.version).toBe("2.0.0");
+      expect(upgraded?.version).toBe(
+        expectedHdId === "blueprint-draft" ? "2.1.0" : "2.0.0",
+      );
       expect(upgraded?.tags).toContain("hd");
     }
 
@@ -771,7 +773,7 @@ describe("WP-122 Visual Theme Studio & Online Community Skin Store", () => {
         "winter-snow",
       );
       expect(installed.id).toBe("winter-snow");
-      expect(installed.version).toBe("2.3.0");
+      expect(installed.version).toBe("2.4.0");
       expect(installed.hasBackground).toBe(true);
       expect(installed.hasIcons).toBe(true);
       await useSkinsStore.getState().load();
@@ -779,12 +781,17 @@ describe("WP-122 Visual Theme Studio & Online Community Skin Store", () => {
     });
     expect(document.documentElement.dataset.skin).toBe("winter-snow");
     expect(document.documentElement.dataset.skinBgMotion).toBe("snow");
+    expect(document.documentElement.dataset.skinComposerGlass).toBe("true");
+    expect(document.documentElement.dataset.skinComposerStyle).toBe("glass");
+    expect(document.documentElement.dataset.skinComposerEffect).toBe("glow");
     expect(
       useSkinsStore.getState().sceneBackdrop?.effects.length,
     ).toBeGreaterThanOrEqual(10);
-    expect(
-      document.getElementById(ACTIVE_SKIN_STYLE_ID)?.textContent,
-    ).toContain("--skin-panel-blur: 4px;");
+    const winterStyleCss =
+      document.getElementById(ACTIVE_SKIN_STYLE_ID)?.textContent ?? "";
+    expect(winterStyleCss).toContain("--skin-panel-blur: 4px;");
+    expect(winterStyleCss).toContain("--skin-composer-blur: 14px;");
+    expect(winterStyleCss).toContain("--skin-composer-opacity: 0.6;");
     // User preference is still dark from the Memphis check above -> dark variant + Nord.
     expect(document.documentElement.dataset.theme).toBe("dark");
     expect(document.documentElement.dataset.skinLockedTheme).toBeUndefined();
@@ -796,23 +803,123 @@ describe("WP-122 Visual Theme Studio & Online Community Skin Store", () => {
     });
   });
 
-  test("Windmill Coast activates a looping wallpaper with a static preview and sea shimmer", async () => {
+  test("Windmill Coast activates a looping wallpaper with a static preview, sea shimmer, and frosted composer", async () => {
     const installed = await api.skinRegistryInstall(
       "official",
       "windmill-coast",
     );
+    expect(installed.version).toBe("1.2.0");
     expect(installed.previewAsset).toBe("assets/backgrounds/coast.webp");
     expect(installed.contrastWarningCount).toBe(0);
     await act(async () => {
       await useSkinsStore.getState().load();
       await useSkinsStore.getState().selectSkin(installed.id);
     });
-    const { videoBackdrop, sceneBackdrop } = useSkinsStore.getState();
+    const { videoBackdrop, sceneBackdrop, composerStyle, composerEffect } =
+      useSkinsStore.getState();
     expect(videoBackdrop?.mimeType).toBe("video/webm");
     expect(videoBackdrop?.posterUrl).toMatch(/^blob:/);
     expect(sceneBackdrop?.effects).toContainEqual(
       expect.objectContaining({ kind: "shimmer" }),
     );
+    expect(composerStyle).toBe("glass");
+    expect(composerEffect).toBe("shimmer");
+    expect(document.documentElement.dataset.skinComposerGlass).toBe("true");
+    expect(document.documentElement.dataset.skinComposerStyle).toBe("glass");
+    expect(document.documentElement.dataset.skinComposerEffect).toBe("shimmer");
+    const windmillCss =
+      document.getElementById(ACTIVE_SKIN_STYLE_ID)?.textContent ?? "";
+    expect(windmillCss).toContain("--skin-composer-opacity: 0.56;");
+    expect(windmillCss).toContain("--skin-composer-blur: 12px;");
+  });
+
+  test("Theme Studio configures composer glass, style, and dynamic effect with live preview and persistence", async () => {
+    HTMLElement.prototype.scrollIntoView = vi.fn();
+    const saveSpy = vi.spyOn(api, "skinSaveCustom");
+
+    render(
+      <TooltipProvider delayDuration={0}>
+        <SkinsSection />
+        <ToastViewport />
+      </TooltipProvider>,
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: "新建皮肤" }));
+    const dialog = await screen.findByRole("dialog");
+
+    fireEvent.change(within(dialog).getByLabelText("皮肤名称"), {
+      target: { value: "Frosted Composer Studio" },
+    });
+    fireEvent.change(within(dialog).getByLabelText("皮肤 ID"), {
+      target: { value: "frosted-composer-studio" },
+    });
+
+    // Colors & Surface tab: set composer frosted glass sliders
+    fireEvent.click(within(dialog).getByRole("tab", { name: "配色与质感" }));
+    const composerOpacityInput =
+      within(dialog).getByLabelText(/输入框不透明度/);
+    const composerBlurInput = within(dialog).getByLabelText(/输入框毛玻璃模糊/);
+    fireEvent.change(composerOpacityInput, { target: { value: "0.58" } });
+    fireEvent.change(composerBlurInput, { target: { value: "16" } });
+
+    await waitFor(() => {
+      const css =
+        document.getElementById(ACTIVE_SKIN_STYLE_ID)?.textContent ?? "";
+      expect(css).toContain("--skin-composer-opacity: 0.58;");
+      expect(css).toContain("--skin-composer-blur: 16px;");
+      expect(document.documentElement.dataset.skinComposerGlass).toBe("true");
+    });
+
+    // Effects tab: choose composerStyle = "pill" and composerEffect = "aurora"
+    fireEvent.click(within(dialog).getByRole("tab", { name: "动效与样式" }));
+    const pickOption = async (label: string, optionName: string) => {
+      const trigger = within(dialog).getByRole("combobox", { name: label });
+      fireEvent.keyDown(trigger, { key: "Enter" });
+      fireEvent.click(await screen.findByRole("option", { name: optionName }));
+    };
+    await pickOption("输入框样式", "圆润胶囊（pill）");
+    await pickOption("输入框动态效果", "极光微彩底纹（aurora）");
+
+    await waitFor(() => {
+      expect(document.documentElement.dataset.skinComposerStyle).toBe("pill");
+      expect(document.documentElement.dataset.skinComposerEffect).toBe(
+        "aurora",
+      );
+    });
+
+    // Save & Apply -> persists manifest fields and applies to runtime store
+    fireEvent.click(within(dialog).getByRole("button", { name: "保存并应用" }));
+    await waitFor(() => {
+      expect(screen.queryByRole("dialog")).toBeNull();
+      expect(document.documentElement.dataset.skin).toBe(
+        "frosted-composer-studio",
+      );
+    });
+    expect(saveSpy).toHaveBeenCalledWith(
+      expect.objectContaining({
+        manifest: expect.objectContaining({
+          id: "frosted-composer-studio",
+          background: expect.objectContaining({
+            composerOpacity: 0.58,
+            composerBlurPx: 16,
+          }),
+          effects: expect.objectContaining({
+            composerStyle: "pill",
+            composerEffect: "aurora",
+          }),
+        }),
+      }),
+    );
+    expect(useSkinsStore.getState().composerStyle).toBe("pill");
+    expect(useSkinsStore.getState().composerEffect).toBe("aurora");
+
+    // Switching back to default cleans up all composer dataset attributes
+    await act(async () => {
+      await useSkinsStore.getState().selectSkin("default");
+    });
+    expect(document.documentElement.dataset.skinComposerGlass).toBeUndefined();
+    expect(document.documentElement.dataset.skinComposerStyle).toBeUndefined();
+    expect(document.documentElement.dataset.skinComposerEffect).toBeUndefined();
   });
 
   test("static CSS inspector detects all forbidden directives and Studio/Store meet English a11y checks", async () => {

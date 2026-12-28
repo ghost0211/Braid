@@ -156,6 +156,41 @@
   background: transparent;
 }
 
+/* Decorative clipped surface inside .prompt-editor so visual effects never clip .prompt-suggestions. */
+.prompt-editor-fx {
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  overflow: hidden;
+  pointer-events: none;
+  z-index: 0;
+}
+
+.prompt-editor > :not(.prompt-editor-fx):not(.prompt-suggestions) {
+  position: relative;
+  z-index: 1;
+}
+
+:root[data-skin-composer-glass="true"] .prompt-editor {
+  background: color-mix(
+    in srgb,
+    var(--bg-elevated) calc(var(--skin-composer-opacity, 1) * 100%),
+    transparent
+  );
+  backdrop-filter: blur(var(--skin-composer-blur, 0px));
+  -webkit-backdrop-filter: blur(var(--skin-composer-blur, 0px));
+  border-color: color-mix(in srgb, var(--border-strong) 72%, transparent);
+}
+
+:root[data-skin-composer-glass="true"]
+  .prompt-editor
+  .prompt-plus-btn:hover:not(:disabled),
+:root[data-skin-composer-glass="true"]
+  .prompt-editor
+  .prompt-ghost-trigger:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--bg-hover) 72%, transparent);
+}
+
 /* --- 2. Custom SkinIcon Slot Helpers --- */
 
 .skin-icon {
@@ -2985,6 +3020,251 @@
     .sidebar-project-row[data-running="true"]::after,
   :root[data-skin-project-running-effect="shimmer"]
     .sidebar-scratch-header[data-running="true"]::after {
+    display: none;
+  }
+}
+
+/* 7.4b Composer styles & zero-script GPU dynamic effects (contract v1.58) */
+:root[data-skin-composer-style="glass"] .prompt-editor {
+  backdrop-filter: blur(var(--skin-composer-blur, 10px)) saturate(1.22);
+  -webkit-backdrop-filter: blur(var(--skin-composer-blur, 10px)) saturate(1.22);
+  border-color: color-mix(in srgb, var(--text-primary) 18%, var(--border));
+  box-shadow:
+    inset 0 1px 0 color-mix(in srgb, var(--text-primary) 20%, transparent),
+    inset 0 -1px 0 color-mix(in srgb, var(--border-strong) 40%, transparent),
+    var(--shadow-composer);
+}
+
+:root[data-skin-composer-style="pill"] .prompt-editor {
+  border-radius: calc(var(--radius-composer) + 8px);
+}
+
+:root[data-skin-composer-style="pill"] .prompt-editor .prompt-input {
+  border-radius: calc(var(--radius-composer) + 8px)
+    calc(var(--radius-composer) + 8px) 0 0;
+  padding-inline: 18px;
+}
+
+:root[data-skin-composer-style="pill"] .prompt-editor .prompt-toolbar {
+  padding-inline: 14px;
+}
+
+:root[data-skin-composer-style="minimal"] .prompt-editor {
+  border-color: color-mix(in srgb, var(--border) 55%, transparent);
+  box-shadow: var(--shadow-frame);
+}
+
+:root[data-skin-composer-style="bordered"] .prompt-editor {
+  border-color: color-mix(in srgb, var(--accent) 46%, var(--border-strong));
+  box-shadow:
+    0 0 0 1px color-mix(in srgb, var(--accent) 18%, transparent),
+    inset 0 0 0 1px color-mix(in srgb, var(--accent) 12%, transparent),
+    var(--shadow-composer);
+}
+
+:root[data-skin-composer-style="floating"] .prompt-editor {
+  border-color: color-mix(in srgb, var(--border-strong) 78%, transparent);
+  box-shadow:
+    var(--shadow-floating),
+    inset 0 1px 0 color-mix(in srgb, var(--text-primary) 12%, transparent);
+  transition:
+    transform var(--motion-standard),
+    border-color var(--motion-fast),
+    box-shadow var(--motion-standard);
+}
+
+/* Composer dynamic effects (base .prompt-editor rules before higher-specificity focus/light rules) */
+:root[data-skin-composer-effect="glow"] .prompt-editor {
+  animation: skin-composer-glow 3600ms ease-in-out infinite;
+}
+
+:root[data-skin-composer-effect="pulse"] .prompt-editor {
+  animation: skin-composer-pulse 3200ms ease-in-out infinite;
+}
+
+:root[data-skin-composer-style="glass"][data-theme="light"] .prompt-editor {
+  border-color: color-mix(in srgb, var(--bg-panel) 72%, var(--border-strong));
+  box-shadow:
+    inset 0 1px 0 color-mix(in srgb, var(--bg-panel) 88%, transparent),
+    inset 0 -1px 0 color-mix(in srgb, var(--border-strong) 34%, transparent),
+    var(--shadow-composer);
+}
+
+:root[data-skin-composer-glass="true"] .prompt-editor:focus-within {
+  border-color: color-mix(in srgb, var(--accent) 52%, var(--border-strong));
+}
+
+:root[data-skin-composer-style="minimal"] .prompt-editor:focus-within {
+  border-color: color-mix(in srgb, var(--accent) 55%, transparent);
+  box-shadow:
+    0 0 0 1px color-mix(in srgb, var(--accent) 22%, transparent),
+    var(--shadow-frame);
+}
+
+:root[data-skin-composer-style="bordered"] .prompt-editor:focus-within {
+  border-color: color-mix(in srgb, var(--accent) 78%, var(--border-strong));
+  box-shadow:
+    0 0 0 2px color-mix(in srgb, var(--accent) 22%, transparent),
+    var(--shadow-composer);
+}
+
+:root[data-skin-composer-style="floating"] .prompt-editor:focus-within {
+  transform: translateY(-1px);
+  border-color: color-mix(in srgb, var(--accent) 56%, var(--border-strong));
+}
+
+:root[data-skin-composer-effect="glow"] .prompt-editor:focus-within {
+  animation-duration: 2400ms;
+}
+
+@keyframes skin-composer-glow {
+  0%,
+  100% {
+    box-shadow:
+      var(--shadow-composer),
+      0 0 0 1px color-mix(in srgb, var(--accent) 18%, transparent),
+      0 0 14px color-mix(in srgb, var(--accent) 12%, transparent);
+  }
+  50% {
+    box-shadow:
+      var(--shadow-composer),
+      0 0 0 1px color-mix(in srgb, var(--accent) 42%, transparent),
+      0 0 24px color-mix(in srgb, var(--accent) 26%, transparent);
+  }
+}
+
+:root[data-skin-composer-effect="borderFlow"] .prompt-editor-fx {
+  padding: 1.5px;
+  -webkit-mask:
+    linear-gradient(var(--text-primary) 0 0) content-box,
+    linear-gradient(var(--text-primary) 0 0);
+  -webkit-mask-composite: xor;
+  mask:
+    linear-gradient(var(--text-primary) 0 0) content-box,
+    linear-gradient(var(--text-primary) 0 0);
+  mask-composite: exclude;
+}
+
+:root[data-skin-composer-effect="borderFlow"] .prompt-editor-fx::before {
+  content: "";
+  position: absolute;
+  inset: -120%;
+  background: conic-gradient(
+    from 0deg,
+    transparent 0deg,
+    transparent 120deg,
+    color-mix(in srgb, var(--accent) 85%, transparent) 165deg,
+    color-mix(in srgb, var(--status-running) 75%, transparent) 195deg,
+    transparent 245deg,
+    transparent 360deg
+  );
+  animation: skin-composer-border-flow 6400ms linear infinite;
+  will-change: transform;
+}
+
+:root[data-skin-composer-effect="aurora"] .prompt-editor-fx::before {
+  content: "";
+  position: absolute;
+  inset: -40% -25%;
+  background:
+    radial-gradient(
+      48% 70% at 22% 35%,
+      color-mix(in srgb, var(--accent) 22%, transparent),
+      transparent 70%
+    ),
+    radial-gradient(
+      46% 68% at 78% 65%,
+      color-mix(in srgb, var(--status-done) 18%, transparent),
+      transparent 70%
+    ),
+    radial-gradient(
+      42% 62% at 52% 20%,
+      color-mix(in srgb, var(--status-approval) 14%, transparent),
+      transparent 72%
+    );
+  opacity: 0.72;
+  animation: skin-composer-aurora 9500ms ease-in-out infinite alternate;
+  will-change: transform, opacity;
+}
+
+:root[data-skin-composer-effect="borderFlow"]
+  .prompt-editor:focus-within
+  .prompt-editor-fx::before {
+  animation-duration: 3800ms;
+}
+
+@keyframes skin-composer-border-flow {
+  from {
+    transform: rotate(0deg);
+  }
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+:root[data-skin-composer-effect="shimmer"] .prompt-editor-fx::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  width: 48%;
+  background: linear-gradient(
+    112deg,
+    transparent 0%,
+    color-mix(in srgb, var(--text-primary) 5%, transparent) 32%,
+    color-mix(in srgb, var(--accent) 16%, transparent) 50%,
+    color-mix(in srgb, var(--text-primary) 5%, transparent) 68%,
+    transparent 100%
+  );
+  transform: translate3d(-150%, 0, 0);
+  animation: skin-composer-shimmer 5600ms ease-in-out infinite;
+  will-change: transform;
+}
+
+@keyframes skin-composer-shimmer {
+  0%,
+  55% {
+    transform: translate3d(-150%, 0, 0);
+  }
+  100% {
+    transform: translate3d(340%, 0, 0);
+  }
+}
+
+@keyframes skin-composer-aurora {
+  0% {
+    transform: translate3d(-6%, 2%, 0) scale(1);
+    opacity: 0.56;
+  }
+  100% {
+    transform: translate3d(6%, -3%, 0) scale(1.06);
+    opacity: 0.88;
+  }
+}
+
+@keyframes skin-composer-pulse {
+  0%,
+  100% {
+    border-color: color-mix(in srgb, var(--accent) 28%, var(--border-strong));
+    box-shadow:
+      var(--shadow-composer),
+      0 0 0 0 color-mix(in srgb, var(--accent) 28%, transparent);
+  }
+  50% {
+    border-color: color-mix(in srgb, var(--accent) 68%, var(--border-strong));
+    box-shadow:
+      var(--shadow-composer),
+      0 0 0 3px color-mix(in srgb, var(--accent) 16%, transparent);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  :root[data-skin-composer-effect] .prompt-editor,
+  :root[data-skin-composer-effect] .prompt-editor-fx::before,
+  :root[data-skin-composer-effect] .prompt-editor-fx::after {
+    animation: none;
+  }
+
+  :root[data-skin-composer-effect="shimmer"] .prompt-editor-fx::after {
     display: none;
   }
 }

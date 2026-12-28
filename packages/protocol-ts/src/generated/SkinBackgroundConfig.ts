@@ -28,6 +28,14 @@ panelOpacity?: number | null,
  */
 panelBlurPx?: number | null, 
 /**
+ * Translucent composer card opacity (`0.25..=1.0`, contract v1.58).
+ */
+composerOpacity?: number | null, 
+/**
+ * Composer card frosted blur radius in pixels (`0.0..=24.0`, contract v1.58).
+ */
+composerBlurPx?: number | null, 
+/**
  * Optional zero-script GPU dynamic background layer.
  */
 motion?: SkinBackgroundMotion | null, 
