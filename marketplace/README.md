@@ -46,7 +46,7 @@ Official static catalog consumed by Braid's online community skin store
 | `steampunk-brass` | Victorian brass engine room | Dark | Interlocking gears, riveted copper pipes, pressure gauge and steam, serif typography |
 | `cosmic-nebula` | Deep-space nebula observatory | Dark | fBm nebula clouds, starfield, comet and ringed gas giant, violet glass panels |
 | `winter-snow` | Blue-hour winter valley with live snowfall | Dark + Light | Snow-laden pines, warm-lit cabin and moonlit drifts; native `snow` motion (3-layer parallax snowfall), folder/running snow icons |
-| `windmill-coast` | Sunlit coastal windmill and poppy meadow | Dark + Light | Rotating canvas sails and moving shadows, sea shimmer, static poster and nautical icons |
+| `windmill-coast` | Sunlit coastal windmill and poppy meadow | Dark + Light | Turning sails, slow clouds, sea glints, swaying grass, shifting sunlight and a static poster |
 
 ## Layout
 

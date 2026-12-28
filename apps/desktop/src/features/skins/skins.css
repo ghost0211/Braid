@@ -54,6 +54,22 @@
   overflow: hidden;
 }
 
+/* A painted sidebar shares the workspace frame. Drawers already have their own frame. */
+:root[data-skin-bg-sidebar="true"]
+  .sidebar-frame:not(.sidebar-frame--mobile)
+  > .sidebar {
+  margin-bottom: var(--shell-frame-gap);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-frame);
+  box-shadow: var(--shadow-frame);
+}
+
+:root[data-skin-bg-sidebar="true"]
+  .sidebar-frame:has(> .sidebar)
+  + .shell-workspace {
+  padding-left: var(--shell-frame-gap);
+}
+
 :root[data-skin-bg-sidebar="true"] .sidebar::before,
 :root[data-skin-bg-sidebar="true"] .sidebar::after {
   content: "";
