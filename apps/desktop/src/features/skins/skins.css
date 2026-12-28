@@ -1885,10 +1885,16 @@
 }
 
 .skin-motion-layer {
+  /* A bright edge stays visible when the light theme uses dark accents on dark artwork. */
+  --skin-motion-highlight: var(--text-primary);
   position: absolute;
   inset: 0;
   pointer-events: none;
   opacity: var(--skin-motion-opacity, 0.26);
+}
+
+:root[data-theme="light"] .skin-motion-layer {
+  --skin-motion-highlight: var(--bg-panel);
 }
 
 .skin-motion-layer--snow {
@@ -2540,10 +2546,10 @@
   height: 62%;
   border-radius: 50%;
   filter: blur(48px);
-  opacity: calc(var(--skin-motion-intensity, 0.5) * 0.82);
+  opacity: 0.82;
   mix-blend-mode: screen;
   will-change: transform, opacity;
-  animation: skin-motion-aurora-drift var(--skin-motion-slow, 20000ms)
+  animation: skin-motion-aurora-drift var(--skin-motion-medium, 14000ms)
     ease-in-out infinite;
 }
 
@@ -2565,7 +2571,7 @@
     color-mix(in srgb, var(--status-running) 62%, transparent),
     transparent 68%
   );
-  animation-delay: calc(var(--skin-motion-fast, 9000ms) * -1);
+  animation-delay: calc(var(--skin-motion-medium, 14000ms) * -0.25);
 }
 
 .skin-motion-aurora--3 {
@@ -2578,7 +2584,7 @@
     color-mix(in srgb, var(--status-done) 44%, transparent),
     transparent 66%
   );
-  animation-delay: calc(var(--skin-motion-medium, 14000ms) * -1);
+  animation-delay: calc(var(--skin-motion-medium, 14000ms) * -0.5);
 }
 
 .skin-motion-aurora--4 {
@@ -2591,18 +2597,18 @@
     color-mix(in srgb, var(--status-approval) 34%, transparent),
     transparent 68%
   );
-  animation-delay: calc(var(--skin-motion-slow, 20000ms) * -0.5);
+  animation-delay: calc(var(--skin-motion-medium, 14000ms) * -0.75);
 }
 
 @keyframes skin-motion-aurora-drift {
   0%,
   100% {
-    transform: translate3d(-8%, -4%, 0) scale(1);
-    opacity: calc(var(--skin-motion-intensity, 0.5) * 0.68);
+    transform: translate3d(-16%, -9%, 0) scale(1);
+    opacity: 0.36;
   }
   50% {
-    transform: translate3d(10%, 8%, 0) scale(1.18);
-    opacity: calc(var(--skin-motion-intensity, 0.5) * 0.95);
+    transform: translate3d(20%, 14%, 0) scale(1.18);
+    opacity: 0.95;
   }
 }
 
@@ -2610,16 +2616,19 @@
   position: absolute;
   left: var(--skin-motion-x, 50%);
   top: var(--skin-motion-y, 50%);
-  width: 4px;
-  height: 4px;
+  width: 7px;
+  height: 7px;
   border-radius: 50%;
-  background: var(--accent);
-  opacity: calc(var(--skin-motion-intensity, 0.5) * 0.95);
-  box-shadow: 0 0 6px color-mix(in srgb, var(--accent) 55%, transparent);
+  background: var(--skin-motion-highlight);
+  opacity: 0.95;
+  box-shadow: 0 0 9px 3px color-mix(in srgb, var(--accent) 60%, transparent);
   transform: scale(var(--skin-motion-scale, 1));
-  animation: skin-motion-particle-float var(--skin-motion-medium, 14000ms)
+  animation: skin-motion-particle-float var(--skin-motion-fast, 9000ms)
     ease-in-out infinite;
-  animation-delay: var(--skin-motion-delay, 0ms);
+  animation-delay: calc(
+    var(--skin-motion-fast, 9000ms) *
+    var(--skin-motion-phase)
+  );
   will-change: transform, opacity;
 }
 
@@ -2627,33 +2636,36 @@
   0%,
   100% {
     transform: translate3d(0, 0, 0) scale(var(--skin-motion-scale, 1));
-    opacity: calc(var(--skin-motion-intensity, 0.5) * 0.35);
+    opacity: 0.35;
   }
   50% {
-    transform: translate3d(14px, -30px, 0)
+    transform: translate3d(var(--skin-motion-drift), -12vh, 0)
       scale(calc(var(--skin-motion-scale, 1) * 1.25));
-    opacity: calc(var(--skin-motion-intensity, 0.5) * 1);
+    opacity: 1;
   }
 }
 
 .skin-motion-petal {
   position: absolute;
-  top: -8%;
+  top: 0;
   left: var(--skin-motion-x, 50%);
-  width: 9px;
-  height: 6px;
+  width: 18px;
+  height: 12px;
   border-radius: 70% 30% 65% 35%;
   background: linear-gradient(
     135deg,
-    color-mix(in srgb, var(--accent) 78%, transparent),
-    color-mix(in srgb, var(--status-approval) 42%, transparent)
+    var(--skin-motion-highlight),
+    var(--accent) 50%,
+    var(--status-approval)
   );
-  opacity: calc(var(--skin-motion-intensity, 0.5) * 0.9);
-  transform: rotate(var(--skin-motion-rotate, 0deg))
-    scale(var(--skin-motion-scale, 1));
-  animation: skin-motion-petal-fall var(--skin-motion-slow, 20000ms) linear
+  opacity: 0.9;
+  scale: var(--skin-motion-scale, 1);
+  animation: skin-motion-petal-fall var(--skin-motion-medium, 14000ms) linear
     infinite;
-  animation-delay: var(--skin-motion-delay, 0ms);
+  animation-delay: calc(
+    var(--skin-motion-medium, 14000ms) *
+    var(--skin-motion-phase)
+  );
   will-change: transform, opacity;
 }
 
@@ -2663,14 +2675,14 @@
     opacity: 0;
   }
   12% {
-    opacity: calc(var(--skin-motion-intensity, 0.5) * 0.95);
+    opacity: 0.95;
   }
   50% {
     transform: translate3d(var(--skin-motion-drift, 18px), 52vh, 0)
       rotate(calc(var(--skin-motion-rotate, 0deg) + 200deg));
   }
   88% {
-    opacity: calc(var(--skin-motion-intensity, 0.5) * 0.82);
+    opacity: 0.82;
   }
   100% {
     transform: translate3d(
@@ -2688,18 +2700,18 @@
   inset: -22% -10% -10%;
   background-image:
     linear-gradient(
-      color-mix(in srgb, var(--accent) 18%, transparent) 1px,
-      transparent 1px
+      color-mix(in srgb, var(--accent) 46%, transparent) 2px,
+      transparent 2px
     ),
     linear-gradient(
       90deg,
-      color-mix(in srgb, var(--accent) 18%, transparent) 1px,
-      transparent 1px
+      color-mix(in srgb, var(--accent) 46%, transparent) 2px,
+      transparent 2px
     );
   background-size: 52px 52px;
   transform: perspective(620px) rotateX(58deg) translateY(12%);
   transform-origin: center bottom;
-  opacity: calc(var(--skin-motion-intensity, 0.5) * 0.95);
+  opacity: 0.95;
   mask-image: linear-gradient(
     to top,
     transparent 4%,
@@ -2726,24 +2738,27 @@
 .skin-motion-grid-scan {
   position: absolute;
   inset-inline: 0;
-  top: -30%;
+  top: -34%;
   height: 34%;
   background: linear-gradient(
     to bottom,
     transparent,
-    color-mix(in srgb, var(--accent) 22%, transparent),
+    color-mix(in srgb, var(--accent) 34%, transparent) 50%,
+    var(--skin-motion-highlight) 51%,
+    color-mix(in srgb, var(--accent) 24%, transparent) 52%,
     transparent
   );
   animation: skin-motion-grid-scan var(--skin-motion-fast, 9000ms) linear
     infinite;
+  animation-delay: calc(var(--skin-motion-fast, 9000ms) * -0.25);
 }
 
 @keyframes skin-motion-grid-scan {
   from {
-    transform: translate3d(0, -20%, 0);
+    transform: translate3d(0, 0, 0);
   }
   to {
-    transform: translate3d(0, 420%, 0);
+    transform: translate3d(0, 400%, 0);
   }
 }
 
@@ -2754,25 +2769,31 @@
   width: 240px;
   height: 240px;
   margin: -120px 0 0 -120px;
-  border: 2px solid color-mix(in srgb, var(--accent) 42%, transparent);
+  border: 5px solid
+    color-mix(in srgb, var(--accent) 40%, var(--skin-motion-highlight));
+  box-shadow: 0 0 12px 2px color-mix(in srgb, var(--accent) 50%, transparent);
   border-radius: 50%;
   opacity: 0;
-  animation: skin-motion-ripple-expand 7200ms ease-out infinite;
+  --ripple-duration: calc(var(--skin-motion-fast, 9000ms) * 0.8);
+  animation: skin-motion-ripple-expand var(--ripple-duration) linear infinite;
   will-change: transform, opacity;
 }
 
 .skin-motion-ripple--2 {
-  animation-delay: -2400ms;
+  animation-delay: calc(var(--ripple-duration) / -3);
 }
 
 .skin-motion-ripple--3 {
-  animation-delay: -4800ms;
+  animation-delay: calc(var(--ripple-duration) * -2 / 3);
 }
 
 @keyframes skin-motion-ripple-expand {
   0% {
     transform: scale(0.18);
-    opacity: calc(var(--skin-motion-intensity, 0.5) * 0.95);
+    opacity: 0;
+  }
+  10% {
+    opacity: 0.95;
   }
   100% {
     transform: scale(2.6);
@@ -2874,6 +2895,11 @@
 }
 
 @media (prefers-reduced-motion: reduce) {
+  .skin-motion-petal {
+    top: calc(5% - 100% * var(--skin-motion-phase));
+    rotate: var(--skin-motion-rotate);
+  }
+
   /* Static snow scene: flakes rest at scattered positions instead of animating. */
   .skin-motion-snowflake {
     top: var(--skin-snow-rest-y, 50%);

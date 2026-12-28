@@ -902,6 +902,11 @@ export function SkinDiscoverPanel() {
                   </span>
                 )}
               </div>
+              {matchesTagFilter(previewEntry, "animated") && (
+                <p className="skin-store-preview-desc">
+                  {t("skins.store.preview.motionHint")}
+                </p>
+              )}
             </section>
 
             <DialogFooter>
