@@ -950,6 +950,36 @@
       "sha256": "975bf701a15881f4c3e9ad97bf04ae64f6bf5481d1596e1208db9ca8e9fdc653",
       "sizeBytes": 186410,
       "minAppVersion": "0.7.5"
+    },
+    {
+      "id": "windmill-coast",
+      "name": "Windmill Coast · 海风磨坊",
+      "author": "Braid",
+      "version": "1.0.0",
+      "description": "海风推着风车的四片帆叶，光影掠过白墙，远处的海面泛起金光。Canvas sails turn above a poppy meadow and a sunlit bay.",
+      "tags": [
+        "dark",
+        "light",
+        "background",
+        "hd",
+        "glass",
+        "icons",
+        "animated",
+        "video",
+        "nature"
+      ],
+      "previewSwatches": [
+        "#081e26",
+        "#10313b",
+        "#73e4d4",
+        "#ffbb89",
+        "#fff8e8"
+      ],
+      "previewImageUrl": "https://raw.githubusercontent.com/ghost0211/Braid/main/marketplace/previews/windmill-coast.png",
+      "downloadUrl": "https://raw.githubusercontent.com/ghost0211/Braid/main/marketplace/packages/windmill-coast-1.0.0.braid-skin",
+      "sha256": "f3774b9fec8a4aa8b7377009762985851e3fb35d135f29588d72d29bb5ebe90b",
+      "sizeBytes": 3939286,
+      "minAppVersion": "0.8.0"
     }
   ]
 }

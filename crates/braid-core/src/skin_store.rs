@@ -1934,8 +1934,8 @@ mod tests {
             .as_array_mut()
             .expect("registry skins array");
         assert!(
-            entries.len() >= 32,
-            "marketplace should ship at least 32 curated skins (found {})",
+            entries.len() >= 33,
+            "marketplace should ship at least 33 curated skins (found {})",
             entries.len()
         );
         for entry in entries.iter_mut() {
@@ -2082,9 +2082,20 @@ mod tests {
                 if let Some(app_layer) = &background.app {
                     assert_eq!(
                         summary.preview_asset.as_deref(),
-                        Some(app_layer.asset.as_str()),
-                        "{id} should expose background.app.asset as previewAsset"
+                        Some(
+                            app_layer
+                                .poster_asset
+                                .as_deref()
+                                .unwrap_or(&app_layer.asset)
+                        ),
+                        "{id} should prefer a static poster for previewAsset"
                     );
+                }
+                if id == "windmill-coast" {
+                    let poster = summary.preview_asset.as_deref().expect("windmill poster");
+                    let image = skins::read_skin_asset(&store, &id, poster).await.unwrap();
+                    assert_eq!(image.mime_type, "image/webp");
+                    assert!(background.app.as_ref().unwrap().asset.ends_with(".webm"));
                 }
                 for layer in [
                     background.app.as_ref(),
@@ -2097,7 +2108,9 @@ mod tests {
                     let asset = skins::read_skin_asset(&store, &id, &layer.asset)
                         .await
                         .unwrap_or_else(|err| panic!("read background {id}: {}", err.message));
-                    let expected_mime = if layer.asset.ends_with(".webp") {
+                    let expected_mime = if layer.asset.ends_with(".webm") {
+                        "video/webm"
+                    } else if layer.asset.ends_with(".webp") {
                         hd_webp_count += 1;
                         "image/webp"
                     } else {

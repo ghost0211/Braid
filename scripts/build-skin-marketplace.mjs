@@ -30,6 +30,7 @@ const BASE_URL = (
 const MIN_APP_VERSION = "0.6.0";
 const SKIN_MIN_APP_VERSIONS = {
   "winter-snow": "0.7.5",
+  "windmill-coast": "0.8.0",
 };
 
 const SKIN_ORDER = [
@@ -65,6 +66,7 @@ const SKIN_ORDER = [
   "steampunk-brass",
   "cosmic-nebula",
   "winter-snow",
+  "windmill-coast",
 ];
 
 // ---------------------------------------------------------------------------
@@ -5819,7 +5821,7 @@ const WALLPAPER_SIZES = {
 };
 
 function isCuratedWallpaperAsset(relPath) {
-  return /\.(webp|jpe?g|avif)$/i.test(relPath);
+  return /\.(webp|jpe?g|avif|webm|mp4)$/i.test(relPath);
 }
 
 function hasValidPngHeader(filePath) {
@@ -6007,7 +6009,13 @@ function main() {
     for (const rel of files) {
       if (rel === "manifest.json" || rel === customCssPath) continue;
       const fullPath = path.join(sourceDir, rel);
-      const data = fs.readFileSync(fullPath);
+      // Use a small local clip for mock playback without inlining the HD video.
+      const mockClip = path.join(PREVIEWS_DIR, `${skinId}${path.extname(rel)}`);
+      const useClip =
+        rel === manifest.background?.app?.asset &&
+        /\.(webm|mp4)$/i.test(rel) &&
+        fs.existsSync(mockClip);
+      const data = fs.readFileSync(useClip ? mockClip : fullPath);
       const thumbKey = `${skinId}:${rel}`;
       if (
         isRasterImagePath(rel) &&

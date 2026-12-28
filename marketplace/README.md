@@ -46,6 +46,7 @@ Official static catalog consumed by Braid's online community skin store
 | `steampunk-brass` | Victorian brass engine room | Dark | Interlocking gears, riveted copper pipes, pressure gauge and steam, serif typography |
 | `cosmic-nebula` | Deep-space nebula observatory | Dark | fBm nebula clouds, starfield, comet and ringed gas giant, violet glass panels |
 | `winter-snow` | Blue-hour winter valley with live snowfall | Dark + Light | Snow-laden pines, warm-lit cabin and moonlit drifts; native `snow` motion (3-layer parallax snowfall), folder/running snow icons |
+| `windmill-coast` | Sunlit coastal windmill and poppy meadow | Dark + Light | Rotating canvas sails and moving shadows, sea shimmer, static poster and nautical icons |
 
 ## Layout
 
@@ -63,9 +64,12 @@ marketplace/
 
 ## Rebuild
 
-Wallpaper/preview PNGs, `.braid-skin` archives, `registry.json`, and
-`mock-catalog.json` are generated deterministically (no external tooling or
-network access required):
+The builder keeps curated wallpapers and their PNG previews intact. For a
+video wallpaper, add a short downscaled clip at `previews/<id>.webm` or
+`previews/<id>.mp4` with the same extension as the original to keep the mock
+catalog small. The installable package always uses the full video.
+
+Rebuild the archives, registry and mock catalog with
 
 ```bash
 node scripts/build-skin-marketplace.mjs
