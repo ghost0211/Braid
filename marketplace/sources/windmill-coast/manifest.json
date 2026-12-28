@@ -3,8 +3,8 @@
   "id": "windmill-coast",
   "name": "Windmill Coast · 海风磨坊",
   "author": "Braid",
-  "version": "1.2.0",
-  "description": "薄云缓缓飘过，风车的帆影掠过白墙。海面泛着碎金，草穗随风起伏。Slow clouds, turning sails, glints on the bay and sunlight sweeping across windblown grass.",
+  "version": "2.0.0",
+  "description": "风车叶片跟随屏幕刷新率顺滑转动，帆影掠过白墙。薄云缓缓飘过，海面泛着碎金，草穗随风起伏。Silky live sails, slow clouds, glints on the bay and sunlight sweeping across windblown grass.",
   "tags": [
     "dark",
     "light",
@@ -176,6 +176,11 @@
         "speed": 0.8
       }
     ],
+    "motion": {
+      "kind": "windmill",
+      "intensity": 1,
+      "speed": 1
+    },
     "sidebar": {
       "asset": "assets/backgrounds/coast.webp",
       "fit": "cover",

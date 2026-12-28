@@ -804,21 +804,27 @@ describe("WP-122 Visual Theme Studio & Online Community Skin Store", () => {
     });
   });
 
-  test("Windmill Coast activates a looping wallpaper with a static preview, sea shimmer, and frosted composer", async () => {
+  test("Windmill Coast activates a looping wallpaper with live sails, a static preview, sea shimmer, and frosted composer", async () => {
     const installed = await api.skinRegistryInstall(
       "official",
       "windmill-coast",
     );
-    expect(installed.version).toBe("1.2.0");
+    expect(installed.version).toBe("2.0.0");
     expect(installed.previewAsset).toBe("assets/backgrounds/coast.webp");
     expect(installed.contrastWarningCount).toBe(0);
     await act(async () => {
       await useSkinsStore.getState().load();
       await useSkinsStore.getState().selectSkin(installed.id);
     });
-    const { videoBackdrop, sceneBackdrop, composerStyle, composerEffect } =
-      useSkinsStore.getState();
+    const {
+      videoBackdrop,
+      sceneBackdrop,
+      backgroundMotion,
+      composerStyle,
+      composerEffect,
+    } = useSkinsStore.getState();
     expect(videoBackdrop?.mimeType).toBe("video/webm");
+    expect(backgroundMotion?.kind).toBe("windmill");
     expect(videoBackdrop?.posterUrl).toMatch(/^blob:/);
     expect(sceneBackdrop?.effects).toContainEqual(
       expect.objectContaining({ kind: "shimmer" }),

@@ -147,6 +147,9 @@ pub enum SkinBackgroundMotionKind {
     Snow,
     /// Real-time shoals, luminous jellyfish and underwater currents.
     Aquarium,
+    /// Windmill sails rotated by the compositor at display refresh rate.
+    /// Anchored to the app background's cover geometry (`sceneAspectRatio`).
+    Windmill,
 }
 
 /// Optional zero-script GPU dynamic background layer configuration.
@@ -808,6 +811,10 @@ mod tests {
         assert_eq!(
             serde_json::to_value(SkinBackgroundMotionKind::Aquarium).unwrap(),
             "aquarium"
+        );
+        assert_eq!(
+            serde_json::to_value(SkinBackgroundMotionKind::Windmill).unwrap(),
+            "windmill"
         );
         assert_eq!(
             serde_json::to_value(SkinRunningEffect::Sparkle).unwrap(),

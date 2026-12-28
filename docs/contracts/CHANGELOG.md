@@ -723,3 +723,10 @@
 - 动机是让皮肤使用客户端实时模拟的游鱼与水母，避免固定时长视频反复播放。
 - `SkinBackgroundMotionKind` 追加 `aquarium`，沿用 `background.motion.intensity` 和 `speed` 的范围与默认值。客户端内置绘制逻辑，市场包仍只提供声明式配置和静态素材。已有枚举、IPC、持久化结构不变。旧客户端按 WP-136 前向兼容策略去掉未知 motion，保留背景图。
 - 影响范围为 Rust 协议、生成的 TypeScript、皮肤工坊、客户端背景渲染及 WP-146 官方市场包和 mock 目录。
+
+## v1.60 · 2026-12-28 · WP-150 实时风车叶片（兼容追加）
+
+- 动机：海风磨坊把风车叶片预先编码进 30 fps 视频。刚体旋转在高刷新率屏幕上会出现步进，掉帧时叶尖每次跳动更明显。
+- `SkinBackgroundMotionKind` 追加 `windmill`。客户端内置叶片、轮毂和墙面投影，按 `background.app` 的 `fit`、`position` 与 `sceneAspectRatio` 对齐壁纸，由合成器按屏幕刷新率旋转。`speed` 沿用 `0.25..=2.0`，`intensity` 不使用。已有枚举、IPC、持久化结构不变。
+- 旧客户端按 WP-136 前向兼容策略去掉未知 motion。海风磨坊 2.0.0 的视频不含叶片，因此市场最低版本设为 0.8.7。
+- 影响范围：Rust 协议、生成的 TypeScript、皮肤工坊、客户端背景渲染、市场构建脚本、海风磨坊市场包和 mock 目录。
