@@ -2091,6 +2091,16 @@ mod tests {
                         "{id} should prefer a static poster for previewAsset"
                     );
                 }
+                if id == "coral-aquarium" {
+                    assert!(!is_app_version_compatible(
+                        "0.8.5",
+                        entry.min_app_version.as_deref()
+                    ));
+                    assert_eq!(
+                        background.motion.as_ref().map(|motion| motion.kind),
+                        Some(braid_protocol::SkinBackgroundMotionKind::Aquarium)
+                    );
+                }
                 if id == "windmill-coast" {
                     let poster = summary.preview_asset.as_deref().expect("windmill poster");
                     let image = skins::read_skin_asset(&store, &id, poster).await.unwrap();

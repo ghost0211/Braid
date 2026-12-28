@@ -664,7 +664,7 @@ fn load_installed_detail_sync(themes_dir: &Path, skin_id: &str) -> Result<SkinDe
 
     let manifest_path = skin_dir.join("manifest.json");
     let manifest_raw = read_bounded_regular_file(&manifest_path, MAX_SVG_CSS_BYTES)?;
-    let parsed_manifest = parse_skin_manifest_bytes(
+    let mut parsed_manifest = parse_skin_manifest_bytes(
         &manifest_raw,
         &format!("Invalid manifest.json in skin '{skin_id}'"),
     )?;
@@ -676,6 +676,24 @@ fn load_installed_detail_sync(themes_dir: &Path, skin_id: &str) -> Result<SkinDe
                 parsed_manifest.id
             ),
         ));
+    }
+
+    // 0.8.5 installed Coral Aquarium 2.0.0 before it understood the preset.
+    // It persisted a normalized manifest without motion. Match only those exact
+    // bytes so edits (including explicitly disabling motion) are never undone.
+    const STRIPPED_AQUARIUM_MANIFEST: &str =
+        "7770f0d13558638c2f3be789a7f0c91126b753adb478a925604245568d06a226";
+    if skin_id == "coral-aquarium"
+        && parsed_manifest.version == "2.0.0"
+        && let Some(bg) = parsed_manifest.background.as_mut()
+        && bg.motion.is_none()
+        && hex_lower(&Sha256::digest(&manifest_raw)) == STRIPPED_AQUARIUM_MANIFEST
+    {
+        bg.motion = Some(braid_protocol::SkinBackgroundMotion {
+            kind: SkinBackgroundMotionKind::Aquarium,
+            intensity: Some(1.0),
+            speed: Some(1.0),
+        });
     }
 
     // Enumerate installed asset files under `assets/`.
@@ -4168,6 +4186,50 @@ fn build_builtin_detail(id: &str) -> Option<SkinDetail> {
 mod tests {
     use super::*;
     use braid_protocol::SkinAssetInput;
+
+    #[test]
+    fn restores_only_the_unmodified_aquarium_manifest_saved_by_085() {
+        let tmp = tempfile::tempdir().unwrap();
+        let id = "coral-aquarium";
+        let dir = tmp.path().join(id);
+        let manifest = dir.join("manifest.json");
+        // Exact output from the v0.8.5 installer, including its field order.
+        let stripped = include_bytes!("../tests/fixtures/aquarium-v085.json");
+        fs::create_dir_all(dir.join("assets/backgrounds")).unwrap();
+        fs::create_dir_all(dir.join("assets/icons")).unwrap();
+        fs::write(&manifest, stripped).unwrap();
+        for name in ["reef", "water"] {
+            fs::write(
+                dir.join(format!("assets/backgrounds/{name}.webp")),
+                b"RIFF0000WEBP",
+            )
+            .unwrap();
+        }
+        for name in ["fish", "bubble-plus", "reef", "fin", "bubbles"] {
+            fs::write(dir.join(format!("assets/icons/{name}.svg")), b"<svg/>").unwrap();
+        }
+        let read = || {
+            get_skin_sync(tmp.path(), id)
+                .unwrap()
+                .manifest
+                .background
+                .unwrap()
+                .motion
+        };
+        let motion = read().expect("restore live animals on the first read");
+        assert_eq!(motion.kind, SkinBackgroundMotionKind::Aquarium);
+        assert_eq!((motion.speed, motion.intensity), (Some(1.0), Some(1.0)));
+        assert_eq!(read(), Some(motion));
+        assert_eq!(fs::read(&manifest).unwrap(), stripped);
+
+        let mut edited: serde_json::Value = serde_json::from_slice(stripped).unwrap();
+        edited["name"] = serde_json::json!("Custom reef");
+        fs::write(&manifest, serde_json::to_vec(&edited).unwrap()).unwrap();
+        assert!(read().is_none());
+        edited["background"]["motion"] = serde_json::json!({"kind":"none"});
+        fs::write(&manifest, serde_json::to_vec(&edited).unwrap()).unwrap();
+        assert_eq!(read().unwrap().kind, SkinBackgroundMotionKind::None);
+    }
 
     fn minimal_png() -> Vec<u8> {
         // Minimal valid 1x1 PNG signature + header bytes.
