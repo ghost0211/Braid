@@ -1468,6 +1468,95 @@
   opacity: 0.72;
 }
 
+/* Keep the existing 10px status slot. The tail extends into the left gutter.
+   Match the default spinner only so a custom running effect takes precedence. */
+:root[data-skin="coral-aquarium"]:where([data-skin-running-effect="spinner"])
+  .task-row-status-dot[data-kind="running"]
+  > span {
+  position: relative;
+  left: -1px;
+  width: 12px;
+  height: 9px;
+  border: 0;
+  border-radius: 55% 65% 65% 55% / 50%;
+  background:
+    radial-gradient(circle at 76% 43%, var(--bg-app) 1px, transparent 1.3px),
+    linear-gradient(
+      105deg,
+      transparent 32%,
+      var(--text-primary) 34% 48%,
+      transparent 50%
+    ),
+    var(--status-running);
+  animation: reef-swim 1.8s ease-in-out infinite;
+}
+
+:root[data-skin="coral-aquarium"]:where([data-skin-running-effect="spinner"])
+  .task-row-status-dot[data-kind="running"]
+  > span::before {
+  content: "";
+  position: absolute;
+  top: 0;
+  right: 88%;
+  width: 6px;
+  height: 100%;
+  background: var(--status-running);
+  clip-path: polygon(0 0, 100% 40%, 100% 60%, 0 100%, 18% 50%);
+  transform-origin: right center;
+  animation: reef-tail 450ms ease-in-out infinite alternate;
+}
+
+:root[data-skin="coral-aquarium"]:where([data-skin-running-effect="spinner"])
+  .task-row-status-dot[data-kind="running"]
+  > span::after {
+  content: "";
+  position: absolute;
+  left: 100%;
+  top: 2px;
+  width: 3px;
+  height: 3px;
+  border: 1px solid var(--status-running);
+  border-radius: 50%;
+  opacity: 0;
+  animation: reef-bubble 1.8s ease-out infinite;
+}
+
+@keyframes reef-swim {
+  0%,
+  100% {
+    transform: translate(-1px, 1px) rotate(5deg);
+  }
+  45% {
+    transform: translate(1px, -1px) rotate(-8deg);
+  }
+}
+
+@keyframes reef-tail {
+  from {
+    transform: rotate(-22deg);
+  }
+  50% {
+    transform: scaleX(0.68);
+  }
+  to {
+    transform: rotate(22deg);
+  }
+}
+
+@keyframes reef-bubble {
+  0% {
+    transform: scale(0.5);
+  }
+  15% {
+    opacity: 1;
+  }
+  65%,
+  100% {
+    opacity: 0;
+    transform: translate(1px, -9px);
+  }
+}
+
 @keyframes skin-running-pulse {
   0%,
   100% {

@@ -1,9 +1,7 @@
 import { expect, test } from "@playwright/test";
 import { conversation, openTab, withMockSetup } from "./helpers";
 
-test("珊瑚水族馆实时绘制，失焦和减少动态时停帧", async ({
-  page,
-}) => {
+test.beforeEach(async ({ page }) => {
   await page.setViewportSize({ width: 1440, height: 900 });
   await withMockSetup(
     page,
@@ -13,6 +11,11 @@ test("珊瑚水族馆实时绘制，失焦和减少动态时停帧", async ({
   `,
   );
   await expect(conversation(page)).toBeVisible();
+});
+
+test("珊瑚水族馆实时绘制，失焦和减少动态时停帧", async ({
+  page,
+}) => {
   await openTab(page, "计划");
   const layer = page.getByTestId("skin-live-canvas");
   const backdrop = page.getByTestId("skin-dynamic-backdrop");
@@ -92,4 +95,46 @@ test("珊瑚水族馆实时绘制，失焦和减少动态时停帧", async ({
     await useSkinsStore.getState().restoreDefault();
   });
   await expect(layer).toHaveCount(0);
+});
+
+test("仅水族馆运行中的会话显示游鱼，减少动态时停游", async ({ page }) => {
+  const id = await conversation(page).getAttribute("data-task-id");
+  const row = page.locator(`.task-row[data-task-id="${id}"]`).first();
+  const title = row.locator(".task-row-title");
+  const setStatus = (status: "running" | "failed") =>
+    page.evaluate(
+      async ({ id, status }) => {
+        const { useTasksStore } = await import("/src/stores/tasks.ts");
+        const store = useTasksStore.getState();
+        store.upsert({
+          ...store.tasks.find((task) => task.id === id)!,
+          status,
+        });
+      },
+      { id, status },
+    );
+  await setStatus("failed");
+  await expect(row.locator(".task-row-status-dot svg")).toBeVisible();
+  const left = (await title.boundingBox())!.x;
+  await setStatus("running");
+  const fish = row.locator('.task-row-status-dot[data-kind="running"] > span');
+  await expect(row.getByRole("img", { name: "运行中" })).toBeVisible();
+  await expect(fish).toHaveCSS("animation-name", "reef-swim");
+  const tail = () =>
+    fish.evaluate((el) => getComputedStyle(el, "::before").transform);
+  const initial = await tail();
+  await expect.poll(tail).not.toBe(initial);
+  expect((await title.boundingBox())!.x).toBe(left);
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  await expect(fish).toHaveCSS("animation-name", "none");
+  expect(await tail()).toBe("none");
+  expect(
+    await fish.evaluate((el) => el.getAnimations({ subtree: true }).length),
+  ).toBe(0);
+  await page.emulateMedia({ reducedMotion: "no-preference" });
+  await page.evaluate(async () => {
+    const { useSkinsStore } = await import("/src/stores/skins.ts");
+    await useSkinsStore.getState().restoreDefault();
+  });
+  await expect(fish).toHaveCSS("animation-name", "ui-spin");
 });

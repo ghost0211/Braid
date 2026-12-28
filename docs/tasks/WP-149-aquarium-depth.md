@@ -4,7 +4,7 @@
 
 ## 负责范围
 
-- `apps/desktop/src/features/skins/` 下水族馆场景、绘制及测试，`apps/desktop/src/styles/tokens.css` 的水族馆色板
+- `apps/desktop/src/features/skins/` 下水族馆场景、绘制、侧栏会话状态样式及测试，`apps/desktop/src/styles/tokens.css` 的水族馆色板
 - `e2e/coral-aquarium.spec.ts`、本卡、WP-149 交接与预览
 
 ## 验收
@@ -13,3 +13,4 @@
 2. 鱼转向时能看见正面、两侧眼睛和胸鳍，保留体宽、群游及鼠标交互。
 3. 海龟有盾片、头颈、前后鳍，划水、抬鳍、滑行与速度联动。
 4. 沿用现有实时皮肤包、帧率限制及减少动态设置。提供动态预览并运行专项测试与 pnpm check。
+5. 珊瑚水族馆的运行中会话左侧显示摆尾小鱼，保持标题位置与无障碍标签。减少动态时显示静态小鱼，其他状态、项目汇总和其他皮肤保持原样。
