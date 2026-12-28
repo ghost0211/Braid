@@ -16,9 +16,9 @@ on:
         default: true
         type: boolean
       include_macos:
-        description: "Build and publish macOS Apple Silicon artifacts (set false to run Windows-only)"
+        description: "Build and publish macOS Apple Silicon artifacts (temporarily default false due to GitHub macOS runner congestion)"
         required: false
-        default: true
+        default: false
         type: boolean
 
 permissions:
@@ -380,7 +380,10 @@ jobs:
   build-macos:
     name: Build macOS Apple Silicon Release
     needs: validate
-    if: ${{ needs.validate.result == 'success' && (github.event_name != 'workflow_dispatch' || inputs.include_macos != false) }}
+    # Temporarily disabled on tag pushes while GitHub-hosted macOS runners suffer
+    # 15-minute queue timeouts. Trigger via workflow_dispatch with include_macos=true
+    # when you want to build and publish macOS artifacts.
+    if: ${{ needs.validate.result == 'success' && github.event_name == 'workflow_dispatch' && inputs.include_macos == true }}
     runs-on: macos-latest
     steps:
       - name: Checkout repository
