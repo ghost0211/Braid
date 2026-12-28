@@ -4,7 +4,12 @@
 > 状态：未开始 / 进行中 / 待合并 / 已合并 / 阻塞
 
 ## 当前阶段
-`v0.8.5` 已发布：在 `v0.8.4` 基础上新增 **输入框可调节磨砂玻璃、皮肤自定义样式与零脚本 GPU 动态效果**（契约 `v1.58`，零数据库迁移，`0701a0d`）：
+`v0.8.6` 已发布：在 `v0.8.5` 基础上合入 WP-146 ～ WP-148，新增 **客户端实时交互 Canvas 动态皮肤引擎（`aquarium`）**、第 34 套官方皮肤 **「Coral Aquarium · 珊瑚水族馆 2.0.0」** 与 `v0.8.5` 升级自动恢复兼容（契约 `v1.59`，零数据库迁移）：
+- **实时交互 Canvas 动态背景引擎（WP-147）**：`SkinBackgroundMotionKind` 兼容追加 `aquarium`，新增可复用 `LiveBackdrop` 调度器（1920×1080 / 30 fps 上限、失焦冻结原态/聚焦续播、减少动态自动回退静态底图），内置 7 群领游避障礁鱼、5 只多色发光脉动水母、海龟与水流气泡光束，支持鼠标经过散开与停留靠近的无遮挡交互，皮肤工坊同步开放「实时水族馆」预设；
+- **官方市场扩至 34 套「珊瑚水族馆 2.0.0」（WP-146 + WP-147）**：明暗双套配色、磨砂玻璃输入框与 5 枚水族主题图标，皮肤包仅含声明式清单、静态底图与 SVG 图标（零脚本）；
+- **`v0.8.5` 提前安装自动恢复与 `0.8.6` 版本门禁（WP-148）**：读取皮肤时按 ID、版本、缺失动效与原始字节指纹精确恢复 `v0.8.5` 裁剪掉的 `aquarium` 动效（不改写磁盘、保留用户自定义编辑），并将市场 `coral-aquarium` 的 `minAppVersion` 设为 `0.8.6`。
+
+`v0.8.5` 摘要：在 `v0.8.4` 基础上新增 **输入框可调节磨砂玻璃、皮肤自定义样式与零脚本 GPU 动态效果**（契约 `v1.58`，零数据库迁移，`0701a0d`）：
 - **协议与向后兼容**：`SkinBackgroundConfig` 扩展可选 `composerOpacity`（`0.25..=1.0`）/ `composerBlurPx`（`0..=24`），`SkinEffectsConfig` 扩展 `composerStyle`（6 种）与 `composerEffect`（5 种），Rust 校验器完整覆盖边界检查与未知枚举前向降级；既有毛玻璃壁纸皮肤无需更新即可自动获得智能派生的输入框磨砂玻璃；
 - **独立装饰层与外观微调 / 皮肤工坊**：`.prompt-editor` 新增内部裁切装饰层 `.prompt-editor-fx`，确保动态扫光/流光/极光绝不裁切 `/` 与 `@` 补全弹层并遵守 `prefers-reduced-motion`；外观「当前皮肤实时微调」新增输入框磨砂模糊与不透明度滑块（按皮肤持久化、联动 3 套预设），皮肤工坊同步支持实时预览与导出；
 - **5 套官方市场皮肤适配升级**：`windmill-coast 1.2.0`（glass + shimmer）、`winter-snow 2.4.0`（glass + glow）、`midnight-sakura 2.4.0`（floating + borderFlow）、`ocean-abyss 2.1.0`（pill + aurora）与 `blueprint-draft 2.1.0`（bordered + pulse）。
@@ -210,6 +215,9 @@ SP-01 结论已同步：ADR-001 改为默认共享进程池；WP-12、WP-13 任�
 | WP-143 | 「海风磨坊」动态视频皮肤（Windmill Coast 1.0.0） | v0.8.4-Skins | 已合并 | wp/143-windmill-coast | 零契约变更：官方市场扩至 33 套，新增 `windmill-coast` 1080p 静音循环视频壁纸（四叶风车顺时针转动与 4 处海面波光）、WebP 封面与 4 枚自定义 SVG 图标 |
 | WP-144 | 市场动态皮肤玻璃面板可见性修复 | v0.8.4-Skins | 已合并 | wp/144-skin-motion-visibility | 纯前端、零契约变更：粒子/花瓣/水波/极光/网格改为外层单次强度与平方根曲线、修正花瓣首帧错峰与水波周期，商店大图补静态预览提示，附 `e2e/skin-motion.spec.ts` 回归 |
 | WP-145 | 海风磨坊 1.1.0 环境动效与独立背景侧栏圆角对齐 | v0.8.4-Skins | 已合并 | wp/145-windmill-breeze | 零契约变更：升级 `windmill-coast` 至 `1.1.0`（薄云慢移、海面碎光、草穗随风摆动与日照变化，10 秒循环），为带独立背景的桌面左侧栏统一 `--radius-frame` 圆角与三栏对齐，附 `e2e/windmill-coast.spec.ts` 回归 |
+| WP-146 | 「珊瑚水族馆 1.0.0」动态视频皮肤上架 | v0.8.6-Skins | 已合并 | wp/146-coral-aquarium | 零契约变更：官方皮肤市场扩至 34 套，新增 `coral-aquarium` 明暗双套深海珊瑚配色、磨砂玻璃输入框与 5 枚水族主题 SVG 图标 |
+| WP-147 | 实时交互 Canvas 水族馆背景引擎与「珊瑚水族馆 2.0.0」 | v0.8.6-Skins | 已合并 | wp/147-live-aquarium | 兼容追加契约 `v1.59`（`SkinBackgroundMotionKind::Aquarium`，零迁移）：新增 `LiveBackdrop` 实时 Canvas 调度器（1080p/30fps 上限、失焦冻结续播、减少动态回退）、7 群领游避障礁鱼/5 只发光水母/海龟与鼠标散开靠近交互、皮肤工坊「实时水族馆」预设，并将 `coral-aquarium` 升级为纯静态素材驱动的 `2.0.0` |
+| WP-148 | 珊瑚水族馆 0.8.5 升级动效自动恢复与 0.8.6 市场版本门禁 | v0.8.6-Skins | 已合并 | wp/148-aquarium-compat | 零契约变更：读取时按清单字节指纹精确恢复 `v0.8.5` 提前安装 `coral-aquarium 2.0.0` 时丢失的 `aquarium` 动效（不写磁盘、不覆盖用户改动），并将 `coral-aquarium` 的 `minAppVersion` 与应用版本号同步设为 `0.8.6` |
 
 ## Backlog
 （联调中发现、暂不处理的问题）
