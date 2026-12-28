@@ -4174,6 +4174,8 @@ export const zhCN = {
   "skins.store.preview.paletteAria": "皮肤「{name}」配色板",
   "skins.store.preview.featuresTitle": "特性与动效摘要",
   "skins.store.preview.standardEffects": "标准静态皮肤",
+  "skins.store.preview.motionHint":
+    "这里显示静态预览。应用皮肤后可看到动效，窗口失焦或系统开启“减少动态效果”时会暂停。",
   "skins.store.preview.dynamicBadge": "动态背景动效",
   "skins.store.preview.close": "关闭",
   "skins.store.sources.title": "管理皮肤源",

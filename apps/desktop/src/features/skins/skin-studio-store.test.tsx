@@ -997,6 +997,7 @@ describe("WP-122 Visual Theme Studio & Online Community Skin Store", () => {
     expect(within(dialog).getByText("Midnight Sakura")).toBeTruthy();
     expect(within(dialog).getByText("花瓣飘落（petals）")).toBeTruthy();
     expect(within(dialog).getByText("动态背景动效")).toBeTruthy();
+    expect(within(dialog).getByText(/这里显示静态预览/)).toBeTruthy();
     expect(
       dialog.querySelector(".skin-store-preview-large-swatches"),
     ).not.toBeNull();

@@ -4377,6 +4377,8 @@ export const en: Record<MessageKey, string> = {
   "skins.store.preview.paletteAria": "Color palette for {name}",
   "skins.store.preview.featuresTitle": "Effects & Capability Summary",
   "skins.store.preview.standardEffects": "Standard static skin",
+  "skins.store.preview.motionHint":
+    "This preview is static. Apply the skin to see motion. Animation pauses when the window loses focus or reduced motion is enabled.",
   "skins.store.preview.dynamicBadge": "Dynamic backdrop motion",
   "skins.store.preview.close": "Close",
   "skins.store.sources.title": "Manage Skin Sources",

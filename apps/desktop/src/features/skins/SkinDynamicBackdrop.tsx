@@ -688,7 +688,8 @@ function renderMotionLayers(kind: string, intensity: number) {
               {
                 "--skin-motion-x": `${(index * 37 + 9) % 100}%`,
                 "--skin-motion-y": `${(index * 53 + 17) % 100}%`,
-                "--skin-motion-delay": `${(index % 7) * -0.9}s`,
+                "--skin-motion-phase": -(index / PARTICLE_KEYS.length),
+                "--skin-motion-drift": `${index % 2 === 0 ? 40 : -40}px`,
                 "--skin-motion-scale": 0.55 + (index % 4) * 0.22,
               } as CSSProperties
             }
@@ -707,7 +708,7 @@ function renderMotionLayers(kind: string, intensity: number) {
             style={
               {
                 "--skin-motion-x": `${(index * 41 + 5) % 96}%`,
-                "--skin-motion-delay": `${(index % 5) * -1.15}s`,
+                "--skin-motion-phase": -(index / PETAL_KEYS.length),
                 "--skin-motion-drift": `${(index % 2 === 0 ? 1 : -1) * (18 + index * 3)}px`,
                 "--skin-motion-rotate": `${(index * 47) % 360}deg`,
                 "--skin-motion-scale": 0.7 + (index % 3) * 0.2,
@@ -797,11 +798,10 @@ export function SkinDynamicBackdrop() {
   const paused = reducedMotion || !focused;
   const style = hasMotion
     ? ({
-        "--skin-motion-intensity": intensity,
-        "--skin-motion-opacity": Math.max(0.08, intensity * 0.52),
+        // Apply intensity once. Small details also pass through the blurred glass panels.
+        "--skin-motion-opacity": Math.sqrt(intensity),
         "--skin-motion-fast": `${Math.round(9000 / speed)}ms`,
         "--skin-motion-medium": `${Math.round(14000 / speed)}ms`,
-        "--skin-motion-slow": `${Math.round(20000 / speed)}ms`,
       } as CSSProperties)
     : undefined;
 
