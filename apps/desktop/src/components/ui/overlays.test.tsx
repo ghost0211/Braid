@@ -62,6 +62,79 @@ test("dropdown and context menu items inherit menu styling and retain caller pro
   expect([...contextItem.classList]).toEqual(["ui-menu-item", "custom-item"]);
 });
 
+test("dropdown and context menu items ignore release-only pointerUp without prior item pointerDown", async () => {
+  const onItemSelect = vi.fn();
+  const onCheckedChange = vi.fn();
+  const onRadioChange = vi.fn();
+  const onContextSelect = vi.fn();
+
+  render(
+    <>
+      <DropdownMenu.Root>
+        <DropdownMenu.Trigger>顶部菜单</DropdownMenu.Trigger>
+        <DropdownMenu.Content>
+          <DropdownMenu.Item onSelect={onItemSelect}>第一项</DropdownMenu.Item>
+          <DropdownMenu.CheckboxItem
+            checked={false}
+            onCheckedChange={onCheckedChange}
+          >
+            复选项
+          </DropdownMenu.CheckboxItem>
+          <DropdownMenu.RadioGroup value="a" onValueChange={onRadioChange}>
+            <DropdownMenu.RadioItem value="b">单选项</DropdownMenu.RadioItem>
+          </DropdownMenu.RadioGroup>
+        </DropdownMenu.Content>
+      </DropdownMenu.Root>
+      <ContextMenu.Root>
+        <ContextMenu.Trigger>右键目标</ContextMenu.Trigger>
+        <ContextMenu.Content>
+          <ContextMenu.Item onSelect={onContextSelect}>
+            右键第一项
+          </ContextMenu.Item>
+        </ContextMenu.Content>
+      </ContextMenu.Root>
+    </>,
+  );
+
+  // Trigger opens on pointerDown; releasing immediately over any item must not activate it.
+  fireEvent.pointerDown(screen.getByRole("button", { name: "顶部菜单" }), {
+    button: 0,
+    ctrlKey: false,
+  });
+  const firstItem = await screen.findByRole("menuitem", { name: "第一项" });
+  const checkboxItem = screen.getByRole("menuitemcheckbox", { name: "复选项" });
+  const radioItem = screen.getByRole("menuitemradio", { name: "单选项" });
+
+  fireEvent.pointerUp(firstItem, { button: 0 });
+  fireEvent.pointerUp(checkboxItem, { button: 0 });
+  fireEvent.pointerUp(radioItem, { button: 0 });
+  expect(onItemSelect).not.toHaveBeenCalled();
+  expect(onCheckedChange).not.toHaveBeenCalled();
+  expect(onRadioChange).not.toHaveBeenCalled();
+  // Menu stays open so the user can still explicitly click an item.
+  expect(screen.getByRole("menuitem", { name: "第一项" })).toBeTruthy();
+
+  // An explicit click (pointerDown -> pointerUp -> click) on the item activates normally.
+  fireEvent.pointerDown(firstItem, { button: 0 });
+  fireEvent.pointerUp(firstItem, { button: 0 });
+  fireEvent.click(firstItem);
+  expect(onItemSelect).toHaveBeenCalledTimes(1);
+
+  // Context menu also ignores release-only pointerUp (e.g. right-button release over item 1).
+  fireEvent.contextMenu(screen.getByText("右键目标"));
+  const contextFirst = await screen.findByRole("menuitem", {
+    name: "右键第一项",
+  });
+  fireEvent.pointerUp(contextFirst, { button: 2 });
+  expect(onContextSelect).not.toHaveBeenCalled();
+  expect(screen.getByRole("menuitem", { name: "右键第一项" })).toBeTruthy();
+
+  fireEvent.pointerDown(contextFirst, { button: 0 });
+  fireEvent.pointerUp(contextFirst, { button: 0 });
+  fireEvent.click(contextFirst);
+  expect(onContextSelect).toHaveBeenCalledTimes(1);
+});
+
 test("Dialog supports backward-compatible default sizing, sm/md/lg presets, and DialogFooter", () => {
   const { rerender } = render(
     <Dialog.Root open>

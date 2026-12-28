@@ -373,6 +373,56 @@ describe("Titlebar menus and responsive collapse", () => {
     expect(useUpdaterStore.getState().aboutOpen).toBe(true);
   });
 
+  test("quick trigger click releasing over the first menu item keeps top menus open without triggering it", async () => {
+    renderTitlebar();
+
+    // Help: pointerDown on trigger -> immediate pointerUp on 快捷键一览 must NOT navigate to settings.
+    fireEvent.pointerDown(screen.getByRole("button", { name: "帮助" }), {
+      button: 0,
+      ctrlKey: false,
+    });
+    const shortcutsItem = await screen.findByRole("menuitem", {
+      name: "快捷键一览",
+    });
+    fireEvent.pointerUp(shortcutsItem, { button: 0 });
+    expect(useUiStore.getState().view).toBe("main");
+    expect(useUiStore.getState().settingsCategory).toBe("general");
+    expect(screen.getByRole("menuitem", { name: "快捷键一览" })).toBeTruthy();
+
+    // A deliberate click afterwards still opens the Shortcuts settings page.
+    fireEvent.pointerDown(shortcutsItem, { button: 0 });
+    fireEvent.pointerUp(shortcutsItem, { button: 0 });
+    fireEvent.click(shortcutsItem);
+    expect(useUiStore.getState().view).toBe("settings");
+    expect(useUiStore.getState().settingsCategory).toBe("shortcuts");
+
+    // File: pointerDown on trigger -> immediate pointerUp on 新建聊天 must NOT switch view.
+    act(() => useUiStore.getState().setView("main"));
+    fireEvent.pointerDown(screen.getByRole("button", { name: "文件" }), {
+      button: 0,
+      ctrlKey: false,
+    });
+    const newChatItem = await screen.findByRole("menuitem", {
+      name: /新建聊天/,
+    });
+    fireEvent.pointerUp(newChatItem, { button: 0 });
+    expect(useUiStore.getState().view).toBe("main");
+    expect(screen.getByRole("menuitem", { name: /新建聊天/ })).toBeTruthy();
+    fireEvent.keyDown(document, { key: "Escape" });
+
+    // View: pointerDown on trigger -> immediate pointerUp on 隐藏任务侧栏 must NOT collapse sidebar.
+    fireEvent.pointerDown(screen.getByRole("button", { name: "视图" }), {
+      button: 0,
+      ctrlKey: false,
+    });
+    const toggleSidebarItem = await screen.findByRole("menuitem", {
+      name: /隐藏任务侧栏/,
+    });
+    fireEvent.pointerUp(toggleSidebarItem, { button: 0 });
+    expect(useUiStore.getState().sidebarCollapsed).toBe(false);
+    expect(screen.getByRole("menuitem", { name: /隐藏任务侧栏/ })).toBeTruthy();
+  });
+
   test("counts blocking questionnaires in titlebar pill and anchors ApprovalInbox below the pill", async () => {
     useApprovalsStore.setState({
       pending: [
