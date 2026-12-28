@@ -5510,6 +5510,7 @@ function validateManifest(skinId, manifest, sourceDir) {
       "grid",
       "ripples",
       "snow",
+      "aquarium",
     ];
     if (!motionKinds.includes(motion.kind)) {
       fail(`unsupported background.motion.kind '${motion.kind}'`);

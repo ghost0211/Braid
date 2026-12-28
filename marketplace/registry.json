@@ -985,8 +985,8 @@
       "id": "coral-aquarium",
       "name": "Coral Aquarium · 珊瑚水族馆",
       "author": "Braid",
-      "version": "1.0.0",
-      "description": "长鳍鱼穿过珊瑚拱门，橙金和青蓝鱼群交错游过，成串气泡迎着水面的光缓缓上升。Bannerfish glide past sea fans, bright shoals and ribbons of bubbles under shafts of sunlight.",
+      "version": "2.0.0",
+      "description": "发光水母随水流舒展触须，鱼群会躲开移动的鼠标，停下后又好奇地靠近。需要支持实时水族馆的客户端，旧版仅显示静态珊瑚礁。Live shoals, glowing jellyfish and a visiting sea turtle. Older clients show a still reef.",
       "tags": [
         "dark",
         "light",
@@ -995,7 +995,6 @@
         "glass",
         "icons",
         "animated",
-        "video",
         "nature"
       ],
       "previewSwatches": [
@@ -1006,9 +1005,9 @@
         "#fff0b5"
       ],
       "previewImageUrl": "https://raw.githubusercontent.com/ghost0211/Braid/main/marketplace/previews/coral-aquarium.png",
-      "downloadUrl": "https://raw.githubusercontent.com/ghost0211/Braid/main/marketplace/packages/coral-aquarium-1.0.0.braid-skin",
-      "sha256": "8bb83557f0a59a0a7040dac2839fca4e99cc32e2578fbed0f78859bf87c2934d",
-      "sizeBytes": 9809769,
+      "downloadUrl": "https://raw.githubusercontent.com/ghost0211/Braid/main/marketplace/packages/coral-aquarium-2.0.0.braid-skin",
+      "sha256": "5d283be2e3bc4f32aa9cf1c388f4cb1596040e3adcdba66b2f0f7fb152fda10e",
+      "sizeBytes": 559887,
       "minAppVersion": "0.8.5"
     }
   ]

@@ -1948,6 +1948,19 @@
   --skin-motion-highlight: var(--bg-panel);
 }
 
+.skin-live-canvas {
+  width: 100%;
+  height: 100%;
+}
+
+:root[data-skin-bg-app="true"] .skin-live-canvas {
+  opacity: calc(
+    var(--skin-motion-opacity) *
+    var(--skin-bg-app-opacity) *
+    (1 - var(--skin-bg-app-scrim-opacity))
+  );
+}
+
 .skin-motion-layer--snow {
   opacity: 1;
 }

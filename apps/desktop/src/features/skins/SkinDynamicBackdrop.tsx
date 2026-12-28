@@ -6,6 +6,8 @@ import type {
 import type { CSSProperties } from "react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useSkinsStore } from "../../stores/skins";
+import { createAquarium } from "./aquarium";
+import { LiveBackdrop } from "./LiveBackdrop";
 import { SkinVideoBackdrop } from "./SkinVideoBackdrop";
 
 function readReducedMotion(): boolean {
@@ -743,7 +745,7 @@ function renderMotionLayers(kind: string, intensity: number) {
  * Zero-script GPU-composited dynamic skin backdrop layer:
  * 1. Controlled muted looping local video wallpaper (`SkinVideoBackdrop`)
  * 2. Pixel-locked cover-aligned scene anchor micro-effects (`sceneEffects`)
- * 3. Full-screen atmospheric motion (`snow` / `petals` / `ripples` / `particles` / `aurora` / `grid`)
+ * 3. Real-time aquarium or full-screen atmospheric motion (`snow` / `petals` / `ripples` / `particles` / `aurora` / `grid`)
  *
  * Automatically pauses on window blur and degrades under `prefers-reduced-motion: reduce`.
  */
@@ -868,7 +870,11 @@ export function SkinDynamicBackdrop() {
           </div>
         </div>
       )}
-      {hasMotion && motion && renderMotionLayers(motion.kind, intensity)}
+      {motion?.kind === "aquarium" ? (
+        <LiveBackdrop create={createAquarium} paused={paused} speed={speed} />
+      ) : (
+        hasMotion && motion && renderMotionLayers(motion.kind, intensity)
+      )}
     </div>
   );
 }

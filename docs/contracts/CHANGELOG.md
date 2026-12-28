@@ -717,3 +717,9 @@
   - 校验 `background.composerOpacity`（`0.25..=1.0`）与 `background.composerBlurPx`（`0.0..=24.0`），并将二者纳入 `has_background_config` 判定。
   - 清单前向兼容预处理器对未知未来 `effects.composerStyle` / `effects.composerEffect` 记录 `tracing::warn!` 并自动降级为默认。
 - **影响范围**：`braid-protocol` / `@braid/protocol-ts`、`braid-core/src/skins.rs`、前端 `styles/tokens.css`、`stores/{skin-overrides.ts, skins.ts}`、`features/skins/{runtime.ts, SkinDisplayTuningCard.tsx, SkinStudioDialog.tsx, skins.css}`、`features/composer/PromptEditor.tsx`、`i18n/{zh-CN,en}.ts` 与官方市场 5 套代表性皮肤升级。均为向后兼容追加。
+
+## v1.59 · 2026-12-28 · WP-147 实时水族馆（兼容追加）
+
+- 动机是让皮肤使用客户端实时模拟的游鱼与水母，避免固定时长视频反复播放。
+- `SkinBackgroundMotionKind` 追加 `aquarium`，沿用 `background.motion.intensity` 和 `speed` 的范围与默认值。客户端内置绘制逻辑，市场包仍只提供声明式配置和静态素材。已有枚举、IPC、持久化结构不变。旧客户端按 WP-136 前向兼容策略去掉未知 motion，保留背景图。
+- 影响范围为 Rust 协议、生成的 TypeScript、皮肤工坊、客户端背景渲染及 WP-146 官方市场包和 mock 目录。

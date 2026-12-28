@@ -1438,12 +1438,19 @@ export function SkinStudioDialog({
 
   const motionKindOptions = useMemo(
     () =>
-      ["none", "aurora", "particles", "petals", "grid", "ripples", "snow"].map(
-        (value) => ({
-          value,
-          label: t(`skins.studio.effects.motion.${value}` as MessageKey),
-        }),
-      ),
+      [
+        "none",
+        "aurora",
+        "particles",
+        "petals",
+        "grid",
+        "ripples",
+        "snow",
+        "aquarium",
+      ].map((value) => ({
+        value,
+        label: t(`skins.studio.effects.motion.${value}` as MessageKey),
+      })),
     [t],
   );
 
