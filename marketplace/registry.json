@@ -1008,7 +1008,7 @@
       "downloadUrl": "https://raw.githubusercontent.com/ghost0211/Braid/main/marketplace/packages/coral-aquarium-2.0.0.braid-skin",
       "sha256": "5d283be2e3bc4f32aa9cf1c388f4cb1596040e3adcdba66b2f0f7fb152fda10e",
       "sizeBytes": 559887,
-      "minAppVersion": "0.8.5"
+      "minAppVersion": "0.8.6"
     }
   ]
 }
