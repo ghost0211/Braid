@@ -167,3 +167,25 @@
     --motion-standard: 0ms;
   }
 }
+
+/* Illustrated aquarium palette, shared by both polarities. */
+.skin-live-canvas {
+  --reef-ink: #061739;
+  --reef-ocean: #124579;
+  --reef-deep: #08688f;
+  --reef-cyan: #39e3fb;
+  --reef-ice: #baffff;
+  --reef-pearl: #fffde3;
+  --reef-white: #ffffff;
+  --reef-sun: #ffcb24;
+  --reef-amber: #ff9019;
+  --reef-coral: #ff5965;
+  --reef-rose: #bd2946;
+  --reef-violet: #a58aff;
+  --reef-orchid: #fd91ef;
+  --reef-mint: #82ffcf;
+  --reef-jade: #10ac91;
+  --reef-pine: #114f60;
+  --reef-sand: #ffe993;
+  --reef-blue: #5ca8ff;
+}

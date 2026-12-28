@@ -3,8 +3,8 @@
   "id": "coral-aquarium",
   "name": "Coral Aquarium · 珊瑚水族馆",
   "author": "Braid",
-  "version": "1.0.0",
-  "description": "长鳍鱼穿过珊瑚拱门，橙金和青蓝鱼群交错游过，成串气泡迎着水面的光缓缓上升。Bannerfish glide past sea fans, bright shoals and ribbons of bubbles under shafts of sunlight.",
+  "version": "2.0.0",
+  "description": "发光水母随水流舒展触须，鱼群会躲开移动的鼠标，停下后又好奇地靠近。需要支持实时水族馆的客户端，旧版仅显示静态珊瑚礁。Live shoals, glowing jellyfish and a visiting sea turtle. Older clients show a still reef.",
   "tags": [
     "dark",
     "light",
@@ -13,7 +13,6 @@
     "glass",
     "icons",
     "animated",
-    "video",
     "nature"
   ],
   "previewSwatches": [
@@ -125,7 +124,7 @@
   },
   "background": {
     "app": {
-      "asset": "assets/backgrounds/reef.webm",
+      "asset": "assets/backgrounds/water.webp",
       "posterAsset": "assets/backgrounds/reef.webp",
       "fit": "cover",
       "position": "55% center",
@@ -134,7 +133,7 @@
       "scrimOpacity": 0.17
     },
     "sidebar": {
-      "asset": "assets/backgrounds/reef.webp",
+      "asset": "assets/backgrounds/water.webp",
       "fit": "cover",
       "position": "left center",
       "opacity": 0,
@@ -144,7 +143,12 @@
     "panelOpacity": 0.56,
     "panelBlurPx": 1,
     "composerOpacity": 0.64,
-    "composerBlurPx": 14
+    "composerBlurPx": 14,
+    "motion": {
+      "kind": "aquarium",
+      "intensity": 1,
+      "speed": 1
+    }
   },
   "fonts": [],
   "icons": {

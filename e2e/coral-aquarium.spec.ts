@@ -1,7 +1,7 @@
 import { expect, test } from "@playwright/test";
 import { conversation, openTab, withMockSetup } from "./helpers";
 
-test("珊瑚水族馆安装后有可见的游鱼动效，减少动态时回退封面", async ({
+test("珊瑚水族馆实时绘制，失焦和减少动态时停帧", async ({
   page,
 }) => {
   await page.setViewportSize({ width: 1440, height: 900 });
@@ -14,29 +14,44 @@ test("珊瑚水族馆安装后有可见的游鱼动效，减少动态时回退�
   );
   await expect(conversation(page)).toBeVisible();
   await openTab(page, "计划");
-  const video = page.getByTestId("skin-video-element");
-  await expect(video).toBeVisible();
-  await expect(video).toHaveJSProperty("loop", true);
-  await expect(video).toHaveJSProperty("muted", true);
-  await expect(video).toHaveJSProperty("videoWidth", 640);
+  const layer = page.getByTestId("skin-live-canvas");
+  const backdrop = page.getByTestId("skin-dynamic-backdrop");
+  await expect(page.getByTestId("skin-video-element")).toHaveCount(0);
+  await expect(backdrop).toHaveAttribute("data-skin-motion", "aquarium");
+  await expect(layer).toBeVisible();
+  await expect(layer).toHaveCSS("pointer-events", "none");
 
-  // Compare decoded frames in open water, excluding the surface and seabed.
+  // Compare the actual transparent overlay, independent of the reef wallpaper.
   const sample = () =>
-    video.evaluate((element) => {
+    layer.evaluate((element) => {
       const canvas = document.createElement("canvas");
       canvas.width = 160;
       canvas.height = 60;
       const ctx = canvas.getContext("2d")!;
-      ctx.drawImage(element as HTMLVideoElement, 0, -15, 160, 90);
+      ctx.drawImage(element as HTMLCanvasElement, 0, -15, 160, 90);
       return Array.from(ctx.getImageData(0, 0, 160, 60).data);
     });
-  const start = await sample();
-  await expect
-    .poll(async () => {
-      const next = await sample();
-      return next.filter((value, i) => Math.abs(value - start[i]) > 32).length;
-    })
-    .toBeGreaterThan(300);
+  const moving = async () => {
+    const start = await sample();
+    await expect
+      .poll(async () => {
+        const next = await sample();
+        return next.filter((value, i) => Math.abs(value - start[i]) > 32).length;
+      })
+      .toBeGreaterThan(300);
+  };
+  const stationary = async () => {
+    await expect(backdrop).toHaveAttribute("data-paused", "true");
+    const paused = await sample();
+    expect(paused.some((value) => value > 120)).toBeTruthy();
+    await page.waitForTimeout(250);
+    expect(await sample()).toEqual(paused);
+  };
+  await moving();
+  await page.evaluate(() => window.dispatchEvent(new Event("blur")));
+  await stationary();
+  await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+  await moving();
 
   for (const theme of ["dark", "light"]) {
     await page.evaluate(async (theme) => {
@@ -49,8 +64,15 @@ test("珊瑚水族馆安装后有可见的游鱼动效，减少动态时回退�
     }
   }
   await page.emulateMedia({ reducedMotion: "reduce" });
-  await expect(page.getByTestId("skin-video-poster")).toBeVisible();
-  await expect(video).toHaveJSProperty("paused", true);
+  await stationary();
   await page.emulateMedia({ reducedMotion: "no-preference" });
-  await expect(video).toHaveJSProperty("paused", false);
+  await moving();
+  await page.setViewportSize({ width: 2400, height: 1350 });
+  await expect(layer).toHaveJSProperty("width", 1920);
+  await expect(layer).toHaveJSProperty("height", 1080);
+  await page.evaluate(async () => {
+    const { useSkinsStore } = await import("/src/stores/skins.ts");
+    await useSkinsStore.getState().restoreDefault();
+  });
+  await expect(layer).toHaveCount(0);
 });

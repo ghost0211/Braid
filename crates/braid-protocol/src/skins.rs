@@ -145,6 +145,8 @@ pub enum SkinBackgroundMotionKind {
     Ripples,
     /// Layered parallax snowfall with gentle wind sway.
     Snow,
+    /// Real-time shoals, luminous jellyfish and underwater currents.
+    Aquarium,
 }
 
 /// Optional zero-script GPU dynamic background layer configuration.
@@ -803,6 +805,10 @@ mod tests {
             serde_json::from_value(serde_json::json!({ "kind": "snow", "intensity": 0.7 }))
                 .expect("snow motion");
         assert_eq!(snow.kind, SkinBackgroundMotionKind::Snow);
+        assert_eq!(
+            serde_json::to_value(SkinBackgroundMotionKind::Aquarium).unwrap(),
+            "aquarium"
+        );
         assert_eq!(
             serde_json::to_value(SkinRunningEffect::Sparkle).unwrap(),
             "sparkle"
