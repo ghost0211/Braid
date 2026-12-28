@@ -1,9 +1,7 @@
 import { expect, test } from "@playwright/test";
 import { conversation, openTab, withMockSetup } from "./helpers";
 
-test("珊瑚水族馆实时绘制，失焦和减少动态时停帧", async ({
-  page,
-}) => {
+test.beforeEach(async ({ page }) => {
   await page.setViewportSize({ width: 1440, height: 900 });
   await withMockSetup(
     page,
@@ -13,6 +11,11 @@ test("珊瑚水族馆实时绘制，失焦和减少动态时停帧", async ({
   `,
   );
   await expect(conversation(page)).toBeVisible();
+});
+
+test("珊瑚水族馆实时绘制，失焦和减少动态时停帧", async ({
+  page,
+}) => {
   await openTab(page, "计划");
   const layer = page.getByTestId("skin-live-canvas");
   const backdrop = page.getByTestId("skin-dynamic-backdrop");
@@ -31,7 +34,22 @@ test("珊瑚水族馆实时绘制，失焦和减少动态时停帧", async ({
       ctx.drawImage(element as HTMLCanvasElement, 0, -15, 160, 90);
       return Array.from(ctx.getImageData(0, 0, 160, 60).data);
     });
+  // The previous scene had animated animals below a completely still surface.
+  // Check a wide band at the waterline, independently of the shoals below.
+  const surface = () =>
+    layer.evaluate((element) => {
+      const canvas = element as HTMLCanvasElement;
+      const top = canvas.getContext("2d")!.getImageData(0, 0, canvas.width, 42);
+      return Array.from(top.data.filter((_, i) => i % 32 === 3));
+    });
   const moving = async () => {
+    const before = await surface();
+    await expect
+      .poll(async () => {
+        const after = await surface();
+        return after.filter((v, i) => Math.abs(v - before[i]) > 28).length;
+      })
+      .toBeGreaterThan(1100);
     const start = await sample();
     await expect
       .poll(async () => {
@@ -43,9 +61,11 @@ test("珊瑚水族馆实时绘制，失焦和减少动态时停帧", async ({
   const stationary = async () => {
     await expect(backdrop).toHaveAttribute("data-paused", "true");
     const paused = await sample();
+    const water = await surface();
     expect(paused.some((value) => value > 120)).toBeTruthy();
     await page.waitForTimeout(250);
     expect(await sample()).toEqual(paused);
+    expect(await surface()).toEqual(water);
   };
   await moving();
   await page.evaluate(() => window.dispatchEvent(new Event("blur")));
@@ -75,4 +95,46 @@ test("珊瑚水族馆实时绘制，失焦和减少动态时停帧", async ({
     await useSkinsStore.getState().restoreDefault();
   });
   await expect(layer).toHaveCount(0);
+});
+
+test("仅水族馆运行中的会话显示游鱼，减少动态时停游", async ({ page }) => {
+  const id = await conversation(page).getAttribute("data-task-id");
+  const row = page.locator(`.task-row[data-task-id="${id}"]`).first();
+  const title = row.locator(".task-row-title");
+  const setStatus = (status: "running" | "failed") =>
+    page.evaluate(
+      async ({ id, status }) => {
+        const { useTasksStore } = await import("/src/stores/tasks.ts");
+        const store = useTasksStore.getState();
+        store.upsert({
+          ...store.tasks.find((task) => task.id === id)!,
+          status,
+        });
+      },
+      { id, status },
+    );
+  await setStatus("failed");
+  await expect(row.locator(".task-row-status-dot svg")).toBeVisible();
+  const left = (await title.boundingBox())!.x;
+  await setStatus("running");
+  const fish = row.locator('.task-row-status-dot[data-kind="running"] > span');
+  await expect(row.getByRole("img", { name: "运行中" })).toBeVisible();
+  await expect(fish).toHaveCSS("animation-name", "reef-swim");
+  const tail = () =>
+    fish.evaluate((el) => getComputedStyle(el, "::before").transform);
+  const initial = await tail();
+  await expect.poll(tail).not.toBe(initial);
+  expect((await title.boundingBox())!.x).toBe(left);
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  await expect(fish).toHaveCSS("animation-name", "none");
+  expect(await tail()).toBe("none");
+  expect(
+    await fish.evaluate((el) => el.getAnimations({ subtree: true }).length),
+  ).toBe(0);
+  await page.emulateMedia({ reducedMotion: "no-preference" });
+  await page.evaluate(async () => {
+    const { useSkinsStore } = await import("/src/stores/skins.ts");
+    await useSkinsStore.getState().restoreDefault();
+  });
+  await expect(fish).toHaveCSS("animation-name", "ui-spin");
 });
