@@ -4,6 +4,7 @@ import {
   type ScenePointer,
 } from "./LiveBackdrop";
 import { reefArt } from "./reef-art";
+import { turtleStroke } from "./reef-turtle";
 
 const { sin, cos, PI, abs } = Math;
 const random = (lo: number, hi: number) => lo + (hi - lo) * Math.random();
@@ -18,6 +19,7 @@ function spawn(x: number, y: number, size: number, dir: number) {
     vx: dir * random(36, 67),
     vy: 0,
     heading: dir,
+    tailHeading: dir,
     phase: random(0, 2 * PI),
     pace: random(0.82, 1.14),
   };
@@ -66,7 +68,8 @@ export function steer(
   f.x += dt * f.vx;
   f.y += dt * f.vy;
   const facing = abs(f.vx) > 9 ? Math.sign(f.vx) : Math.sign(f.heading) || 1;
-  f.heading += clamp(facing - f.heading, dt * 4);
+  f.heading += clamp(facing - f.heading, dt * 2.65);
+  f.tailHeading += (f.heading - f.tailHeading) * (1 - Math.exp(-dt * 6.4));
   f.phase += dt * (3.1 + Math.hypot(f.vx, f.vy) * 0.066) * f.pace;
 }
 
@@ -128,7 +131,9 @@ export const createAquarium: LiveScene = (ctx) => {
     rate: random(1.8, 2.72),
   }));
   let turtleX = 0,
-    turtleWait = random(3, 9),
+    turtleSpeed = 45,
+    turtlePhase = 0,
+    turtleWait = random(1, 4),
     turtleY = random(185, 590),
     turtleDir = 1;
   return (dt, width, pointer) => {
@@ -195,14 +200,19 @@ export const createAquarium: LiveScene = (ctx) => {
     }
     turtleWait -= dt;
     if (turtleWait <= 0) {
-      turtleX += dt * 62;
+      turtlePhase += dt * (1.42 + turtleSpeed * 0.005);
+      const { thrust } = turtleStroke(turtlePhase);
+      turtleSpeed += dt * (143 * thrust - 0.93 * (turtleSpeed - 33));
+      turtleX += dt * turtleSpeed;
+      const depth = turtleX / 185;
       paint.turtle(
-        turtleDir === 1 ? turtleX - 100 : width + 100 - turtleX,
-        turtleY + sin(time * 0.59) * 34,
+        turtleDir === 1 ? turtleX - 135 : width + 135 - turtleX,
+        turtleY + sin(depth) * 35 + 3 * cos(turtlePhase),
         turtleDir,
-        time * 2.2,
+        turtlePhase,
+        0.18 * cos(depth),
       );
-      if (turtleX > width + 200) {
+      if (turtleX > width + 270) {
         turtleX = 0;
         turtleWait = random(25, 61);
         turtleDir *= -1;
@@ -247,8 +257,7 @@ export const createAquarium: LiveScene = (ctx) => {
         if (f.y < 82) vy = Math.max(42, vy);
         if (f.y > H - 115) vy = Math.min(-42, vy);
         steer(f, g.members, dt, vx, vy, pointer);
-        const angle =
-          -Math.sign(f.heading) * clamp(f.vy / (abs(f.vx) + 48), 0.45);
+        const angle = clamp(f.vy / (abs(f.vx) + 48), 0.45);
         // Distant shoals disappear into the shadows along the reef margins.
         const margin = Math.min(f.x, width - f.x) / width;
         const visibility = Math.max(
@@ -260,6 +269,7 @@ export const createAquarium: LiveScene = (ctx) => {
           f.y,
           f.size,
           f.heading,
+          f.tailHeading,
           angle,
           f.phase,
           g.type,

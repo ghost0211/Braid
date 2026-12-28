@@ -31,7 +31,22 @@ test("珊瑚水族馆实时绘制，失焦和减少动态时停帧", async ({
       ctx.drawImage(element as HTMLCanvasElement, 0, -15, 160, 90);
       return Array.from(ctx.getImageData(0, 0, 160, 60).data);
     });
+  // The previous scene had animated animals below a completely still surface.
+  // Check a wide band at the waterline, independently of the shoals below.
+  const surface = () =>
+    layer.evaluate((element) => {
+      const canvas = element as HTMLCanvasElement;
+      const top = canvas.getContext("2d")!.getImageData(0, 0, canvas.width, 42);
+      return Array.from(top.data.filter((_, i) => i % 32 === 3));
+    });
   const moving = async () => {
+    const before = await surface();
+    await expect
+      .poll(async () => {
+        const after = await surface();
+        return after.filter((v, i) => Math.abs(v - before[i]) > 28).length;
+      })
+      .toBeGreaterThan(1100);
     const start = await sample();
     await expect
       .poll(async () => {
@@ -43,9 +58,11 @@ test("珊瑚水族馆实时绘制，失焦和减少动态时停帧", async ({
   const stationary = async () => {
     await expect(backdrop).toHaveAttribute("data-paused", "true");
     const paused = await sample();
+    const water = await surface();
     expect(paused.some((value) => value > 120)).toBeTruthy();
     await page.waitForTimeout(250);
     expect(await sample()).toEqual(paused);
+    expect(await surface()).toEqual(water);
   };
   await moving();
   await page.evaluate(() => window.dispatchEvent(new Event("blur")));
