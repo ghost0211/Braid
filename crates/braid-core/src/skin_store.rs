@@ -2102,6 +2102,14 @@ mod tests {
                     );
                 }
                 if id == "windmill-coast" {
+                    assert!(!is_app_version_compatible(
+                        "0.8.6",
+                        entry.min_app_version.as_deref()
+                    ));
+                    assert_eq!(
+                        background.motion.as_ref().map(|motion| motion.kind),
+                        Some(braid_protocol::SkinBackgroundMotionKind::Windmill)
+                    );
                     let poster = summary.preview_asset.as_deref().expect("windmill poster");
                     let image = skins::read_skin_asset(&store, &id, poster).await.unwrap();
                     assert_eq!(image.mime_type, "image/webp");
@@ -2184,7 +2192,7 @@ mod tests {
             }
             if let Some((expected_ver, expected_style, expected_effect)) = match id.as_str() {
                 "windmill-coast" => Some((
-                    "1.2.0",
+                    "2.0.0",
                     braid_protocol::SkinComposerStyle::Glass,
                     braid_protocol::SkinComposerEffect::Shimmer,
                 )),

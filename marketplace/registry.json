@@ -955,8 +955,8 @@
       "id": "windmill-coast",
       "name": "Windmill Coast · 海风磨坊",
       "author": "Braid",
-      "version": "1.2.0",
-      "description": "薄云缓缓飘过，风车的帆影掠过白墙。海面泛着碎金，草穗随风起伏。Slow clouds, turning sails, glints on the bay and sunlight sweeping across windblown grass.",
+      "version": "2.0.0",
+      "description": "风车叶片跟随屏幕刷新率顺滑转动，帆影掠过白墙。薄云缓缓飘过，海面泛着碎金，草穗随风起伏。Silky live sails, slow clouds, glints on the bay and sunlight sweeping across windblown grass.",
       "tags": [
         "dark",
         "light",
@@ -976,10 +976,10 @@
         "#fff8e8"
       ],
       "previewImageUrl": "https://raw.githubusercontent.com/ghost0211/Braid/main/marketplace/previews/windmill-coast.png",
-      "downloadUrl": "https://raw.githubusercontent.com/ghost0211/Braid/main/marketplace/packages/windmill-coast-1.2.0.braid-skin",
-      "sha256": "6bc90bbbf981f32cebaf3e47de7de2c886fb6e44535b299eb5e5a230e0aaabce",
-      "sizeBytes": 9944418,
-      "minAppVersion": "0.8.0"
+      "downloadUrl": "https://raw.githubusercontent.com/ghost0211/Braid/main/marketplace/packages/windmill-coast-2.0.0.braid-skin",
+      "sha256": "3c4a04e1b9d7f4fa7551aa730609c05da222a3410f45436fd4c2399b6abb248b",
+      "sizeBytes": 3777143,
+      "minAppVersion": "0.8.7"
     },
     {
       "id": "coral-aquarium",

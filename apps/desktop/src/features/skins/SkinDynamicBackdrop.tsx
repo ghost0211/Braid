@@ -9,6 +9,7 @@ import { useSkinsStore } from "../../stores/skins";
 import { createAquarium } from "./aquarium";
 import { LiveBackdrop } from "./LiveBackdrop";
 import { SkinVideoBackdrop } from "./SkinVideoBackdrop";
+import { WindmillSails } from "./WindmillSails";
 
 function readReducedMotion(): boolean {
   if (
@@ -745,7 +746,7 @@ function renderMotionLayers(kind: string, intensity: number) {
  * Zero-script GPU-composited dynamic skin backdrop layer:
  * 1. Controlled muted looping local video wallpaper (`SkinVideoBackdrop`)
  * 2. Pixel-locked cover-aligned scene anchor micro-effects (`sceneEffects`)
- * 3. Real-time aquarium or full-screen atmospheric motion (`snow` / `petals` / `ripples` / `particles` / `aurora` / `grid`)
+ * 3. Real-time aquarium, compositor-driven windmill sails, or full-screen atmospheric motion (`snow` / `petals` / `ripples` / `particles` / `aurora` / `grid`)
  *
  * Automatically pauses on window blur and degrades under `prefers-reduced-motion: reduce`.
  */
@@ -763,7 +764,11 @@ export function SkinDynamicBackdrop() {
   const hasMotion = Boolean(motion && motion.kind !== "none");
   const hasScene = Boolean(sceneBackdrop && sceneBackdrop.effects.length > 0);
   const hasVideo = Boolean(videoBackdrop);
-  const containerSize = useContainerDimensions(containerRef, hasScene);
+  const hasWindmill = motion?.kind === "windmill";
+  const containerSize = useContainerDimensions(
+    containerRef,
+    hasScene || hasWindmill,
+  );
 
   // Fallback natural aspect ratio probe when `sceneAspectRatio` is not declared in manifest.
   const sceneImageUrl = sceneBackdrop?.imageUrl ?? null;
@@ -819,6 +824,20 @@ export function SkinDynamicBackdrop() {
           sceneBackdrop.position,
         )
       : null;
+  const sails = hasWindmill ? (
+    <WindmillSails
+      stage={computeCoverLayout(
+        containerSize.width,
+        containerSize.height,
+        effectiveAspectRatio,
+        sceneBackdrop?.fit ?? videoBackdrop?.fit ?? "cover",
+        sceneBackdrop?.position ?? videoBackdrop?.position,
+      )}
+      paused={paused}
+      reducedMotion={reducedMotion}
+      speed={speed}
+    />
+  ) : null;
 
   return (
     <div
@@ -841,7 +860,9 @@ export function SkinDynamicBackdrop() {
           focused={focused}
           reducedMotion={reducedMotion}
           onAspectRatioDetected={handleVideoAspectRatioDetected}
-        />
+        >
+          {sails}
+        </SkinVideoBackdrop>
       )}
       {hasScene && sceneBackdrop && sceneLayout && (
         <div
@@ -872,6 +893,8 @@ export function SkinDynamicBackdrop() {
       )}
       {motion?.kind === "aquarium" ? (
         <LiveBackdrop create={createAquarium} paused={paused} speed={speed} />
+      ) : hasWindmill ? (
+        !hasVideo && <div className="skin-windmill-still">{sails}</div>
       ) : (
         hasMotion && motion && renderMotionLayers(motion.kind, intensity)
       )}

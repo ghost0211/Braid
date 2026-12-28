@@ -2071,8 +2071,47 @@
   display: block;
   object-fit: cover;
   object-position: var(--skin-bg-app-position, center);
+}
+
+/* Opacity and blur apply to the wallpaper as a group, so layers painted over
+   the video (windmill sails) blend as if they were part of it. */
+.skin-video-media {
+  position: absolute;
+  inset: 0;
   opacity: var(--skin-bg-app-opacity, 1);
   filter: blur(var(--skin-bg-app-blur, 0px));
+}
+
+/* Live windmill sails (WP-150). Canvases are painted once and turned by the compositor. */
+.skin-windmill,
+.skin-windmill-shadow-clip,
+.skin-windmill-still {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+}
+
+.skin-windmill-still {
+  opacity: calc(
+    var(--skin-bg-app-opacity, 1) *
+    (1 - var(--skin-bg-app-scrim-opacity, 0))
+  );
+}
+
+.skin-windmill-rotor,
+.skin-windmill-shadow,
+.skin-windmill-hub {
+  position: absolute;
+  display: block;
+}
+
+.skin-windmill-rotor,
+.skin-windmill-shadow {
+  will-change: transform;
+}
+
+.skin-windmill-shadow {
+  opacity: 0.33;
 }
 
 .skin-video-backdrop::after {

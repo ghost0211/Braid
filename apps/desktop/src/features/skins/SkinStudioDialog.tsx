@@ -1447,6 +1447,7 @@ export function SkinStudioDialog({
         "ripples",
         "snow",
         "aquarium",
+        "windmill",
       ].map((value) => ({
         value,
         label: t(`skins.studio.effects.motion.${value}` as MessageKey),
