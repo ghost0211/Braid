@@ -980,6 +980,36 @@
       "sha256": "6bc90bbbf981f32cebaf3e47de7de2c886fb6e44535b299eb5e5a230e0aaabce",
       "sizeBytes": 9944418,
       "minAppVersion": "0.8.0"
+    },
+    {
+      "id": "coral-aquarium",
+      "name": "Coral Aquarium · 珊瑚水族馆",
+      "author": "Braid",
+      "version": "1.0.0",
+      "description": "长鳍鱼穿过珊瑚拱门，橙金和青蓝鱼群交错游过，成串气泡迎着水面的光缓缓上升。Bannerfish glide past sea fans, bright shoals and ribbons of bubbles under shafts of sunlight.",
+      "tags": [
+        "dark",
+        "light",
+        "background",
+        "hd",
+        "glass",
+        "icons",
+        "animated",
+        "video",
+        "nature"
+      ],
+      "previewSwatches": [
+        "#05152f",
+        "#092846",
+        "#5fe4ff",
+        "#ff9975",
+        "#fff0b5"
+      ],
+      "previewImageUrl": "https://raw.githubusercontent.com/ghost0211/Braid/main/marketplace/previews/coral-aquarium.png",
+      "downloadUrl": "https://raw.githubusercontent.com/ghost0211/Braid/main/marketplace/packages/coral-aquarium-1.0.0.braid-skin",
+      "sha256": "8bb83557f0a59a0a7040dac2839fca4e99cc32e2578fbed0f78859bf87c2934d",
+      "sizeBytes": 9809769,
+      "minAppVersion": "0.8.5"
     }
   ]
 }

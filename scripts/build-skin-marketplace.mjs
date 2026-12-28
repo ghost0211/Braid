@@ -31,6 +31,7 @@ const MIN_APP_VERSION = "0.6.0";
 const SKIN_MIN_APP_VERSIONS = {
   "winter-snow": "0.7.5",
   "windmill-coast": "0.8.0",
+  "coral-aquarium": "0.8.5",
 };
 
 const SKIN_ORDER = [
@@ -67,6 +68,7 @@ const SKIN_ORDER = [
   "cosmic-nebula",
   "winter-snow",
   "windmill-coast",
+  "coral-aquarium",
 ];
 
 // ---------------------------------------------------------------------------
