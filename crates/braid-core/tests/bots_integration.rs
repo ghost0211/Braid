@@ -3727,7 +3727,42 @@ async fn wp165_bug03_max_parallel_cap_holds_when_worker_times_out_unverified() {
         .unwrap();
     assert_eq!(daily.steps_used, 2);
 
-    // Release slot via ConfirmStopped and verify clean shutdown.
+    // WP-166 P1-01: While local Worker 1 is still actively running (`w1_release` not yet released),
+    // `ConfirmStopped` MUST reject with `conflict [stopUnverified]` and keep the slot occupied!
+    let live_err = core
+        .bot_run_reconcile(BotRunReconcileInput {
+            run_id: rec_stable.id.clone(),
+            expected_revision: rec_stable.revision,
+            action: BotReconcileAction::ConfirmStopped,
+        })
+        .await
+        .unwrap_err();
+    assert_eq!(live_err.code, BraidError::CONFLICT);
+    assert!(live_err.message.contains("[stopUnverified]"));
+    assert_eq!(worker.launches(), 1);
+
+    // Once Worker 1 actually finishes (releases), `ConfirmStopped` preserves W1's completed
+    // output (`Partial`) and frees the slot!
+    w1_release.add_permits(1);
+    let w1_task_id = w1.task_id.as_deref().unwrap();
+    let w1_turn_id = w1.turn_id.as_deref().unwrap();
+    timeout(Duration::from_secs(10), async {
+        loop {
+            if !core
+                .bots()
+                .executor()
+                .is_managed_turn_active(w1_task_id, w1_turn_id)
+                .await
+                .unwrap()
+                .is_active()
+            {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .unwrap();
     let settled = core
         .bot_run_reconcile(BotRunReconcileInput {
             run_id: rec_stable.id.clone(),
@@ -3736,7 +3771,7 @@ async fn wp165_bug03_max_parallel_cap_holds_when_worker_times_out_unverified() {
         })
         .await
         .unwrap();
-    assert_eq!(settled.status, BotRunStatus::Interrupted);
+    assert_eq!(settled.status, BotRunStatus::Partial);
     assert!(settled.status.has_released_slot());
 
     core.shutdown().await;
@@ -4321,6 +4356,43 @@ async fn wp165_bug04_ssh_reconciling_manual_verify_and_reprobe_recovery_loop() {
             worktree_path: None,
             worktree_branch: None,
         })
+        .await
+        .unwrap();
+    let pw2_task_id = exec_p.steps[2].task_id.clone().unwrap();
+    let pw2_turn_id = exec_p.steps[2].turn_id.clone().unwrap();
+    store
+        .tasks()
+        .insert(&Task {
+            id: pw2_task_id.clone(),
+            workspace_id: local_ws.id.clone(),
+            title: "W2 待核实项".into(),
+            provider: "bug04-local".into(),
+            model: None,
+            mode: None,
+            effort: None,
+            approval_policy: ApprovalPolicy::Ask,
+            status: TaskStatus::Running,
+            unread: false,
+            cwd: repo.to_string_lossy().into_owned(),
+            worktree: None,
+            provider_session_id: Some("sess-bug04-pw2".into()),
+            diff_stats: DiffStats {
+                files: 0,
+                additions: 0,
+                deletions: 0,
+            },
+            pinned: false,
+            archived: false,
+            created_at: DAY_1_NOON,
+            updated_at: DAY_1_NOON,
+            last_event_seq: 0,
+            parent: None,
+        })
+        .await
+        .unwrap();
+    store
+        .turns()
+        .insert(&pw2_task_id, &pw2_turn_id, DAY_1_NOON)
         .await
         .unwrap();
     let rec_partial = bots_repo

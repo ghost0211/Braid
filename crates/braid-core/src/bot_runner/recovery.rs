@@ -15,7 +15,8 @@
 
 use braid_protocol::{
     BOT_MAX_PLAN_JSON_BYTES, BotAuditAction, BotReasonCode, BotReconcileAction, BotRun, BotRunId,
-    BotRunMode, BotRunReconcileInput, BotRunStatus, BotStepKind, BotStepStatus, TokenUsage,
+    BotRunMode, BotRunReconcileInput, BotRunStatus, BotStep, BotStepKind, BotStepStatus,
+    TokenUsage,
 };
 use braid_store::{
     AppendBotAuditInput, FinalizeRunInput, MarkRunInterruptedInput, MarkRunReconcilingInput,
@@ -26,7 +27,7 @@ use tracing::{debug, info, warn};
 use crate::bot_context::{
     parse_coordinator_plan, scan_for_secrets, truncate_error_text, truncate_utf8_bytes,
 };
-use crate::bot_execution::PersistedStepOutcome;
+use crate::bot_execution::{BotExecutionError, ExtractedStepOutcome, PersistedStepOutcome};
 use crate::bot_runner::aggregate::{
     RunSettlementDecision, build_cancelled_result, build_plan_rejected_result,
     classify_and_aggregate_run, redact_bot_run_secrets, sanitize_summary_text,
@@ -66,6 +67,16 @@ impl BotRecoveryReport {
     pub fn is_empty(&self) -> bool {
         self.scanned_runs == 0
     }
+}
+
+enum CachedCoordinatorText {
+    NotFetched,
+    Fetched(Option<String>),
+}
+
+struct SettledRunResult {
+    run: BotRun,
+    action: BotRunRecoveryAction,
 }
 
 impl BotRunner {
@@ -144,25 +155,10 @@ impl BotRunner {
         let mut unverified_step_ids: Vec<String> = Vec::new();
         let mut unverified_reason: Option<BotReasonCode> = None;
         let mut unverified_error: Option<String> = None;
-        let mut coordinator_raw_text: Option<String> = None;
+        let mut coordinator_raw_text = CachedCoordinatorText::NotFetched;
 
         for step in &run.steps {
             if step.status.is_terminal() {
-                // If coordinator already settled Completed in `plan` mode before a crash prior to
-                // `record_plan_draft`, recover its untruncated final assistant message from events.
-                if run.mode == BotRunMode::Plan
-                    && run.plan.is_none()
-                    && step.kind == BotStepKind::Coordinator
-                    && step.status == BotStepStatus::Completed
-                    && let (Some(task_id), Some(turn_id)) =
-                        (step.task_id.as_deref(), step.turn_id.as_deref())
-                    && let Ok(PersistedStepOutcome::Settled(extracted)) = self
-                        .executor
-                        .extract_persisted_step_outcome(task_id, turn_id, None)
-                        .await
-                {
-                    coordinator_raw_text = extracted.raw_assistant_text;
-                }
                 continue;
             }
 
@@ -205,45 +201,13 @@ impl BotRunner {
                 }
                 Ok(PersistedStepOutcome::Settled(extracted)) => {
                     if step.kind == BotStepKind::Coordinator {
-                        coordinator_raw_text = extracted.raw_assistant_text.clone();
+                        coordinator_raw_text =
+                            CachedCoordinatorText::Fetched(extracted.raw_assistant_text.clone());
                     }
-                    let safe_summary = sanitize_summary_text(extracted.summary.as_deref());
-                    let safe_error = sanitize_error_opt(extracted.error.as_deref());
-                    let _ = run_store_retry!(self.bots_repo().settle_and_finish_step(
-                        SettleStepInput {
-                            step_id: step.id.clone(),
-                            status: extracted.status,
-                            stop_reason: extracted.stop_reason.clone(),
-                            reason_code: extracted.reason_code,
-                            after_seq: Some(extracted.after_seq),
-                            usage: extracted.usage.clone(),
-                            summary: safe_summary.clone(),
-                            error: safe_error.clone(),
-                            diff_stats: extracted.diff_stats.clone(),
-                            worktree_path: None,
-                            worktree_branch: None,
-                        }
-                    ))
-                    .await?;
+                    self.settle_extracted_step(step, &extracted).await?;
                 }
                 Ok(PersistedStepOutcome::TaskDeleted { after_seq }) => {
-                    let usage = step.started_at.is_none().then_some(zero_usage());
-                    let _ = run_store_retry!(self.bots_repo().settle_and_finish_step(
-                        SettleStepInput {
-                            step_id: step.id.clone(),
-                            status: BotStepStatus::Failed,
-                            stop_reason: None,
-                            reason_code: Some(BotReasonCode::TaskDeleted),
-                            after_seq: Some(after_seq),
-                            usage: usage.clone(),
-                            summary: None,
-                            error: Some(truncate_error_text("关联的 Braid 任务已被删除。")),
-                            diff_stats: None,
-                            worktree_path: None,
-                            worktree_branch: None,
-                        }
-                    ))
-                    .await?;
+                    self.settle_task_deleted_step(step, after_seq).await?;
                 }
                 Ok(PersistedStepOutcome::MissingTerminal {
                     after_seq,
@@ -373,114 +337,214 @@ impl BotRunner {
             return Ok((run_id, BotRunRecoveryAction::MarkedReconciling));
         }
 
-        // 3b. Coordinator completed in `plan` mode before crash prior to `record_plan_draft`.
-        if latest_run.mode == BotRunMode::Plan
-            && latest_run.plan.is_none()
-            && latest_run
-                .steps
-                .iter()
-                .find(|s| s.kind == BotStepKind::Coordinator)
-                .is_some_and(|s| s.status == BotStepStatus::Completed)
-        {
-            return self
-                .recover_completed_plan_coordinator(&latest_run, coordinator_raw_text.as_deref())
-                .await;
-        }
-
-        // 3c. Standard aggregation across settled steps (`Review` / `Partial` / `Cancelled` / `Interrupted` / `Failed`).
-        let now_ms = self.now_ms();
-        match classify_and_aggregate_run(&latest_run, now_ms) {
-            RunSettlementDecision::Reconciling {
-                step_ids,
-                reason_code,
-                error,
-            } => {
-                if latest_run.status == BotRunStatus::Reconciling {
-                    return Ok((run_id, BotRunRecoveryAction::KeptReconciling));
-                }
-                let safe_error = sanitize_error_text(&error);
-                let _ = run_store_retry!(self.bots_repo().mark_run_reconciling(
-                    MarkRunReconcilingInput {
-                        run_id: run_id.clone(),
-                        expected_revision: None,
-                        step_ids: step_ids.clone(),
-                        reason_code,
-                        error: Some(safe_error.clone()),
-                    }
-                ))
-                .await?;
-                Ok((run_id, BotRunRecoveryAction::MarkedReconciling))
-            }
-            RunSettlementDecision::Interrupted {
-                reason_code,
-                error,
-                result,
-            } => {
-                let safe_error = sanitize_error_text(&error);
-                let _ = run_store_retry!(self.bots_repo().mark_run_interrupted(
-                    MarkRunInterruptedInput {
-                        run_id: run_id.clone(),
-                        expected_revision: None,
-                        reason_code,
-                        error: Some(safe_error.clone()),
-                        result: Some(result.clone()),
-                    }
-                ))
-                .await?;
-                Ok((run_id, BotRunRecoveryAction::MarkedInterrupted))
-            }
-            RunSettlementDecision::Finalize {
-                status,
-                reason_code,
-                error,
-                result,
-            } => {
-                let safe_error = sanitize_error_opt(error.as_deref());
-                let _ = run_store_retry!(self.bots_repo().finalize_run(FinalizeRunInput {
-                    run_id: run_id.clone(),
-                    expected_revision: None,
-                    status,
-                    reason_code,
-                    error: safe_error.clone(),
-                    raw_plan_output: None,
-                    result: Some(result.clone()),
-                }))
-                .await?;
-                Ok((run_id, BotRunRecoveryAction::Finalized(status)))
-            }
-        }
+        // 3b & 3c. Shared settlement for `plan`-mode coordinator recovery and standard aggregation.
+        let emit_reconciled_audit = latest_run.status == BotRunStatus::Reconciling;
+        let settled = self
+            .settle_reconciled_run(
+                &latest_run,
+                coordinator_raw_text,
+                None,
+                emit_reconciled_audit,
+            )
+            .await?;
+        Ok((run_id, settled.action))
     }
 
-    /// Re-probes or manually confirms stop for a `reconciling` Bot Run (contract v1.67 / BUG-04).
+    /// Re-probes or manually confirms stop for a `reconciling` Bot Run (contract v1.67 / BUG-04 / WP-166).
     ///
     /// - [`BotReconcileAction::Reprobe`]: checks live activity and persisted events for every
     ///   non-terminal step. If all steps are provably stopped or terminal, settles them once,
-    ///   finalizes the Run via [`classify_and_aggregate_run`], releases the active execution slot,
-    ///   and records a redacted `RunReconciled` audit entry. If any step remains unverified, keeps
-    ///   the Run in `reconciling`, increments `revision`, and appends `RunReconciled`.
-    /// - [`BotReconcileAction::ConfirmStopped`]: atomically settles all `reconciling` and
-    ///   non-terminal steps into `interrupted`, preserves all `Completed` steps and their evidence,
-    ///   transitions the Run to `partial` (if >=1 target step completed) or `interrupted`,
-    ///   synthesizes an `Unverified` `BotResult`, releases the execution slot, and writes redacted
-    ///   `RunReconciled` + `RunInterrupted` audit entries.
+    ///   runs strict `plan`-mode validation when applicable or aggregates via
+    ///   [`classify_and_aggregate_run`], releases the active execution slot (or enters
+    ///   `awaitingPlan`), and records a redacted `RunReconciled` audit entry. If any step remains
+    ///   unverified, keeps the Run in `reconciling`, increments `revision`, and appends `RunReconciled`.
+    /// - [`BotReconcileAction::ConfirmStopped`]: first inspects every non-terminal step's live
+    ///   runtime and persisted state. If ANY step is provably still active (`StillRunning`),
+    ///   rejects with `conflict [stopUnverified]` without releasing the slot (preventing
+    ///   `maxParallel` bypass). Otherwise settles all arrived persisted outcomes first (preserving
+    ///   completed replies/usage/diffs and validating `plan`-mode JSON if all steps settled), and
+    ///   only marks genuinely unverified steps (`MissingTerminal { transport_unverified: true }`)
+    ///   as `interrupted` via `confirm_reconciling_run_stopped`.
     pub async fn bot_run_reconcile(&self, input: BotRunReconcileInput) -> Result<BotRun> {
         let settle_lock = self.run_settle_lock(&input.run_id);
         let _settle_guard = settle_lock.lock().await;
 
         match input.action {
-            BotReconcileAction::ConfirmStopped => {
-                let msg = sanitize_error_text(
-                    "用户已人工确认远端或子进程已停止，已释放执行槽（未验证完整输出）。",
-                );
-                run_store_retry!(
-                    self.bots_repo()
-                        .confirm_reconciling_run_stopped(input.clone(), Some(&msg))
-                )
-                .await
-                .map(redact_bot_run_secrets)
-            }
+            BotReconcileAction::ConfirmStopped => self.confirm_reconciling_run(&input).await,
             BotReconcileAction::Reprobe => self.reprobe_reconciling_run(&input).await,
         }
+    }
+
+    async fn confirm_reconciling_run(&self, input: &BotRunReconcileInput) -> Result<BotRun> {
+        let run = run_store_retry!(self.bots_repo().get_run(&input.run_id))
+            .await?
+            .ok_or_else(|| bot_not_found("BotRun", &input.run_id))?;
+
+        if !run.status.can_reconcile() {
+            return Err(bot_reason_error(
+                BraidError::CONFLICT,
+                BotReasonCode::InvalidStateTransition,
+                "仅待核实（reconciling）状态的委托允许执行核实操作。",
+            ));
+        }
+        if run.revision != input.expected_revision {
+            return Err(bot_reason_error(
+                BraidError::CONFLICT,
+                BotReasonCode::RevisionMismatch,
+                "委托版本已变更，请刷新后再执行核实操作。",
+            ));
+        }
+
+        // Phase 1 (P1-01): Read-only liveness & persisted inspection across ALL non-terminal steps
+        // BEFORE mutating anything. If any local managed turn is provably still active, forbid
+        // releasing the execution slot so `maxParallel` can never be exceeded.
+        let mut inspected: Vec<(
+            &BotStep,
+            std::result::Result<PersistedStepOutcome, BotExecutionError>,
+        )> = Vec::new();
+        for step in &run.steps {
+            if step.status.is_terminal() {
+                continue;
+            }
+            let outcome = self.executor.reconcile_step_from_store(&step.id).await;
+            let is_provably_alive = match &outcome {
+                Ok(PersistedStepOutcome::StillRunning { .. }) => true,
+                Err(_) => {
+                    if let (Some(task_id), Some(turn_id)) =
+                        (step.task_id.as_deref(), step.turn_id.as_deref())
+                    {
+                        self.executor
+                            .is_managed_turn_active(task_id, turn_id)
+                            .await
+                            .is_ok_and(|activity| activity.is_active())
+                    } else {
+                        false
+                    }
+                }
+                _ => false,
+            };
+            if is_provably_alive {
+                return Err(bot_reason_error(
+                    BraidError::CONFLICT,
+                    BotReasonCode::StopUnverified,
+                    "检测到本地托管回合仍在运行，请先停止活动会话后再核实，禁止直接释放执行槽。",
+                ));
+            }
+            inspected.push((step, outcome));
+        }
+
+        // Phase 2 (P1-02): Settle every step whose persisted terminal/stopped evidence has already
+        // arrived so completed replies, token usage, diff stats, and untruncated plan output are
+        // never overwritten as `Interrupted`.
+        let mut coordinator_raw_text = CachedCoordinatorText::NotFetched;
+        let mut truly_unverified_step_ids: Vec<String> = Vec::new();
+        let mut not_launched_step_ids: Vec<String> = Vec::new();
+
+        for (step, outcome) in inspected {
+            match outcome {
+                Ok(PersistedStepOutcome::AlreadySettled { .. }) => {}
+                Ok(PersistedStepOutcome::NotLaunched { .. }) => {
+                    not_launched_step_ids.push(step.id.clone());
+                }
+                Ok(PersistedStepOutcome::Settled(extracted)) => {
+                    if step.kind == BotStepKind::Coordinator {
+                        coordinator_raw_text =
+                            CachedCoordinatorText::Fetched(extracted.raw_assistant_text.clone());
+                    }
+                    self.settle_extracted_step(step, &extracted).await?;
+                }
+                Ok(PersistedStepOutcome::TaskDeleted { after_seq }) => {
+                    self.settle_task_deleted_step(step, after_seq).await?;
+                }
+                Ok(PersistedStepOutcome::MissingTerminal {
+                    after_seq,
+                    transport_unverified: false,
+                    task_never_created,
+                    reason_code,
+                    error,
+                }) => {
+                    if after_seq > 0 {
+                        let _ = self.bots_repo().advance_step_seq(&step.id, after_seq).await;
+                    }
+                    let safe_error = sanitize_error_text(&error);
+                    let usage = task_never_created.then_some(zero_usage());
+                    let _ = run_store_retry!(self.bots_repo().settle_and_finish_step(
+                        SettleStepInput {
+                            step_id: step.id.clone(),
+                            status: BotStepStatus::Interrupted,
+                            stop_reason: None,
+                            reason_code: Some(reason_code),
+                            after_seq: Some(after_seq),
+                            usage: usage.clone(),
+                            summary: None,
+                            error: Some(safe_error.clone()),
+                            diff_stats: None,
+                            worktree_path: None,
+                            worktree_branch: None,
+                        }
+                    ))
+                    .await?;
+                }
+                Ok(PersistedStepOutcome::MissingTerminal {
+                    after_seq,
+                    transport_unverified: true,
+                    ..
+                }) => {
+                    if after_seq > 0 {
+                        let _ = self.bots_repo().advance_step_seq(&step.id, after_seq).await;
+                    }
+                    truly_unverified_step_ids.push(step.id.clone());
+                }
+                Ok(PersistedStepOutcome::StillRunning { .. }) => {
+                    return Err(bot_reason_error(
+                        BraidError::CONFLICT,
+                        BotReasonCode::StopUnverified,
+                        "检测到本地托管回合仍在运行，请先停止活动会话后再核实，禁止直接释放执行槽。",
+                    ));
+                }
+                Err(_) => {
+                    truly_unverified_step_ids.push(step.id.clone());
+                }
+            }
+        }
+
+        // Never auto-dispatch unstarted steps; block them and release unused daily reservations.
+        self.block_not_launched_reconcile_steps(not_launched_step_ids)
+            .await?;
+
+        // Phase 3: If genuinely unverified steps remain, mark ONLY those remaining active steps
+        // `Interrupted` via `confirm_reconciling_run_stopped` while preserving every Completed step
+        // settled earlier or in Phase 2 (`Partial` if >=1 target step completed, else `Interrupted`).
+        if !truly_unverified_step_ids.is_empty() {
+            let msg = sanitize_error_text(
+                "用户已人工确认远端或子进程已停止，已释放执行槽（未验证完整输出）。",
+            );
+            return run_store_retry!(
+                self.bots_repo()
+                    .confirm_reconciling_run_stopped(input.clone(), Some(&msg))
+            )
+            .await
+            .map(redact_bot_run_secrets);
+        }
+
+        // Zero truly unverified steps remain: settle strictly from the real persisted outcomes
+        // (including strict P1-03 `plan`-mode validation!) without overwriting arrived completions.
+        let latest_run = run_store_retry!(self.bots_repo().get_run(&run.id))
+            .await?
+            .ok_or_else(|| bot_not_found("BotRun", &run.id))?;
+        if !latest_run.status.occupies_slot() {
+            return Ok(redact_bot_run_secrets(latest_run));
+        }
+
+        let settled = self
+            .settle_reconciled_run(
+                &latest_run,
+                coordinator_raw_text,
+                Some(input.expected_revision),
+                true,
+            )
+            .await?;
+        Ok(redact_bot_run_secrets(settled.run))
     }
 
     async fn reprobe_reconciling_run(&self, input: &BotRunReconcileInput) -> Result<BotRun> {
@@ -507,6 +571,7 @@ impl BotRunner {
         let mut unverified_reason: Option<BotReasonCode> = None;
         let mut unverified_error: Option<String> = None;
         let mut not_launched_step_ids: Vec<String> = Vec::new();
+        let mut coordinator_raw_text = CachedCoordinatorText::NotFetched;
 
         for step in &run.steps {
             if step.status.is_terminal() {
@@ -518,43 +583,14 @@ impl BotRunner {
                     not_launched_step_ids.push(step.id.clone());
                 }
                 Ok(PersistedStepOutcome::Settled(extracted)) => {
-                    let safe_summary = sanitize_summary_text(extracted.summary.as_deref());
-                    let safe_error = sanitize_error_opt(extracted.error.as_deref());
-                    let _ = run_store_retry!(self.bots_repo().settle_and_finish_step(
-                        SettleStepInput {
-                            step_id: step.id.clone(),
-                            status: extracted.status,
-                            stop_reason: extracted.stop_reason.clone(),
-                            reason_code: extracted.reason_code,
-                            after_seq: Some(extracted.after_seq),
-                            usage: extracted.usage.clone(),
-                            summary: safe_summary.clone(),
-                            error: safe_error.clone(),
-                            diff_stats: extracted.diff_stats.clone(),
-                            worktree_path: None,
-                            worktree_branch: None,
-                        }
-                    ))
-                    .await?;
+                    if step.kind == BotStepKind::Coordinator {
+                        coordinator_raw_text =
+                            CachedCoordinatorText::Fetched(extracted.raw_assistant_text.clone());
+                    }
+                    self.settle_extracted_step(step, &extracted).await?;
                 }
                 Ok(PersistedStepOutcome::TaskDeleted { after_seq }) => {
-                    let usage = step.started_at.is_none().then_some(zero_usage());
-                    let _ = run_store_retry!(self.bots_repo().settle_and_finish_step(
-                        SettleStepInput {
-                            step_id: step.id.clone(),
-                            status: BotStepStatus::Failed,
-                            stop_reason: None,
-                            reason_code: Some(BotReasonCode::TaskDeleted),
-                            after_seq: Some(after_seq),
-                            usage: usage.clone(),
-                            summary: None,
-                            error: Some(sanitize_error_text("关联的 Braid 任务已被删除。")),
-                            diff_stats: None,
-                            worktree_path: None,
-                            worktree_branch: None,
-                        }
-                    ))
-                    .await?;
+                    self.settle_task_deleted_step(step, after_seq).await?;
                 }
                 Ok(PersistedStepOutcome::MissingTerminal {
                     after_seq,
@@ -647,7 +683,75 @@ impl BotRunner {
         }
 
         // All launched steps are now proven terminal; settle any unstarted steps as Blocked
-        // (never re-dispatching) and aggregate the Run to release the slot.
+        // (never re-dispatching) and run the unified settlement flow.
+        self.block_not_launched_reconcile_steps(not_launched_step_ids)
+            .await?;
+
+        let latest_run = run_store_retry!(self.bots_repo().get_run(&run.id))
+            .await?
+            .ok_or_else(|| bot_not_found("BotRun", &run.id))?;
+        if !latest_run.status.occupies_slot() {
+            return Ok(redact_bot_run_secrets(latest_run));
+        }
+
+        let settled = self
+            .settle_reconciled_run(
+                &latest_run,
+                coordinator_raw_text,
+                Some(input.expected_revision),
+                true,
+            )
+            .await?;
+        Ok(redact_bot_run_secrets(settled.run))
+    }
+
+    async fn settle_extracted_step(
+        &self,
+        step: &BotStep,
+        extracted: &ExtractedStepOutcome,
+    ) -> Result<()> {
+        let safe_summary = sanitize_summary_text(extracted.summary.as_deref());
+        let safe_error = sanitize_error_opt(extracted.error.as_deref());
+        let _ = run_store_retry!(self.bots_repo().settle_and_finish_step(SettleStepInput {
+            step_id: step.id.clone(),
+            status: extracted.status,
+            stop_reason: extracted.stop_reason.clone(),
+            reason_code: extracted.reason_code,
+            after_seq: Some(extracted.after_seq),
+            usage: extracted.usage.clone(),
+            summary: safe_summary.clone(),
+            error: safe_error.clone(),
+            diff_stats: extracted.diff_stats.clone(),
+            worktree_path: None,
+            worktree_branch: None,
+        }))
+        .await?;
+        Ok(())
+    }
+
+    async fn settle_task_deleted_step(&self, step: &BotStep, after_seq: u64) -> Result<()> {
+        let usage = step.started_at.is_none().then_some(zero_usage());
+        let _ = run_store_retry!(self.bots_repo().settle_and_finish_step(SettleStepInput {
+            step_id: step.id.clone(),
+            status: BotStepStatus::Failed,
+            stop_reason: None,
+            reason_code: Some(BotReasonCode::TaskDeleted),
+            after_seq: Some(after_seq),
+            usage: usage.clone(),
+            summary: None,
+            error: Some(sanitize_error_text("关联的 Braid 任务已被删除。")),
+            diff_stats: None,
+            worktree_path: None,
+            worktree_branch: None,
+        }))
+        .await?;
+        Ok(())
+    }
+
+    async fn block_not_launched_reconcile_steps(
+        &self,
+        not_launched_step_ids: Vec<String>,
+    ) -> Result<()> {
         for step_id in not_launched_step_ids {
             let _ = run_store_retry!(self.bots_repo().settle_and_finish_step(SettleStepInput {
                 step_id: step_id.clone(),
@@ -666,28 +770,92 @@ impl BotRunner {
             }))
             .await?;
         }
+        Ok(())
+    }
 
-        let latest_run = run_store_retry!(self.bots_repo().get_run(&run.id))
-            .await?
-            .ok_or_else(|| bot_not_found("BotRun", &run.id))?;
-        if !latest_run.status.occupies_slot() {
-            return Ok(redact_bot_run_secrets(latest_run));
+    /// Unified finalization entrypoint shared by startup recovery (`recover_single_run`),
+    /// `Reprobe` (`reprobe_reconciling_run`), and `ConfirmStopped` (`confirm_reconciling_run`).
+    ///
+    /// Enforces P1-03 strictly BEFORE [`classify_and_aggregate_run`]: a `plan`-mode Run whose
+    /// coordinator completed with no plan draft and zero Worker steps MUST undergo WP-156
+    /// `parse_coordinator_plan` validation (entering `awaitingPlan` or `failed`) and can NEVER
+    /// bypass into `review / succeeded`.
+    async fn settle_reconciled_run(
+        &self,
+        latest_run: &BotRun,
+        coordinator_raw_text: CachedCoordinatorText,
+        expected_revision: Option<u64>,
+        emit_reconciled_audit: bool,
+    ) -> Result<SettledRunResult> {
+        let run_id = latest_run.id.clone();
+
+        let has_workers = latest_run
+            .steps
+            .iter()
+            .any(|s| s.kind == BotStepKind::Worker);
+        if latest_run.mode == BotRunMode::Plan
+            && latest_run.plan.is_none()
+            && !has_workers
+            && latest_run
+                .steps
+                .iter()
+                .find(|s| s.kind == BotStepKind::Coordinator)
+                .is_some_and(|s| s.status == BotStepStatus::Completed)
+        {
+            let resolved_raw_text = self
+                .resolve_coordinator_raw_text(latest_run, coordinator_raw_text)
+                .await;
+            return self
+                .settle_completed_plan_coordinator(
+                    latest_run,
+                    resolved_raw_text.as_deref(),
+                    expected_revision,
+                    emit_reconciled_audit,
+                )
+                .await;
         }
 
         let now_ms = self.now_ms();
-        match classify_and_aggregate_run(&latest_run, now_ms) {
+        match classify_and_aggregate_run(latest_run, now_ms) {
             RunSettlementDecision::Reconciling {
-                reason_code, error, ..
+                step_ids,
+                reason_code,
+                error,
             } => {
                 let safe_error = sanitize_error_text(&error);
-                run_store_retry!(self.bots_repo().touch_reconciling_reprobe(
-                    &run.id,
-                    input.expected_revision,
-                    reason_code,
-                    Some(&safe_error),
+                if let Some(expected_rev) = expected_revision {
+                    let updated = run_store_retry!(self.bots_repo().touch_reconciling_reprobe(
+                        &run_id,
+                        expected_rev,
+                        reason_code,
+                        Some(&safe_error),
+                    ))
+                    .await?;
+                    return Ok(SettledRunResult {
+                        run: updated,
+                        action: BotRunRecoveryAction::KeptReconciling,
+                    });
+                }
+                if latest_run.status == BotRunStatus::Reconciling {
+                    return Ok(SettledRunResult {
+                        run: latest_run.clone(),
+                        action: BotRunRecoveryAction::KeptReconciling,
+                    });
+                }
+                let updated = run_store_retry!(self.bots_repo().mark_run_reconciling(
+                    MarkRunReconcilingInput {
+                        run_id: run_id.clone(),
+                        expected_revision: None,
+                        step_ids: step_ids.clone(),
+                        reason_code,
+                        error: Some(safe_error.clone()),
+                    }
                 ))
-                .await
-                .map(redact_bot_run_secrets)
+                .await?;
+                Ok(SettledRunResult {
+                    run: updated,
+                    action: BotRunRecoveryAction::MarkedReconciling,
+                })
             }
             RunSettlementDecision::Interrupted {
                 reason_code,
@@ -697,26 +865,31 @@ impl BotRunner {
                 let safe_error = sanitize_error_text(&error);
                 let updated = run_store_retry!(self.bots_repo().mark_run_interrupted(
                     MarkRunInterruptedInput {
-                        run_id: run.id.clone(),
-                        expected_revision: Some(input.expected_revision),
+                        run_id: run_id.clone(),
+                        expected_revision,
                         reason_code,
                         error: Some(safe_error.clone()),
                         result: Some(result.clone()),
                     }
                 ))
                 .await?;
-                let _ = self
-                    .bots_repo()
-                    .append_audit(AppendBotAuditInput {
-                        bot_id: updated.bot_id.clone(),
-                        run_id: Some(updated.id.clone()),
-                        step_id: None,
-                        action: BotAuditAction::RunReconciled,
-                        revision: Some(updated.revision),
-                        reason_code: Some(reason_code),
-                    })
-                    .await;
-                Ok(redact_bot_run_secrets(updated))
+                if emit_reconciled_audit {
+                    let _ = self
+                        .bots_repo()
+                        .append_audit(AppendBotAuditInput {
+                            bot_id: updated.bot_id.clone(),
+                            run_id: Some(updated.id.clone()),
+                            step_id: None,
+                            action: BotAuditAction::RunReconciled,
+                            revision: Some(updated.revision),
+                            reason_code: Some(reason_code),
+                        })
+                        .await;
+                }
+                Ok(SettledRunResult {
+                    run: updated,
+                    action: BotRunRecoveryAction::MarkedInterrupted,
+                })
             }
             RunSettlementDecision::Finalize {
                 status,
@@ -726,8 +899,8 @@ impl BotRunner {
             } => {
                 let safe_error = sanitize_error_opt(error.as_deref());
                 let updated = run_store_retry!(self.bots_repo().finalize_run(FinalizeRunInput {
-                    run_id: run.id.clone(),
-                    expected_revision: Some(input.expected_revision),
+                    run_id: run_id.clone(),
+                    expected_revision,
                     status,
                     reason_code,
                     error: safe_error.clone(),
@@ -735,11 +908,11 @@ impl BotRunner {
                     result: Some(result.clone()),
                 }))
                 .await?;
-                let store_emitted_reconciled =
-                    matches!(status, BotRunStatus::Review | BotRunStatus::Partial)
+                let store_emitted_reconciled = latest_run.status == BotRunStatus::Reconciling
+                    && (matches!(status, BotRunStatus::Review | BotRunStatus::Partial)
                         || (status == BotRunStatus::Failed
-                            && !reason_code.is_some_and(is_store_auto_plan_rejected_reason));
-                if !store_emitted_reconciled {
+                            && !reason_code.is_some_and(is_store_auto_plan_rejected_reason)));
+                if emit_reconciled_audit && !store_emitted_reconciled {
                     let _ = self
                         .bots_repo()
                         .append_audit(AppendBotAuditInput {
@@ -752,9 +925,35 @@ impl BotRunner {
                         })
                         .await;
                 }
-                Ok(redact_bot_run_secrets(updated))
+                Ok(SettledRunResult {
+                    run: updated,
+                    action: BotRunRecoveryAction::Finalized(status),
+                })
             }
         }
+    }
+
+    async fn resolve_coordinator_raw_text(
+        &self,
+        run: &BotRun,
+        cached: CachedCoordinatorText,
+    ) -> Option<String> {
+        if let CachedCoordinatorText::Fetched(raw) = cached {
+            return raw;
+        }
+        let coord = run
+            .steps
+            .iter()
+            .find(|s| s.kind == BotStepKind::Coordinator)?;
+        if let (Some(task_id), Some(turn_id)) = (coord.task_id.as_deref(), coord.turn_id.as_deref())
+            && let Ok(PersistedStepOutcome::Settled(extracted)) = self
+                .executor
+                .extract_persisted_step_outcome(task_id, turn_id, None)
+                .await
+        {
+            return extracted.raw_assistant_text;
+        }
+        coord.summary.clone()
     }
 
     async fn awaiting_plan_invalidation_reason(
@@ -791,15 +990,40 @@ impl BotRunner {
         run: &BotRun,
         raw_assistant_text: Option<&str>,
     ) -> Result<(BotRunId, BotRunRecoveryAction)> {
+        let resolved_raw_text = match raw_assistant_text {
+            Some(text) => Some(text.to_owned()),
+            None => {
+                self.resolve_coordinator_raw_text(run, CachedCoordinatorText::NotFetched)
+                    .await
+            }
+        };
+        let settled = self
+            .settle_completed_plan_coordinator(
+                run,
+                resolved_raw_text.as_deref(),
+                None,
+                run.status == BotRunStatus::Reconciling,
+            )
+            .await?;
+        Ok((run.id.clone(), settled.action))
+    }
+
+    async fn settle_completed_plan_coordinator(
+        &self,
+        run: &BotRun,
+        raw_assistant_text: Option<&str>,
+        expected_revision: Option<u64>,
+        emit_reconciled_audit: bool,
+    ) -> Result<SettledRunResult> {
         let run_id = run.id.clone();
         let now_ms = self.now_ms();
 
         if run.status == BotRunStatus::Cancelling {
             let reason = run.reason_code.unwrap_or(BotReasonCode::UserCancelled);
             let result = build_cancelled_result(run, "本次委托在确认计划前已取消", now_ms);
-            let _ = run_store_retry!(self.bots_repo().finalize_run(FinalizeRunInput {
+            let finalized = run_store_retry!(self.bots_repo().finalize_run(FinalizeRunInput {
                 run_id: run_id.clone(),
-                expected_revision: None,
+                expected_revision,
                 status: BotRunStatus::Cancelled,
                 reason_code: Some(reason),
                 error: None,
@@ -807,18 +1031,21 @@ impl BotRunner {
                 result: Some(result.clone()),
             }))
             .await?;
-            return Ok((run_id, BotRunRecoveryAction::Cancelled));
+            return Ok(SettledRunResult {
+                run: finalized,
+                action: BotRunRecoveryAction::Cancelled,
+            });
         }
 
         if let Some(cancel_reason) = self.awaiting_plan_invalidation_reason(run).await? {
             let result = build_cancelled_result(
                 run,
-                "重启核对时 Bot 已停用或工作区失效，待确认计划已取消",
+                "重启或核实时 Bot 已停用或工作区失效，待确认计划已取消",
                 now_ms,
             );
-            let _ = run_store_retry!(self.bots_repo().finalize_run(FinalizeRunInput {
+            let finalized = run_store_retry!(self.bots_repo().finalize_run(FinalizeRunInput {
                 run_id: run_id.clone(),
-                expected_revision: None,
+                expected_revision,
                 status: BotRunStatus::Cancelled,
                 reason_code: Some(cancel_reason),
                 error: None,
@@ -826,11 +1053,30 @@ impl BotRunner {
                 result: Some(result.clone()),
             }))
             .await?;
-            return Ok((run_id, BotRunRecoveryAction::Cancelled));
+            if emit_reconciled_audit {
+                let _ = self
+                    .bots_repo()
+                    .append_audit(AppendBotAuditInput {
+                        bot_id: finalized.bot_id.clone(),
+                        run_id: Some(finalized.id.clone()),
+                        step_id: None,
+                        action: BotAuditAction::RunReconciled,
+                        revision: Some(finalized.revision),
+                        reason_code: Some(cancel_reason),
+                    })
+                    .await;
+            }
+            return Ok(SettledRunResult {
+                run: finalized,
+                action: BotRunRecoveryAction::Cancelled,
+            });
         }
 
         let Some(profile) = run_store_retry!(self.bots_repo().get_bot(&run.bot_id)).await? else {
-            return Ok((run_id, BotRunRecoveryAction::Cancelled));
+            return Ok(SettledRunResult {
+                run: run.clone(),
+                action: BotRunRecoveryAction::Cancelled,
+            });
         };
 
         let raw_text = raw_assistant_text.unwrap_or("");
@@ -840,24 +1086,43 @@ impl BotRunner {
             profile.limits.max_workers as usize,
         ) {
             Ok(plan) => {
-                // `record_plan_draft` requires status == `planning`. If this run had previously
-                // entered `reconciling` before recovery, record_plan_draft won't accept it.
-                if run.status == BotRunStatus::Planning {
-                    let _ = run_store_retry!(self.bots_repo().record_plan_draft(
+                if matches!(
+                    run.status,
+                    BotRunStatus::Planning | BotRunStatus::Reconciling
+                ) {
+                    let updated = run_store_retry!(self.bots_repo().record_plan_draft(
                         RecordPlanDraftInput {
                             run_id: run_id.clone(),
-                            expected_revision: run.revision,
+                            expected_revision: expected_revision.unwrap_or(run.revision),
                             plan: plan.clone(),
                         }
                     ))
                     .await?;
-                    return Ok((run_id, BotRunRecoveryAction::DraftRecordedAwaitingPlan));
+                    // `record_plan_draft` emits `PlanParsed` and (when transitioning from
+                    // `Reconciling`) atomically emits `RunReconciled` inside the same transaction.
+                    if emit_reconciled_audit && run.status != BotRunStatus::Reconciling {
+                        let _ = self
+                            .bots_repo()
+                            .append_audit(AppendBotAuditInput {
+                                bot_id: updated.bot_id.clone(),
+                                run_id: Some(updated.id.clone()),
+                                step_id: None,
+                                action: BotAuditAction::RunReconciled,
+                                revision: Some(updated.revision),
+                                reason_code: None,
+                            })
+                            .await;
+                    }
+                    return Ok(SettledRunResult {
+                        run: updated,
+                        action: BotRunRecoveryAction::DraftRecordedAwaitingPlan,
+                    });
                 }
                 let result =
                     build_cancelled_result(run, "重启核对时运行状态已变更，请重新发起委托", now_ms);
-                let _ = run_store_retry!(self.bots_repo().finalize_run(FinalizeRunInput {
+                let finalized = run_store_retry!(self.bots_repo().finalize_run(FinalizeRunInput {
                     run_id: run_id.clone(),
-                    expected_revision: None,
+                    expected_revision,
                     status: BotRunStatus::Interrupted,
                     reason_code: Some(BotReasonCode::InterruptedOnRestart),
                     error: Some(truncate_error_text(
@@ -867,7 +1132,23 @@ impl BotRunner {
                     result: Some(result.clone()),
                 }))
                 .await?;
-                Ok((run_id, BotRunRecoveryAction::MarkedInterrupted))
+                if emit_reconciled_audit {
+                    let _ = self
+                        .bots_repo()
+                        .append_audit(AppendBotAuditInput {
+                            bot_id: finalized.bot_id.clone(),
+                            run_id: Some(finalized.id.clone()),
+                            step_id: None,
+                            action: BotAuditAction::RunReconciled,
+                            revision: Some(finalized.revision),
+                            reason_code: Some(BotReasonCode::InterruptedOnRestart),
+                        })
+                        .await;
+                }
+                Ok(SettledRunResult {
+                    run: finalized,
+                    action: BotRunRecoveryAction::MarkedInterrupted,
+                })
             }
             Err(parse_err) => {
                 let reason = parse_err
@@ -883,7 +1164,7 @@ impl BotRunner {
                 let result = build_plan_rejected_result(run, reason, &error_text, now_ms);
                 let finalized = run_store_retry!(self.bots_repo().finalize_run(FinalizeRunInput {
                     run_id: run_id.clone(),
-                    expected_revision: None,
+                    expected_revision,
                     status: BotRunStatus::Failed,
                     reason_code: Some(reason),
                     error: Some(error_text.clone()),
@@ -891,7 +1172,10 @@ impl BotRunner {
                     result: Some(result.clone()),
                 }))
                 .await?;
-                if !is_store_auto_plan_rejected_reason(reason) {
+                let store_emitted_plan_rejected = is_store_auto_plan_rejected_reason(reason);
+                let store_emitted_reconciled =
+                    run.status == BotRunStatus::Reconciling && !store_emitted_plan_rejected;
+                if !store_emitted_plan_rejected {
                     let _ = self
                         .bots_repo()
                         .append_audit(AppendBotAuditInput {
@@ -904,10 +1188,23 @@ impl BotRunner {
                         })
                         .await;
                 }
-                Ok((
-                    run_id,
-                    BotRunRecoveryAction::Finalized(BotRunStatus::Failed),
-                ))
+                if emit_reconciled_audit && !store_emitted_reconciled {
+                    let _ = self
+                        .bots_repo()
+                        .append_audit(AppendBotAuditInput {
+                            bot_id: run.bot_id.clone(),
+                            run_id: Some(run_id.clone()),
+                            step_id: None,
+                            action: BotAuditAction::RunReconciled,
+                            revision: Some(finalized.revision),
+                            reason_code: Some(reason),
+                        })
+                        .await;
+                }
+                Ok(SettledRunResult {
+                    run: finalized,
+                    action: BotRunRecoveryAction::Finalized(BotRunStatus::Failed),
+                })
             }
         }
     }

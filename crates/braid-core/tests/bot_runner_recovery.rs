@@ -1705,17 +1705,26 @@ async fn wp163_bug03_worker_timeout_unverified_never_exceeds_max_parallel() {
         .unwrap();
     assert_eq!(daily.steps_used, 2);
 
-    // User can subsequently release the slot via `bot_run_reconcile(ConfirmStopped)`.
-    let confirmed = core
+    // WP-166 P1-01: While local Worker 1 is still actively running in-process, `ConfirmStopped`
+    // MUST reject with `conflict [stopUnverified]` and keep the execution slot occupied!
+    let live_confirm_err = core
         .bot_run_reconcile(braid_protocol::BotRunReconcileInput {
             run_id: rec_stable.id.clone(),
             expected_revision: rec_stable.revision,
             action: braid_protocol::BotReconcileAction::ConfirmStopped,
         })
         .await
-        .unwrap();
-    assert_eq!(confirmed.status, BotRunStatus::Interrupted);
-    assert!(confirmed.status.has_released_slot());
+        .unwrap_err();
+    assert_eq!(live_confirm_err.code, "conflict");
+    assert!(
+        live_confirm_err.message.contains("[stopUnverified]"),
+        "expected [stopUnverified], got: {}",
+        live_confirm_err.message
+    );
+    let still_rec = core.bot_run_get(&rec_stable.id).await.unwrap();
+    assert_eq!(still_rec.status, BotRunStatus::Reconciling);
+    assert_eq!(still_rec.revision, rec_stable.revision);
+    assert_eq!(p_hung_worker.launches(), 1);
 
     core.shutdown().await;
     assert_eq!(core.bots().active_background_task_count().await, 0);
@@ -2676,6 +2685,1341 @@ async fn wp163_bug06_late_cancel_after_step_completed_before_finalize_preserves_
     );
 
     core.shutdown().await;
+}
+
+// ---------------------------------------------------------------------------
+// WP-166 P1-01 Regression: `ConfirmStopped` MUST reject a provably alive local
+//                          Worker (`StillRunning`) with `conflict [stopUnverified]`,
+//                          preserving `maxParallel = 1`, and only release the slot
+//                          after the local Worker actually stops!
+// ---------------------------------------------------------------------------
+
+#[tokio::test]
+async fn wp166_p1_01_confirm_stopped_rejects_still_running_local_worker_and_preserves_max_parallel()
+{
+    let dir = tempfile::tempdir().unwrap();
+    let data_dir = dir.path().join("data");
+    let wt_dir = dir.path().join("worktrees");
+    let repo_dir = dir.path().join("repo-wp166-p1-01");
+    init_git_repo(&repo_dir);
+
+    let git = Git::detect().await.expect("git required");
+    let store = Store::open_in(&data_dir).await.unwrap();
+    let clock = Arc::new(ManualBotClock::new(1_798_900_000_000));
+    let core = BraidCore::with_bot_runner_config(
+        store.clone(),
+        Some(git),
+        Some(wt_dir),
+        BotRunnerConfig {
+            clock: Some(Arc::clone(&clock) as _),
+            step_timeout_override: Some(Duration::from_millis(120)),
+            cancel_confirm_timeout: Duration::from_millis(200),
+            liveness_poll_interval: Duration::from_millis(20),
+            shutdown_grace_timeout: Duration::from_millis(300),
+            ..BotRunnerConfig::default()
+        },
+    );
+
+    let p_coord = RecoveryProvider::new(
+        "p-wp166-p101-coord",
+        RecoveryBehavior::Reply {
+            text: serde_json::json!({
+                "version": 1,
+                "items": [
+                    {"title": "Worker 1 持续存活", "targetKey": "w1", "prompt": "步骤 1"},
+                    {"title": "Worker 2 禁止并发启动", "targetKey": "w1", "prompt": "步骤 2"}
+                ]
+            })
+            .to_string(),
+            usage: Some(TokenUsage {
+                input: 40,
+                output: 20,
+                cached: None,
+                reasoning: None,
+            }),
+        },
+    );
+    let w1_started = Arc::new(Notify::new());
+    let release = Arc::new(Semaphore::new(0));
+    let p_live_worker = RecoveryProvider::new(
+        "p-wp166-p101-live",
+        RecoveryBehavior::HoldUntilReleased {
+            started: Arc::clone(&w1_started),
+            release: Arc::clone(&release),
+            reply: "worker-1-finished-after-release".into(),
+        },
+    );
+    core.register_provider(Arc::new(ArcRecoveryProvider(Arc::clone(&p_coord))));
+    core.register_provider(Arc::new(ArcRecoveryProvider(Arc::clone(&p_live_worker))));
+
+    let ws = core
+        .workspace_add(repo_dir.to_str().unwrap())
+        .await
+        .unwrap();
+    let bot = core
+        .bot_save(BotSaveInput {
+            id: None,
+            expected_revision: None,
+            name: "WP-166 P1-01 Bot".into(),
+            avatar: BotAvatar::Shield,
+            purpose: "验证人工确认停止不会放行仍在运行的本地 Worker".into(),
+            rules: "".into(),
+            workspace_id: ws.id.clone(),
+            coordinator: target("coordinator", "p-wp166-p101-coord"),
+            workers: vec![target("w1", "p-wp166-p101-live")],
+            limits: BotLimits {
+                max_workers: 2,
+                max_parallel: 1,
+                timeout_minutes: 30,
+                daily_steps: 20,
+                daily_tokens: None,
+            },
+            enabled: true,
+            archived: false,
+        })
+        .await
+        .unwrap();
+
+    // 1. Start Run 1, confirm 2-item plan -> W1 starts and times out while staying Running.
+    let run1 = core
+        .bot_run_start(BotRunStartInput {
+            bot_id: bot.id.clone(),
+            request_id: "wp166-p101-run1".into(),
+            mode: BotRunMode::Plan,
+            goal: "验证 ConfirmStopped 拒绝存活本地回合".into(),
+            expected_profile_revision: bot.revision,
+            expected_memory_revision: BOT_EMPTY_MEMORY_REVISION.to_owned(),
+        })
+        .await
+        .unwrap();
+    let awaiting = timeout(Duration::from_secs(10), async {
+        loop {
+            let cur = core.bot_run_get(&run1.id).await.unwrap();
+            if cur.status == BotRunStatus::AwaitingPlan {
+                return cur;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .unwrap();
+    let items: Vec<BotPlanConfirmItem> = awaiting
+        .plan
+        .as_ref()
+        .unwrap()
+        .items
+        .iter()
+        .map(|i| BotPlanConfirmItem {
+            id: i.id.clone(),
+            title: i.title.clone(),
+            target_key: i.target_key.clone(),
+            prompt: i.prompt.clone(),
+        })
+        .collect();
+    let _ = core
+        .bot_plan_confirm(BotPlanConfirmInput {
+            run_id: awaiting.id.clone(),
+            expected_revision: awaiting.revision,
+            items,
+        })
+        .await
+        .unwrap();
+
+    let rec_run = timeout(Duration::from_secs(10), async {
+        loop {
+            let cur = core.bot_run_get(&awaiting.id).await.unwrap();
+            if cur.status == BotRunStatus::Reconciling {
+                return cur;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .unwrap();
+    tokio::time::sleep(Duration::from_millis(200)).await;
+
+    let w1 = rec_run.steps.iter().find(|s| s.ordinal == 1).unwrap();
+    let w1_task_id = w1.task_id.as_deref().unwrap();
+    let w1_turn_id = w1.turn_id.as_deref().unwrap();
+    assert_eq!(
+        core.bots()
+            .executor()
+            .is_managed_turn_active(w1_task_id, w1_turn_id)
+            .await
+            .unwrap(),
+        braid_core::bot_execution::ManagedTurnActivity::Running
+    );
+    assert_eq!(p_live_worker.launches(), 1);
+
+    // 2. Attempting `ConfirmStopped` while W1 is provably `Running` MUST fail with
+    //    `conflict [stopUnverified]` and keep the Run in `Reconciling` with slot held!
+    let reject_err = core
+        .bot_run_reconcile(braid_protocol::BotRunReconcileInput {
+            run_id: rec_run.id.clone(),
+            expected_revision: rec_run.revision,
+            action: braid_protocol::BotReconcileAction::ConfirmStopped,
+        })
+        .await
+        .unwrap_err();
+    assert_eq!(reject_err.code, "conflict");
+    assert!(
+        reject_err.message.contains("[stopUnverified]"),
+        "expected [stopUnverified], got: {}",
+        reject_err.message
+    );
+    let after_reject = core.bot_run_get(&rec_run.id).await.unwrap();
+    assert_eq!(after_reject.status, BotRunStatus::Reconciling);
+    assert_eq!(after_reject.revision, rec_run.revision);
+
+    // 3. Attempting a 2nd delegation MUST be rejected by `ActiveRunExists`, keeping launches == 1!
+    let active_err = core
+        .bot_run_start(BotRunStartInput {
+            bot_id: bot.id.clone(),
+            request_id: "wp166-p101-run2-blocked".into(),
+            mode: BotRunMode::Plan,
+            goal: "并发槽仍被占用时严禁启动第二轮".into(),
+            expected_profile_revision: bot.revision,
+            expected_memory_revision: BOT_EMPTY_MEMORY_REVISION.to_owned(),
+        })
+        .await
+        .unwrap_err();
+    assert_eq!(active_err.code, "conflict");
+    assert!(active_err.message.contains("[activeRunExists]"));
+    assert_eq!(p_live_worker.launches(), 1);
+
+    // 4. Release W1 so it genuinely stops (emits `TurnCompleted` and becomes `Inactive`).
+    release.add_permits(1);
+    timeout(Duration::from_secs(10), async {
+        loop {
+            let act = core
+                .bots()
+                .executor()
+                .is_managed_turn_active(w1_task_id, w1_turn_id)
+                .await
+                .unwrap();
+            if !act.is_active() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("Worker 1 must become inactive after release");
+
+    // 5. Now `ConfirmStopped` succeeds (preserving W1's arrived completion as `Partial`!)
+    //    and releases the execution slot so a fresh Run can start.
+    let settled = core
+        .bot_run_reconcile(braid_protocol::BotRunReconcileInput {
+            run_id: after_reject.id.clone(),
+            expected_revision: after_reject.revision,
+            action: braid_protocol::BotReconcileAction::ConfirmStopped,
+        })
+        .await
+        .unwrap();
+    assert_eq!(settled.status, BotRunStatus::Partial);
+    assert!(settled.status.has_released_slot());
+    let w1_final = settled.steps.iter().find(|s| s.ordinal == 1).unwrap();
+    assert_eq!(w1_final.status, BotStepStatus::Completed);
+    assert_eq!(
+        w1_final.summary.as_deref(),
+        Some("worker-1-finished-after-release")
+    );
+
+    // 6. Repeat with `Reprobe` after releasing a fresh hung local Worker to verify both actions.
+    //    Swap in a fresh 0-permit semaphore since `HoldUntilReleased` drops its acquired permit
+    //    immediately after waking up.
+    let release2 = Arc::new(Semaphore::new(0));
+    *p_live_worker.behavior.lock() = RecoveryBehavior::HoldUntilReleased {
+        started: Arc::new(Notify::new()),
+        release: Arc::clone(&release2),
+        reply: "worker-2-finished-after-release".into(),
+    };
+    let run2 = core
+        .bot_run_start(BotRunStartInput {
+            bot_id: bot.id.clone(),
+            request_id: "wp166-p101-run2-reprobe".into(),
+            mode: BotRunMode::Plan,
+            goal: "验证释放槽位后 Reprobe 也可收尾".into(),
+            expected_profile_revision: bot.revision,
+            expected_memory_revision: BOT_EMPTY_MEMORY_REVISION.to_owned(),
+        })
+        .await
+        .unwrap();
+    let awaiting2 = timeout(Duration::from_secs(10), async {
+        loop {
+            let cur = core.bot_run_get(&run2.id).await.unwrap();
+            if cur.status == BotRunStatus::AwaitingPlan {
+                return cur;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .unwrap();
+    let items2: Vec<BotPlanConfirmItem> = awaiting2
+        .plan
+        .as_ref()
+        .unwrap()
+        .items
+        .iter()
+        .map(|i| BotPlanConfirmItem {
+            id: i.id.clone(),
+            title: i.title.clone(),
+            target_key: i.target_key.clone(),
+            prompt: i.prompt.clone(),
+        })
+        .collect();
+    let _ = core
+        .bot_plan_confirm(BotPlanConfirmInput {
+            run_id: awaiting2.id.clone(),
+            expected_revision: awaiting2.revision,
+            items: items2,
+        })
+        .await
+        .unwrap();
+    let rec2 = timeout(Duration::from_secs(10), async {
+        loop {
+            let cur = core.bot_run_get(&awaiting2.id).await.unwrap();
+            if cur.status == BotRunStatus::Reconciling {
+                return cur;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .unwrap();
+    let r2_w1 = rec2.steps.iter().find(|s| s.ordinal == 1).unwrap();
+    release2.add_permits(1);
+    timeout(Duration::from_secs(10), async {
+        loop {
+            let act = core
+                .bots()
+                .executor()
+                .is_managed_turn_active(
+                    r2_w1.task_id.as_deref().unwrap(),
+                    r2_w1.turn_id.as_deref().unwrap(),
+                )
+                .await
+                .unwrap();
+            if !act.is_active() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .unwrap();
+    let reprobed2 = core
+        .bot_run_reconcile(braid_protocol::BotRunReconcileInput {
+            run_id: rec2.id.clone(),
+            expected_revision: rec2.revision,
+            action: braid_protocol::BotReconcileAction::Reprobe,
+        })
+        .await
+        .unwrap();
+    assert_eq!(reprobed2.status, BotRunStatus::Partial);
+    assert!(reprobed2.status.has_released_slot());
+
+    core.shutdown().await;
+}
+
+// ---------------------------------------------------------------------------
+// WP-166 P1-02 Regression: `ConfirmStopped` MUST settle arrived persisted
+//                          completions first and NEVER overwrite completed
+//                          replies/usage as `Interrupted` (single-step Review &
+//                          dual-worker Partial).
+// ---------------------------------------------------------------------------
+
+#[tokio::test]
+async fn wp166_p1_02_confirm_stopped_preserves_arrived_completion_evidence_over_interrupted() {
+    let dir = tempfile::tempdir().unwrap();
+    let data_dir = dir.path().join("data");
+    let wt_dir = dir.path().join("worktrees");
+    let repo_dir = dir.path().join("repo-wp166-p1-02");
+    let base_commit = init_git_repo(&repo_dir);
+
+    let git = Git::detect().await.expect("git required");
+    let store = Store::open_in(&data_dir).await.unwrap();
+    let clock = Arc::new(ManualBotClock::new(1_798_910_000_000));
+
+    store
+        .ssh_hosts()
+        .save(&SshHostConfig {
+            id: "p102-ssh".into(),
+            name: "P1-02 SSH".into(),
+            host: "p102.invalid".into(),
+            port: None,
+            user: Some("dev".into()),
+            identity_file: None,
+            extra_ssh_args: vec![],
+            default_remote_root: Some("/home/dev".into()),
+            agy_command: None,
+            codex_command: None,
+            claude_command: None,
+            opencode_command: None,
+            pi_command: None,
+            enabled: true,
+        })
+        .await
+        .unwrap();
+    let remote_ws = Workspace {
+        id: "ws-remote-p102".into(),
+        name: "Remote Repo P1-02".into(),
+        path: "/home/dev/repo".into(),
+        ssh_host_id: Some("p102-ssh".into()),
+        is_git: true,
+        default_provider: None,
+        pinned: false,
+        archived: false,
+        created_at: 1,
+        default_model: None,
+        default_effort: None,
+        default_approval_policy: None,
+        default_use_worktree: None,
+        additional_paths: vec![],
+    };
+    store.workspaces().insert(&remote_ws).await.unwrap();
+
+    let bots_repo = store.bots().with_clock(Arc::clone(&clock) as _);
+    let remote_bot = bots_repo
+        .save_bot(BotSaveInput {
+            id: None,
+            expected_revision: None,
+            name: "WP-166 P1-02 SSH Bot".into(),
+            avatar: BotAvatar::Shield,
+            purpose: "验证 ConfirmStopped 绝不覆盖已到达的持久化完成证据".into(),
+            rules: "".into(),
+            workspace_id: remote_ws.id.clone(),
+            coordinator: target("coordinator", "ssh:p102-ssh:codex"),
+            workers: vec![target("w1", "ssh:p102-ssh:codex")],
+            limits: BotLimits::default(),
+            enabled: true,
+            archived: false,
+        })
+        .await
+        .unwrap();
+
+    let core = BraidCore::with_bot_runner_config(
+        store.clone(),
+        Some(git),
+        Some(wt_dir),
+        BotRunnerConfig {
+            clock: Some(Arc::clone(&clock) as _),
+            cancel_confirm_timeout: Duration::from_millis(200),
+            ..BotRunnerConfig::default()
+        },
+    );
+
+    // Part A: Single-step Answer mode SSH disconnect -> persisted reply + usage + TurnCompleted
+    //         arrive later -> `ConfirmStopped` MUST settle to `Review` (NEVER `Interrupted`)!
+    let ans_run = bots_repo
+        .create_or_reuse_run(CreateBotRunInput {
+            bot_id: remote_bot.id.clone(),
+            request_id: "wp166-p102-answer".into(),
+            mode: BotRunMode::Answer,
+            goal: "补齐持久化终态后 ConfirmStopped 保留完整答复".into(),
+            expected_profile_revision: remote_bot.revision,
+            expected_memory_revision: BOT_EMPTY_MEMORY_REVISION.to_owned(),
+            base_commit: base_commit.clone(),
+            base_branch: Some("main".into()),
+            coordinator_step_title: "[Bot] SSH Answer".into(),
+            run_id: None,
+            coordinator_step_id: None,
+            coordinator_task_id: None,
+            coordinator_turn_id: None,
+        })
+        .await
+        .unwrap()
+        .run;
+    let s0 = &ans_run.steps[0];
+    bots_repo.claim_step_launch(&s0.id).await.unwrap();
+    bots_repo
+        .mark_step_running(MarkStepRunningInput {
+            step_id: s0.id.clone(),
+            worktree_path: None,
+            worktree_branch: None,
+        })
+        .await
+        .unwrap();
+    let t0_id = s0.task_id.clone().unwrap();
+    let turn0_id = s0.turn_id.clone().unwrap();
+    store
+        .tasks()
+        .insert(&Task {
+            id: t0_id.clone(),
+            workspace_id: remote_ws.id.clone(),
+            title: "[Bot] SSH Answer".into(),
+            provider: "ssh:p102-ssh:codex".into(),
+            model: None,
+            mode: None,
+            effort: None,
+            approval_policy: ApprovalPolicy::Ask,
+            status: TaskStatus::Idle,
+            unread: false,
+            cwd: "/home/dev/repo".into(),
+            worktree: None,
+            provider_session_id: Some("remote-sess-p102-a".into()),
+            diff_stats: braid_protocol::DiffStats {
+                files: 0,
+                additions: 0,
+                deletions: 0,
+            },
+            pinned: false,
+            archived: false,
+            created_at: 2000,
+            updated_at: 2000,
+            last_event_seq: 0,
+            parent: None,
+        })
+        .await
+        .unwrap();
+    store.turns().insert(&t0_id, &turn0_id, 2000).await.unwrap();
+    store
+        .events()
+        .append(
+            &t0_id,
+            vec![
+                (
+                    Some(turn0_id.clone()),
+                    TaskEvent::TurnStarted {
+                        turn_id: turn0_id.clone(),
+                        content: vec![ContentBlock::Text { text: "go".into() }],
+                    },
+                    2000,
+                ),
+                (
+                    None,
+                    TaskEvent::Notice {
+                        level: NoticeLevel::Warning,
+                        message: SSH_DISCONNECT_NOTICE.to_owned(),
+                    },
+                    2010,
+                ),
+            ],
+        )
+        .await
+        .unwrap();
+    let rec_a = bots_repo
+        .mark_run_reconciling(braid_store::MarkRunReconcilingInput {
+            run_id: ans_run.id.clone(),
+            expected_revision: None,
+            step_ids: vec![s0.id.clone()],
+            reason_code: BotReasonCode::ReconciliationPending,
+            error: Some("断连待核实".into()),
+        })
+        .await
+        .unwrap();
+
+    // Persist authoritative assistant output + TokenUsage + TurnCompleted!
+    store
+        .events()
+        .append(
+            &t0_id,
+            vec![
+                (
+                    Some(turn0_id.clone()),
+                    TaskEvent::MessageDelta {
+                        item_id: "msg-p102-a".into(),
+                        text: "远端补齐的最终答复".into(),
+                    },
+                    2020,
+                ),
+                (
+                    Some(turn0_id.clone()),
+                    TaskEvent::TurnCompleted {
+                        turn_id: turn0_id.clone(),
+                        stop_reason: StopReason::EndTurn,
+                        usage: Some(TokenUsage {
+                            input: 90,
+                            output: 40,
+                            cached: None,
+                            reasoning: None,
+                        }),
+                        duration_ms: 20,
+                    },
+                    2030,
+                ),
+            ],
+        )
+        .await
+        .unwrap();
+
+    let settled_a = core
+        .bot_run_reconcile(braid_protocol::BotRunReconcileInput {
+            run_id: rec_a.id.clone(),
+            expected_revision: rec_a.revision,
+            action: braid_protocol::BotReconcileAction::ConfirmStopped,
+        })
+        .await
+        .unwrap();
+    assert_eq!(settled_a.status, BotRunStatus::Review);
+    assert!(settled_a.status.has_released_slot());
+    assert_eq!(settled_a.steps[0].status, BotStepStatus::Completed);
+    assert_eq!(
+        settled_a.steps[0].summary.as_deref(),
+        Some("远端补齐的最终答复")
+    );
+    assert!(settled_a.steps[0].error.is_none());
+    let res_a = settled_a.result.as_ref().unwrap();
+    assert_eq!(
+        res_a.outcome,
+        braid_protocol::BotExecutionOutcome::Succeeded
+    );
+    assert_eq!(res_a.usage.input_tokens, 90);
+    assert_eq!(res_a.usage.output_tokens, 40);
+    assert_eq!(res_a.usage.total_tokens, 130);
+    assert_eq!(
+        res_a.usage.completeness,
+        braid_protocol::BotUsageCompleteness::Complete
+    );
+    let audits_a = bots_repo
+        .list_audit(braid_store::BotAuditQuery {
+            bot_id: Some(remote_bot.id.clone()),
+            run_id: Some(settled_a.id.clone()),
+            limit: Some(50),
+        })
+        .await
+        .unwrap();
+    assert!(
+        audits_a
+            .iter()
+            .any(|a| a.action == braid_protocol::BotAuditAction::RunReconciled)
+    );
+    assert!(
+        !audits_a
+            .iter()
+            .any(|a| a.action == braid_protocol::BotAuditAction::RunInterrupted),
+        "fully arrived completion must not emit RunInterrupted"
+    );
+
+    // Part B: Dual-worker SSH Reconciling where W1 receives persisted Completed output & usage
+    //         while W2 remains genuinely unverified -> `ConfirmStopped` preserves W1 Completed,
+    //         interrupts ONLY W2, and settles Run to `Partial`!
+    let dual_run = bots_repo
+        .create_or_reuse_run(CreateBotRunInput {
+            bot_id: remote_bot.id.clone(),
+            request_id: "wp166-p102-dual-partial".into(),
+            mode: BotRunMode::Plan,
+            goal: "双 Worker：W1 补回完成 + W2 仍未核实".into(),
+            expected_profile_revision: remote_bot.revision,
+            expected_memory_revision: BOT_EMPTY_MEMORY_REVISION.to_owned(),
+            base_commit: base_commit.clone(),
+            base_branch: Some("main".into()),
+            coordinator_step_title: "[Bot] Dual Coord".into(),
+            run_id: None,
+            coordinator_step_id: None,
+            coordinator_task_id: None,
+            coordinator_turn_id: None,
+        })
+        .await
+        .unwrap()
+        .run;
+    let c_id = dual_run.steps[0].id.clone();
+    bots_repo.claim_step_launch(&c_id).await.unwrap();
+    bots_repo
+        .mark_step_running(MarkStepRunningInput {
+            step_id: c_id.clone(),
+            worktree_path: None,
+            worktree_branch: None,
+        })
+        .await
+        .unwrap();
+    bots_repo
+        .settle_and_finish_step(braid_store::SettleStepInput {
+            step_id: c_id,
+            status: BotStepStatus::Completed,
+            stop_reason: Some(StopReason::EndTurn),
+            reason_code: None,
+            after_seq: Some(1),
+            usage: Some(TokenUsage {
+                input: 30,
+                output: 10,
+                cached: None,
+                reasoning: None,
+            }),
+            summary: Some("plan ok".into()),
+            error: None,
+            diff_stats: None,
+            worktree_path: None,
+            worktree_branch: None,
+        })
+        .await
+        .unwrap();
+    let awaiting_b = bots_repo
+        .record_plan_draft(RecordPlanDraftInput {
+            run_id: dual_run.id.clone(),
+            expected_revision: dual_run.revision,
+            plan: BotPlan {
+                version: 1,
+                items: vec![
+                    BotPlanItem {
+                        id: "01JWP166P10200000000000001".into(),
+                        title: "W1 已补回完成".into(),
+                        target_key: "w1".into(),
+                        prompt: "p1".into(),
+                        resolved_target: remote_bot.workers[0].clone(),
+                    },
+                    BotPlanItem {
+                        id: "01JWP166P10200000000000002".into(),
+                        title: "W2 仍断连未核实".into(),
+                        target_key: "w1".into(),
+                        prompt: "p2".into(),
+                        resolved_target: remote_bot.workers[0].clone(),
+                    },
+                ],
+                confirmed_digest: None,
+                confirmed_at: None,
+            },
+        })
+        .await
+        .unwrap();
+    let exec_b = bots_repo
+        .confirm_plan_and_reserve_workers(braid_store::ConfirmPlanInput {
+            run_id: awaiting_b.id.clone(),
+            expected_revision: awaiting_b.revision,
+            items: awaiting_b
+                .plan
+                .as_ref()
+                .unwrap()
+                .items
+                .iter()
+                .map(|i| BotPlanConfirmItem {
+                    id: i.id.clone(),
+                    title: i.title.clone(),
+                    target_key: i.target_key.clone(),
+                    prompt: i.prompt.clone(),
+                })
+                .collect(),
+            preallocated_ids: None,
+        })
+        .await
+        .unwrap()
+        .run;
+
+    let w1 = &exec_b.steps[1];
+    let w2 = &exec_b.steps[2];
+    for w in [w1, w2] {
+        bots_repo.claim_step_launch(&w.id).await.unwrap();
+        bots_repo
+            .mark_step_running(MarkStepRunningInput {
+                step_id: w.id.clone(),
+                worktree_path: None,
+                worktree_branch: None,
+            })
+            .await
+            .unwrap();
+        let tid = w.task_id.clone().unwrap();
+        let turn_id = w.turn_id.clone().unwrap();
+        store
+            .tasks()
+            .insert(&Task {
+                id: tid.clone(),
+                workspace_id: remote_ws.id.clone(),
+                title: w.title.clone(),
+                provider: "ssh:p102-ssh:codex".into(),
+                model: None,
+                mode: None,
+                effort: None,
+                approval_policy: ApprovalPolicy::Ask,
+                status: TaskStatus::Idle,
+                unread: false,
+                cwd: "/home/dev/repo".into(),
+                worktree: None,
+                provider_session_id: Some(format!("sess-{}", w.ordinal)),
+                diff_stats: braid_protocol::DiffStats {
+                    files: 0,
+                    additions: 0,
+                    deletions: 0,
+                },
+                pinned: false,
+                archived: false,
+                created_at: 3000,
+                updated_at: 3000,
+                last_event_seq: 0,
+                parent: None,
+            })
+            .await
+            .unwrap();
+        store.turns().insert(&tid, &turn_id, 3000).await.unwrap();
+        store
+            .events()
+            .append(
+                &tid,
+                vec![
+                    (
+                        Some(turn_id.clone()),
+                        TaskEvent::TurnStarted {
+                            turn_id: turn_id.clone(),
+                            content: vec![ContentBlock::Text { text: "go".into() }],
+                        },
+                        3000,
+                    ),
+                    (
+                        None,
+                        TaskEvent::Notice {
+                            level: NoticeLevel::Warning,
+                            message: SSH_DISCONNECT_NOTICE.to_owned(),
+                        },
+                        3010,
+                    ),
+                ],
+            )
+            .await
+            .unwrap();
+    }
+
+    let rec_b = bots_repo
+        .mark_run_reconciling(braid_store::MarkRunReconcilingInput {
+            run_id: exec_b.id.clone(),
+            expected_revision: None,
+            step_ids: vec![w1.id.clone(), w2.id.clone()],
+            reason_code: BotReasonCode::ReconciliationPending,
+            error: Some("双 Worker SSH 断连待核实".into()),
+        })
+        .await
+        .unwrap();
+
+    // Only W1 receives its authoritative persisted completion; W2 remains truly unverified!
+    let w1_tid = w1.task_id.clone().unwrap();
+    let w1_turn = w1.turn_id.clone().unwrap();
+    store
+        .events()
+        .append(
+            &w1_tid,
+            vec![
+                (
+                    Some(w1_turn.clone()),
+                    TaskEvent::MessageDelta {
+                        item_id: "msg-w1-done".into(),
+                        text: "W1 远端补齐的完整产出".into(),
+                    },
+                    3020,
+                ),
+                (
+                    Some(w1_turn.clone()),
+                    TaskEvent::TurnCompleted {
+                        turn_id: w1_turn,
+                        stop_reason: StopReason::EndTurn,
+                        usage: Some(TokenUsage {
+                            input: 120,
+                            output: 60,
+                            cached: None,
+                            reasoning: None,
+                        }),
+                        duration_ms: 40,
+                    },
+                    3030,
+                ),
+            ],
+        )
+        .await
+        .unwrap();
+
+    let settled_b = core
+        .bot_run_reconcile(braid_protocol::BotRunReconcileInput {
+            run_id: rec_b.id.clone(),
+            expected_revision: rec_b.revision,
+            action: braid_protocol::BotReconcileAction::ConfirmStopped,
+        })
+        .await
+        .unwrap();
+    assert_eq!(settled_b.status, BotRunStatus::Partial);
+    assert!(settled_b.status.has_released_slot());
+    let w1_after = settled_b.steps.iter().find(|s| s.id == w1.id).unwrap();
+    let w2_after = settled_b.steps.iter().find(|s| s.id == w2.id).unwrap();
+    assert_eq!(w1_after.status, BotStepStatus::Completed);
+    assert_eq!(w1_after.summary.as_deref(), Some("W1 远端补齐的完整产出"));
+    assert_eq!(
+        w1_after.usage,
+        Some(TokenUsage {
+            input: 120,
+            output: 60,
+            cached: None,
+            reasoning: None,
+        })
+    );
+    assert!(w1_after.error.is_none());
+    assert_eq!(w2_after.status, BotStepStatus::Interrupted);
+
+    let res_b = settled_b.result.as_ref().unwrap();
+    assert_eq!(res_b.outcome, braid_protocol::BotExecutionOutcome::Partial);
+    assert_eq!(
+        res_b.verification_status,
+        braid_protocol::BotVerificationStatus::Unverified
+    );
+    assert!(!res_b.has_verification_evidence);
+    assert_eq!(res_b.usage.input_tokens, 150); // coord 30 + W1 120
+    assert_eq!(res_b.usage.output_tokens, 70); // coord 10 + W1 60
+    assert_eq!(
+        res_b.usage.completeness,
+        braid_protocol::BotUsageCompleteness::Partial
+    );
+
+    let audits_b = bots_repo
+        .list_audit(braid_store::BotAuditQuery {
+            bot_id: Some(remote_bot.id.clone()),
+            run_id: Some(settled_b.id.clone()),
+            limit: Some(50),
+        })
+        .await
+        .unwrap();
+    assert!(
+        audits_b
+            .iter()
+            .any(|a| a.action == braid_protocol::BotAuditAction::RunReconciled)
+    );
+    assert!(
+        audits_b
+            .iter()
+            .any(|a| a.action == braid_protocol::BotAuditAction::RunInterrupted)
+    );
+
+    core.shutdown().await;
+}
+
+// ---------------------------------------------------------------------------
+// WP-166 P1-03 Regression: `Plan` mode recovery across `Reprobe`, `ConfirmStopped`,
+//                          and startup recovery MUST strictly validate coordinator
+//                          plan JSON (invalid -> `Failed(PlanParseFailed)` & not
+//                          acceptable; valid >2 KiB -> `AwaitingPlan` with 0 workers).
+// ---------------------------------------------------------------------------
+
+#[tokio::test]
+async fn wp166_p1_03_plan_mode_reprobe_and_confirm_stopped_validate_plan_json() {
+    let dir = tempfile::tempdir().unwrap();
+    let data_dir = dir.path().join("data");
+    let wt_dir = dir.path().join("worktrees");
+    let repo_dir = dir.path().join("repo-wp166-p1-03");
+    let base_commit = init_git_repo(&repo_dir);
+
+    let git = Git::detect().await.expect("git required");
+    let store = Store::open_in(&data_dir).await.unwrap();
+    let clock = Arc::new(ManualBotClock::new(1_798_920_000_000));
+
+    store
+        .ssh_hosts()
+        .save(&SshHostConfig {
+            id: "p103-ssh".into(),
+            name: "P1-03 SSH".into(),
+            host: "p103.invalid".into(),
+            port: None,
+            user: Some("dev".into()),
+            identity_file: None,
+            extra_ssh_args: vec![],
+            default_remote_root: Some("/home/dev".into()),
+            agy_command: None,
+            codex_command: None,
+            claude_command: None,
+            opencode_command: None,
+            pi_command: None,
+            enabled: true,
+        })
+        .await
+        .unwrap();
+    let remote_ws = Workspace {
+        id: "ws-remote-p103".into(),
+        name: "Remote Repo P1-03".into(),
+        path: "/home/dev/repo".into(),
+        ssh_host_id: Some("p103-ssh".into()),
+        is_git: true,
+        default_provider: None,
+        pinned: false,
+        archived: false,
+        created_at: 1,
+        default_model: None,
+        default_effort: None,
+        default_approval_policy: None,
+        default_use_worktree: None,
+        additional_paths: vec![],
+    };
+    store.workspaces().insert(&remote_ws).await.unwrap();
+
+    let bots_repo = store.bots().with_clock(Arc::clone(&clock) as _);
+    let remote_bot = bots_repo
+        .save_bot(BotSaveInput {
+            id: None,
+            expected_revision: None,
+            name: "WP-166 P1-03 Plan SSH Bot".into(),
+            avatar: BotAvatar::Shield,
+            purpose: "验证 Plan 模式在 Reprobe / ConfirmStopped / 重启恢复均严格解析计划".into(),
+            rules: "".into(),
+            workspace_id: remote_ws.id.clone(),
+            coordinator: target("coordinator", "ssh:p103-ssh:codex"),
+            workers: vec![target("w1", "ssh:p103-ssh:codex")],
+            limits: BotLimits::default(),
+            enabled: true,
+            archived: false,
+        })
+        .await
+        .unwrap();
+
+    let seed_reconciling_plan_run = |req_id: String, assistant_reply: String| {
+        let store = store.clone();
+        let clock = Arc::clone(&clock);
+        let bot = remote_bot.clone();
+        let ws_id = remote_ws.id.clone();
+        let base_commit = base_commit.clone();
+        async move {
+            let repo = store.bots().with_clock(clock as _);
+            let run = repo
+                .create_or_reuse_run(CreateBotRunInput {
+                    bot_id: bot.id.clone(),
+                    request_id: req_id.clone(),
+                    mode: BotRunMode::Plan,
+                    goal: format!("Plan 模式核实测试 {req_id}"),
+                    expected_profile_revision: bot.revision,
+                    expected_memory_revision: BOT_EMPTY_MEMORY_REVISION.to_owned(),
+                    base_commit,
+                    base_branch: Some("main".into()),
+                    coordinator_step_title: format!("[Bot] Plan {req_id}"),
+                    run_id: None,
+                    coordinator_step_id: None,
+                    coordinator_task_id: None,
+                    coordinator_turn_id: None,
+                })
+                .await
+                .unwrap()
+                .run;
+            let step = &run.steps[0];
+            repo.claim_step_launch(&step.id).await.unwrap();
+            repo.mark_step_running(MarkStepRunningInput {
+                step_id: step.id.clone(),
+                worktree_path: None,
+                worktree_branch: None,
+            })
+            .await
+            .unwrap();
+            let tid = step.task_id.clone().unwrap();
+            let turn_id = step.turn_id.clone().unwrap();
+            store
+                .tasks()
+                .insert(&Task {
+                    id: tid.clone(),
+                    workspace_id: ws_id,
+                    title: step.title.clone(),
+                    provider: "ssh:p103-ssh:codex".into(),
+                    model: None,
+                    mode: None,
+                    effort: None,
+                    approval_policy: ApprovalPolicy::Ask,
+                    status: TaskStatus::Idle,
+                    unread: false,
+                    cwd: "/home/dev/repo".into(),
+                    worktree: None,
+                    provider_session_id: Some(format!("sess-{req_id}")),
+                    diff_stats: braid_protocol::DiffStats {
+                        files: 0,
+                        additions: 0,
+                        deletions: 0,
+                    },
+                    pinned: false,
+                    archived: false,
+                    created_at: 2000,
+                    updated_at: 2000,
+                    last_event_seq: 0,
+                    parent: None,
+                })
+                .await
+                .unwrap();
+            store.turns().insert(&tid, &turn_id, 2000).await.unwrap();
+            store
+                .events()
+                .append(
+                    &tid,
+                    vec![
+                        (
+                            Some(turn_id.clone()),
+                            TaskEvent::TurnStarted {
+                                turn_id: turn_id.clone(),
+                                content: vec![ContentBlock::Text { text: "go".into() }],
+                            },
+                            2000,
+                        ),
+                        (
+                            None,
+                            TaskEvent::Notice {
+                                level: NoticeLevel::Warning,
+                                message: SSH_DISCONNECT_NOTICE.to_owned(),
+                            },
+                            2010,
+                        ),
+                    ],
+                )
+                .await
+                .unwrap();
+            let rec = repo
+                .mark_run_reconciling(braid_store::MarkRunReconcilingInput {
+                    run_id: run.id.clone(),
+                    expected_revision: None,
+                    step_ids: vec![step.id.clone()],
+                    reason_code: BotReasonCode::ReconciliationPending,
+                    error: Some("断连待核实".into()),
+                })
+                .await
+                .unwrap();
+            store
+                .events()
+                .append(
+                    &tid,
+                    vec![
+                        (
+                            Some(turn_id.clone()),
+                            TaskEvent::MessageDelta {
+                                item_id: format!("msg-{req_id}"),
+                                text: assistant_reply,
+                            },
+                            2020,
+                        ),
+                        (
+                            Some(turn_id.clone()),
+                            TaskEvent::TurnCompleted {
+                                turn_id,
+                                stop_reason: StopReason::EndTurn,
+                                usage: Some(TokenUsage {
+                                    input: 90,
+                                    output: 40,
+                                    cached: None,
+                                    reasoning: None,
+                                }),
+                                duration_ms: 20,
+                            },
+                            2030,
+                        ),
+                    ],
+                )
+                .await
+                .unwrap();
+            rec
+        }
+    };
+
+    let core = BraidCore::with_bot_runner_config(
+        store.clone(),
+        Some(git.clone()),
+        Some(wt_dir.clone()),
+        BotRunnerConfig {
+            clock: Some(Arc::clone(&clock) as _),
+            cancel_confirm_timeout: Duration::from_millis(200),
+            ..BotRunnerConfig::default()
+        },
+    );
+
+    // Scenario A (Reprobe + ConfirmStopped): Invalid JSON `"not-valid-plan-json"` ->
+    // MUST settle to `Failed(PlanParseFailed)`, `plan == None`, NOT `Review / Succeeded`,
+    // `bot_run_accept` returns `conflict`, and audits record BOTH `PlanRejected` + `RunReconciled`!
+    for (req_id, action) in [
+        (
+            "wp166-p103-invalid-reprobe",
+            braid_protocol::BotReconcileAction::Reprobe,
+        ),
+        (
+            "wp166-p103-invalid-confirm",
+            braid_protocol::BotReconcileAction::ConfirmStopped,
+        ),
+    ] {
+        let rec = seed_reconciling_plan_run(req_id.into(), "not-valid-plan-json".into()).await;
+        let settled = core
+            .bot_run_reconcile(braid_protocol::BotRunReconcileInput {
+                run_id: rec.id.clone(),
+                expected_revision: rec.revision,
+                action,
+            })
+            .await
+            .unwrap();
+        assert_eq!(settled.status, BotRunStatus::Failed);
+        assert_eq!(settled.reason_code, Some(BotReasonCode::PlanParseFailed));
+        assert!(settled.plan.is_none());
+        assert_eq!(settled.steps[0].status, BotStepStatus::Completed);
+        assert_eq!(
+            settled.steps[0].summary.as_deref(),
+            Some("not-valid-plan-json")
+        );
+        let res = settled.result.as_ref().unwrap();
+        assert_eq!(res.outcome, braid_protocol::BotExecutionOutcome::Failed);
+
+        // Must NOT be acceptable!
+        let accept_err = core
+            .bot_run_accept(braid_protocol::BotRunAcceptInput {
+                run_id: settled.id.clone(),
+                expected_revision: settled.revision,
+            })
+            .await
+            .unwrap_err();
+        assert_eq!(accept_err.code, "conflict");
+
+        let audits = bots_repo
+            .list_audit(braid_store::BotAuditQuery {
+                bot_id: Some(remote_bot.id.clone()),
+                run_id: Some(settled.id.clone()),
+                limit: Some(50),
+            })
+            .await
+            .unwrap();
+        assert!(
+            audits
+                .iter()
+                .any(|a| a.action == braid_protocol::BotAuditAction::PlanRejected),
+            "expected PlanRejected audit for {req_id}"
+        );
+        assert!(
+            audits
+                .iter()
+                .any(|a| a.action == braid_protocol::BotAuditAction::RunReconciled),
+            "expected RunReconciled audit for {req_id}"
+        );
+    }
+
+    // Scenario A-extra: Plan JSON containing a secret -> `Failed(SecretDetected)`,
+    // `raw_plan_output == None` (zero leak), and BOTH `PlanRejected` + `RunReconciled` audits!
+    {
+        let secret_plan = serde_json::json!({
+            "version": 1,
+            "items": [
+                {
+                    "title": "含密钥项",
+                    "targetKey": "w1",
+                    "prompt": "use sk-ant-api03-SECRETPLANRECONCILE1234567890abcdef"
+                }
+            ]
+        })
+        .to_string();
+        let rec = seed_reconciling_plan_run("wp166-p103-secret".into(), secret_plan).await;
+        let settled = core
+            .bot_run_reconcile(braid_protocol::BotRunReconcileInput {
+                run_id: rec.id.clone(),
+                expected_revision: rec.revision,
+                action: braid_protocol::BotReconcileAction::Reprobe,
+            })
+            .await
+            .unwrap();
+        assert_eq!(settled.status, BotRunStatus::Failed);
+        assert_eq!(settled.reason_code, Some(BotReasonCode::SecretDetected));
+        assert!(settled.plan.is_none());
+        assert!(settled.raw_plan_output.is_none());
+        let audits = bots_repo
+            .list_audit(braid_store::BotAuditQuery {
+                bot_id: Some(remote_bot.id.clone()),
+                run_id: Some(settled.id.clone()),
+                limit: Some(50),
+            })
+            .await
+            .unwrap();
+        assert!(
+            audits
+                .iter()
+                .any(|a| a.action == braid_protocol::BotAuditAction::PlanRejected)
+        );
+        assert!(
+            audits
+                .iter()
+                .any(|a| a.action == braid_protocol::BotAuditAction::RunReconciled)
+        );
+    }
+
+    // Scenario B (Reprobe + ConfirmStopped): Valid 2-item JSON plan EXCEEDING 2 KiB summary
+    // truncation limit -> MUST parse full untruncated assistant text, transition to
+    // `AwaitingPlan` with `plan.items.len() == 2` and 0 Worker steps!
+    let long_detail = "说明细节".repeat(220); // > 2.6 KiB UTF-8 so `step.summary` is truncated!
+    let valid_two_item_plan = serde_json::json!({
+        "version": 1,
+        "items": [
+            {
+                "title": "核查模块 A",
+                "targetKey": "w1",
+                "prompt": format!("分析模块 A：{long_detail}")
+            },
+            {
+                "title": "核查模块 B",
+                "targetKey": "w1",
+                "prompt": "补充模块 B 回归断言"
+            }
+        ]
+    })
+    .to_string();
+    assert!(
+        valid_two_item_plan.len() > braid_protocol::BOT_MAX_SUMMARY_BYTES,
+        "test fixture must exceed summary truncation limit to verify untruncated raw text parsing"
+    );
+
+    for (req_id, action) in [
+        (
+            "wp166-p103-valid-reprobe",
+            braid_protocol::BotReconcileAction::Reprobe,
+        ),
+        (
+            "wp166-p103-valid-confirm",
+            braid_protocol::BotReconcileAction::ConfirmStopped,
+        ),
+    ] {
+        let rec = seed_reconciling_plan_run(req_id.into(), valid_two_item_plan.clone()).await;
+        let awaiting = core
+            .bot_run_reconcile(braid_protocol::BotRunReconcileInput {
+                run_id: rec.id.clone(),
+                expected_revision: rec.revision,
+                action,
+            })
+            .await
+            .unwrap();
+        assert_eq!(awaiting.status, BotRunStatus::AwaitingPlan);
+        assert!(awaiting.reason_code.is_none());
+        assert!(awaiting.error.is_none());
+        let plan = awaiting.plan.as_ref().expect("valid plan draft recorded");
+        assert_eq!(plan.items.len(), 2);
+        assert_eq!(
+            awaiting.steps.len(),
+            1,
+            "zero Worker steps before explicit plan confirmation"
+        );
+        assert!(!awaiting.steps.iter().any(|s| s.kind == BotStepKind::Worker));
+        let audits = bots_repo
+            .list_audit(braid_store::BotAuditQuery {
+                bot_id: Some(remote_bot.id.clone()),
+                run_id: Some(awaiting.id.clone()),
+                limit: Some(50),
+            })
+            .await
+            .unwrap();
+        assert!(
+            audits
+                .iter()
+                .any(|a| a.action == braid_protocol::BotAuditAction::PlanParsed)
+        );
+        assert!(
+            audits
+                .iter()
+                .any(|a| a.action == braid_protocol::BotAuditAction::RunReconciled)
+        );
+
+        // Cancel the `AwaitingPlan` run cleanly to free the slot for the next scenario.
+        let cancelled = core.bot_run_cancel(&awaiting.id).await.unwrap();
+        assert_eq!(cancelled.status, BotRunStatus::Cancelled);
+    }
+
+    // Scenario B-restart: Startup recovery (`recover_bots_on_startup`) on a `Reconciling` Plan run
+    // with valid >2 KiB JSON plan MUST also enter `AwaitingPlan` with 0 workers (parity across all 3 paths)!
+    let rec_restart =
+        seed_reconciling_plan_run("wp166-p103-valid-restart".into(), valid_two_item_plan).await;
+    core.shutdown().await;
+
+    let rebooted = BraidCore::with_bot_runner_config(
+        store,
+        Some(git),
+        Some(wt_dir),
+        BotRunnerConfig {
+            clock: Some(Arc::clone(&clock) as _),
+            ..BotRunnerConfig::default()
+        },
+    );
+    let _ = rebooted.recover_interrupted_tasks().await.unwrap();
+    let report = rebooted.recover_bots_on_startup().await.unwrap();
+    assert_eq!(report.preserved_awaiting_plan, 1);
+
+    let after_restart = rebooted.bot_run_get(&rec_restart.id).await.unwrap();
+    assert_eq!(after_restart.status, BotRunStatus::AwaitingPlan);
+    assert_eq!(after_restart.plan.as_ref().unwrap().items.len(), 2);
+    assert_eq!(after_restart.steps.len(), 1);
+
+    rebooted.shutdown().await;
 }
 
 /// Optional manual smoke test requiring a real locally logged-in Agent CLI (never run in CI).
