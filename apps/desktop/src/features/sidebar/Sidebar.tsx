@@ -47,6 +47,7 @@ import { useSshHostsStore } from "../../stores/ssh-hosts";
 import { useTasksStore } from "../../stores/tasks";
 import { useUiStore } from "../../stores/ui";
 import { useWorkspacesStore } from "../../stores/workspaces";
+import { SidebarBotsSection } from "../bot-shell/SidebarBotsSection";
 import { ProjectFolderIcon } from "./FolderIcons";
 import {
   type BulkMenuAction,
@@ -614,6 +615,8 @@ export function Sidebar() {
             {pinnedGroup.tasks.map((task) => renderTask(task))}
           </section>
         )}
+
+        <SidebarBotsSection />
 
         <div className="sidebar-section-header">
           <span>{t("sidebar.projects")}</span>

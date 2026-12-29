@@ -89,3 +89,12 @@ export async function openInEditor(task: Task) {
   if (isScratchWorkspace(task.workspaceId)) return;
   await api.workspaceOpenExternal(task.workspaceId, "editor");
 }
+
+export {
+  type OpenBotTaskOptions,
+  openBotWorkspace as openBots,
+  openCreateBot,
+  openTaskFromBotRun as openBotTask,
+  returnToOriginBotRun as returnToBotRun,
+  stopAllBotsWithFeedback as stopAllBots,
+} from "../features/bot-shell/navigation";

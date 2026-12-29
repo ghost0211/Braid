@@ -1,10 +1,14 @@
 import clsx from "clsx";
 import {
   AlertOctagon,
+  AlertTriangle,
   BellOff,
+  Bot,
+  CheckCheck,
   CheckCircle2,
   ChevronDown,
   ChevronRight,
+  ClipboardCheck,
   Clock3,
   CornerDownRight,
   FileDiff,
@@ -48,12 +52,15 @@ import {
 import { questionKey, useQuestionsStore } from "../../stores/questions";
 import { useTasksStore } from "../../stores/tasks";
 import { useUiStore } from "../../stores/ui";
+import { BotStopAllBar } from "../bot-shell/BotStopAllBar";
+import { openBotWorkspace } from "../bot-shell/navigation";
 import { parseApprovalDetail } from "./detail";
 import {
   filterInboxItems,
   INBOX_FILTER_ORDER,
   type InboxFilter,
   type InboxItemKind,
+  isBotInboxKind,
   jumpToNextAttentionTask,
   type UnifiedInboxItem,
 } from "./inbox-items";
@@ -106,6 +113,18 @@ function KindBadge({
     case "question":
       labelKey = "attention.kind.question";
       icon = <HelpCircle size={11} aria-hidden="true" />;
+      break;
+    case "botPlanConfirm":
+      labelKey = "attention.kind.botPlanConfirm";
+      icon = <ClipboardCheck size={11} aria-hidden="true" />;
+      break;
+    case "botReconcile":
+      labelKey = "attention.kind.botReconcile";
+      icon = <AlertTriangle size={11} aria-hidden="true" />;
+      break;
+    case "botReviewAccept":
+      labelKey = "attention.kind.botReviewAccept";
+      icon = <CheckCheck size={11} aria-hidden="true" />;
       break;
     case "failed":
       labelKey = disconnected
@@ -183,46 +202,52 @@ function AttentionItemControls({
         </DropdownMenu.Root>
       )}
 
-      <DropdownMenu.Root>
-        <DropdownMenu.Trigger asChild>
-          <Button
-            variant="ghost"
-            className="ui-icon-button attention-row-icon-btn"
-            aria-label={t("attention.action.muteOptions")}
-            title={t("attention.action.muteOptions")}
-          >
-            <MoreHorizontal size={13} aria-hidden="true" />
-          </Button>
-        </DropdownMenu.Trigger>
-        <DropdownMenu.Content align="end">
-          {item.task &&
-            (item.unread ? (
-              <DropdownMenu.Item onSelect={onMarkRead}>
-                {t("attention.action.markRead")}
+      {(item.task ||
+        !isBotInboxKind(item.kind) ||
+        (item.workspaceId && item.workspaceName)) && (
+        <DropdownMenu.Root>
+          <DropdownMenu.Trigger asChild>
+            <Button
+              variant="ghost"
+              className="ui-icon-button attention-row-icon-btn"
+              aria-label={t("attention.action.muteOptions")}
+              title={t("attention.action.muteOptions")}
+            >
+              <MoreHorizontal size={13} aria-hidden="true" />
+            </Button>
+          </DropdownMenu.Trigger>
+          <DropdownMenu.Content align="end">
+            {item.task &&
+              (item.unread ? (
+                <DropdownMenu.Item onSelect={onMarkRead}>
+                  {t("attention.action.markRead")}
+                </DropdownMenu.Item>
+              ) : (
+                <DropdownMenu.Item onSelect={onMarkUnread}>
+                  {t("attention.action.markUnread")}
+                </DropdownMenu.Item>
+              ))}
+            {!isBotInboxKind(item.kind) && item.taskId && (
+              <DropdownMenu.Item onSelect={onToggleMuteTask}>
+                {isTaskDirectlyMuted
+                  ? t("attention.action.unmuteTask")
+                  : t("attention.action.muteTask")}
               </DropdownMenu.Item>
-            ) : (
-              <DropdownMenu.Item onSelect={onMarkUnread}>
-                {t("attention.action.markUnread")}
+            )}
+            {item.workspaceId && item.workspaceName && (
+              <DropdownMenu.Item onSelect={onToggleMuteWorkspace}>
+                {isWorkspaceMuted
+                  ? t("attention.action.unmuteWorkspace", {
+                      name: item.workspaceName,
+                    })
+                  : t("attention.action.muteWorkspace", {
+                      name: item.workspaceName,
+                    })}
               </DropdownMenu.Item>
-            ))}
-          <DropdownMenu.Item onSelect={onToggleMuteTask}>
-            {isTaskDirectlyMuted
-              ? t("attention.action.unmuteTask")
-              : t("attention.action.muteTask")}
-          </DropdownMenu.Item>
-          {item.workspaceId && item.workspaceName && (
-            <DropdownMenu.Item onSelect={onToggleMuteWorkspace}>
-              {isWorkspaceMuted
-                ? t("attention.action.unmuteWorkspace", {
-                    name: item.workspaceName,
-                  })
-                : t("attention.action.muteWorkspace", {
-                    name: item.workspaceName,
-                  })}
-            </DropdownMenu.Item>
-          )}
-        </DropdownMenu.Content>
-      </DropdownMenu.Root>
+            )}
+          </DropdownMenu.Content>
+        </DropdownMenu.Root>
+      )}
     </div>
   );
 }
@@ -247,6 +272,7 @@ interface UnifiedRowProps {
   isWorkspaceMuted: boolean;
   onSelect: () => void;
   onOpenTask: () => void;
+  onOpenBotRun?: (botId: string, runId: string) => void;
   onRespondApproval: (optionId: string) => void;
   onSkipQuestion: () => void;
   onMarkRead: () => void;
@@ -268,6 +294,7 @@ function UnifiedInboxRow({
   isWorkspaceMuted,
   onSelect,
   onOpenTask,
+  onOpenBotRun,
   onRespondApproval,
   onSkipQuestion,
   onMarkRead,
@@ -320,6 +347,18 @@ function UnifiedInboxRow({
             count: item.question.questions.length,
           });
     headline = `${summaryTitle} · ${countLabel}`;
+  } else if (item.kind === "botPlanConfirm") {
+    headline = item.botRunGoal
+      ? t("attention.bot.planConfirmTitle", { goal: item.botRunGoal })
+      : t("attention.bot.planConfirmFallback");
+  } else if (item.kind === "botReviewAccept") {
+    headline = item.botRunGoal
+      ? t("attention.bot.reviewAcceptTitle", { goal: item.botRunGoal })
+      : t("attention.bot.reviewAcceptFallback");
+  } else if (item.kind === "botReconcile") {
+    headline = item.botRunGoal
+      ? t("attention.bot.reconcileTitle", { goal: item.botRunGoal })
+      : t("attention.bot.reconcileFallback");
   } else if (item.kind === "failed") {
     headline = item.disconnected
       ? t("attention.disconnected.title")
@@ -345,17 +384,45 @@ function UnifiedInboxRow({
     >
       <div className="approval-inbox-meta">
         <KindBadge kind={item.kind} disconnected={item.disconnected} />
-        <ProviderDot provider={item.provider} />
+        {isBotInboxKind(item.kind) ? (
+          <Bot
+            size={12}
+            className="attention-bot-meta-icon"
+            aria-hidden="true"
+          />
+        ) : (
+          <ProviderDot provider={item.provider} />
+        )}
         <span className="approval-inbox-provider">{item.provider}</span>
         {item.workspaceName && (
           <span className="attention-workspace-tag" title={item.workspaceName}>
             {item.workspaceName}
           </span>
         )}
+        {item.botLink && onOpenBotRun && (
+          <button
+            type="button"
+            className="attention-bot-origin-tag"
+            title={t("attention.bot.openRunLink")}
+            onClick={() => {
+              const link = item.botLink;
+              if (link) onOpenBotRun(link.botId, link.runId);
+            }}
+          >
+            <Bot size={10} aria-hidden="true" />
+            <span>
+              {t("attention.bot.originBadge", { name: item.botLink.botName })}
+            </span>
+          </button>
+        )}
         <button
           type="button"
           className="approval-inbox-task"
-          title={t("approvals.switchTaskTitle", { title: item.taskTitle })}
+          title={
+            isBotInboxKind(item.kind)
+              ? t("attention.bot.openRunLink")
+              : t("approvals.switchTaskTitle", { title: item.taskTitle })
+          }
           onClick={onOpenTask}
         >
           {item.taskTitle}
@@ -366,6 +433,12 @@ function UnifiedInboxRow({
       </div>
 
       <div className="approval-inbox-title">{headline}</div>
+
+      {item.kind === "botPlanConfirm" && (
+        <p className="attention-bot-guard-note">
+          {t("attention.bot.planShortcutGuardNote")}
+        </p>
+      )}
 
       {item.muted && item.mutedBy && (
         <div className="attention-muted-pill">
@@ -531,6 +604,36 @@ function UnifiedInboxRow({
               {t("question.inbox.skipAction")}
             </Button>
           </>
+        )}
+
+        {item.kind === "botPlanConfirm" && (
+          <Button
+            variant="primary"
+            className="approval-option-button"
+            onClick={onOpenTask}
+          >
+            {t("attention.bot.openPlanAction")}
+          </Button>
+        )}
+
+        {item.kind === "botReviewAccept" && (
+          <Button
+            variant="primary"
+            className="approval-option-button"
+            onClick={onOpenTask}
+          >
+            {t("attention.bot.openReviewAction")}
+          </Button>
+        )}
+
+        {item.kind === "botReconcile" && (
+          <Button
+            variant="primary"
+            className="approval-option-button"
+            onClick={onOpenTask}
+          >
+            {t("attention.bot.openReconcileAction")}
+          </Button>
         )}
 
         {(item.kind === "failed" || item.kind === "stalled") && (
@@ -771,11 +874,30 @@ export function ApprovalInbox({
       !event.altKey
     ) {
       event.preventDefault();
-      useUiStore.getState().selectTask(activeItem.taskId);
+      if (activeItem.botAction) {
+        openBotWorkspace(
+          activeItem.botAction.botId,
+          activeItem.botAction.runId,
+          "chat",
+        );
+      } else {
+        if (activeItem.botLink) {
+          useUiStore.getState().setBotReturnContext({
+            botId: activeItem.botLink.botId,
+            botName: activeItem.botLink.botName,
+            runId: activeItem.botLink.runId,
+            taskId: activeItem.taskId,
+            tab: "chat",
+          });
+        }
+        useUiStore.getState().selectTask(activeItem.taskId);
+      }
       onClose?.();
       return;
     }
 
+    // Strict safety guard: Y / A / N approval shortcuts ONLY apply to individual tool approvals.
+    // Never approve Bot plans, accept Bot runs, or resolve Bot reconcile items via Y / A / N.
     if (activeItem.kind !== "approval" || !activeItem.approval) return;
     const key = approvalKey(
       activeItem.approval.taskId,
@@ -902,6 +1024,8 @@ export function ApprovalInbox({
         })}
       </div>
 
+      <BotStopAllBar />
+
       <div
         id="attention-inbox-panel"
         role="tabpanel"
@@ -971,7 +1095,28 @@ export function ApprovalInbox({
                   isWorkspaceMuted={isWorkspaceMuted}
                   onSelect={() => setActiveIndex(index)}
                   onOpenTask={() => {
-                    useUiStore.getState().selectTask(item.taskId);
+                    if (item.botAction) {
+                      openBotWorkspace(
+                        item.botAction.botId,
+                        item.botAction.runId,
+                        "chat",
+                      );
+                    } else {
+                      useUiStore.getState().selectTask(item.taskId);
+                      if (item.botLink) {
+                        useUiStore.getState().setBotReturnContext({
+                          botId: item.botLink.botId,
+                          botName: item.botLink.botName,
+                          runId: item.botLink.runId,
+                          taskId: item.taskId,
+                          tab: "chat",
+                        });
+                      }
+                    }
+                    onClose?.();
+                  }}
+                  onOpenBotRun={(botId, runId) => {
+                    openBotWorkspace(botId, runId, "chat");
                     onClose?.();
                   }}
                   onRespondApproval={(optionId) => {
@@ -1069,7 +1214,15 @@ export function ApprovalInbox({
                           title: item.taskTitle,
                         })}
                         onClick={() => {
-                          useUiStore.getState().selectTask(item.taskId);
+                          if (item.botAction) {
+                            openBotWorkspace(
+                              item.botAction.botId,
+                              item.botAction.runId,
+                              "chat",
+                            );
+                          } else {
+                            useUiStore.getState().selectTask(item.taskId);
+                          }
                           onClose?.();
                         }}
                       >

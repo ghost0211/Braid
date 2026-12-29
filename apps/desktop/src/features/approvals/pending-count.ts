@@ -8,6 +8,7 @@ import {
   isTaskMuted,
   useAttentionPrefsStore,
 } from "../../stores/attention-prefs";
+import { useBotsStore } from "../../stores/bots";
 import { useQuestionsStore } from "../../stores/questions";
 import { useTasksStore } from "../../stores/tasks";
 import { useTranscriptStore } from "../../stores/transcript";
@@ -15,6 +16,10 @@ import {
   isScratchWorkspace,
   useWorkspacesStore,
 } from "../../stores/workspaces";
+import {
+  botPendingActionItemId,
+  deduplicateBotPendingActions,
+} from "../bot-shell/inbox-dedup";
 import {
   approvalInboxItemId,
   buildInboxItems,
@@ -60,15 +65,16 @@ function useRegisterNextAttentionCommand(): void {
 }
 
 /**
- * Reactive total badge count combining unmuted, unsnoozed pending approvals
- * and pending blocking questionnaires. Preserves backwards-compatible blocking
- * badge semantics for Titlebar, AppIconRail, and ApprovalBadge while honoring
- * task/workspace mute and snooze preferences.
+ * Reactive total badge count combining unmuted, unsnoozed pending approvals,
+ * pending blocking questionnaires, and deduplicated Bot-only pending actions
+ * (`planConfirm`, `reviewAccept`, `reconcile`). Strictly guarantees badge counts
+ * match the expanded unified inbox actionable item list with zero duplicates.
  */
 export function usePendingInboxCount(): number {
   useRegisterNextAttentionCommand();
   const approvals = useApprovalsStore((state) => state.pending);
   const questions = useQuestionsStore((state) => state.pending);
+  const botSummaries = useBotsStore((state) => state.summaries);
   const tasks = useTasksStore((state) => state.tasks);
   const snoozedUntil = useAttentionPrefsStore((state) => state.snoozedUntil);
   const mutedTaskIds = useAttentionPrefsStore((state) => state.mutedTaskIds);
@@ -104,10 +110,28 @@ export function usePendingInboxCount(): number {
       if (isItemSnoozed(prefs, itemId, item.taskId, nowMs)) continue;
       count += 1;
     }
+
+    const { botOnlyActions } = deduplicateBotPendingActions({
+      botSummaries,
+      approvals,
+      questions,
+    });
+    for (const { action, summary } of botOnlyActions) {
+      const wsId =
+        summary.workspaceId && !isScratchWorkspace(summary.workspaceId)
+          ? summary.workspaceId
+          : null;
+      if (wsId && mutedWorkspaceIds.includes(wsId)) continue;
+      const itemId = botPendingActionItemId(action);
+      if (isItemSnoozed(prefs, itemId, "", nowMs)) continue;
+      count += 1;
+    }
+
     return count;
   }, [
     approvals,
     questions,
+    botSummaries,
     tasks,
     snoozedUntil,
     mutedTaskIds,
@@ -116,7 +140,7 @@ export function usePendingInboxCount(): number {
   ]);
 }
 
-/** Reactive unified inbox aggregation across all 5 attention categories. */
+/** Reactive unified inbox aggregation across existing attention categories and Bot pending actions. */
 export function useAttentionInbox(
   nowMsOverride?: number,
   refreshKey = 0,
@@ -124,6 +148,7 @@ export function useAttentionInbox(
   useRegisterNextAttentionCommand();
   const approvals = useApprovalsStore((state) => state.pending);
   const questions = useQuestionsStore((state) => state.pending);
+  const botSummaries = useBotsStore((state) => state.summaries);
   const tasks = useTasksStore((state) => state.tasks);
   const workspaces = useWorkspacesStore((state) => state.workspaces);
   const transcripts = useTranscriptStore((state) => state.tasks);
@@ -145,6 +170,7 @@ export function useAttentionInbox(
     return buildInboxItems({
       approvals,
       questions,
+      botSummaries,
       tasks,
       workspaces,
       transcripts,
@@ -160,6 +186,7 @@ export function useAttentionInbox(
   }, [
     approvals,
     questions,
+    botSummaries,
     tasks,
     workspaces,
     transcripts,

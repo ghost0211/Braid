@@ -830,3 +830,66 @@
   flex: none;
   color: var(--accent);
 }
+
+.approval-inbox-item--botPlanConfirm,
+.approval-inbox-item--botPlanConfirm[data-active="true"] {
+  border-left-color: var(--accent);
+}
+
+.approval-inbox-item--botReconcile,
+.approval-inbox-item--botReconcile[data-active="true"] {
+  border-left-color: var(--status-error);
+}
+
+.approval-inbox-item--botReviewAccept,
+.approval-inbox-item--botReviewAccept[data-active="true"] {
+  border-left-color: var(--status-done);
+}
+
+.attention-kind-badge--botPlanConfirm {
+  background: color-mix(in srgb, var(--accent) 14%, transparent);
+  color: var(--accent);
+}
+
+.attention-kind-badge--botReconcile {
+  background: var(--diff-del-bg);
+  color: var(--status-error);
+}
+
+.attention-kind-badge--botReviewAccept {
+  background: var(--diff-add-bg);
+  color: var(--status-done);
+}
+
+.attention-bot-meta-icon {
+  flex: none;
+  color: var(--accent);
+}
+
+.attention-bot-origin-tag {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: 3px;
+  max-width: 112px;
+  padding: 0 5px;
+  border: 1px solid color-mix(in srgb, var(--accent) 32%, var(--border));
+  border-radius: var(--radius-chip);
+  background: color-mix(in srgb, var(--accent) 10%, var(--bg-subtle));
+  color: var(--text-primary);
+  font-size: var(--text-xs);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.attention-bot-origin-tag:hover {
+  background: color-mix(in srgb, var(--accent) 18%, var(--bg-subtle));
+}
+
+.attention-bot-guard-note {
+  margin: 0;
+  color: var(--text-tertiary);
+  font-size: var(--text-xs);
+  line-height: 1.4;
+}

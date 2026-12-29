@@ -5027,4 +5027,61 @@ export const zhCN = {
   "bots.reason.interruptedOnRestart": "应用重启时中断且未取得完整结果。",
   "bots.reason.stopUnverified": "已发送取消信号，但停止结果尚未证实。",
   "bots.reason.timeout": "请求超时，已保留原请求 ID 与草稿，可直接重试。",
+
+  // Bot shell navigation, sidebar entry, return banner & unified inbox (WP-160)
+  "nav.bots": "我的 Bots",
+  "nav.botsRunning": "我的 Bots · {count} 运行中",
+  "nav.botsPending": "我的 Bots · {count} 项待处理",
+  "shell.collapseBotsSidebar": "收起 Bot 侧栏",
+  "command.botsOpen": "打开我的 Bots",
+  "command.botsNew": "新建 Bot",
+  "command.botsStopAll": "停止全部 Bot",
+
+  "botShell.sidebar.sectionAria": "我的 Bots",
+  "botShell.sidebar.toggleAria": "展开或收起我的 Bots（{count} 个）",
+  "botShell.sidebar.openAll": "打开 Bot 工作区",
+  "botShell.sidebar.viewAllCount": "查看全部 {count} 个 Bots",
+  "botShell.sidebar.emptyAction": "暂无 Bot · 点击新建",
+  "botShell.sidebar.runningBadge": "{count} 个 Bot 运行中",
+  "botShell.sidebar.pendingBadge": "{count} 项 Bot 待处理",
+  "botShell.sidebar.loadFailed": "Bots 列表加载失败",
+
+  "botShell.return.bannerAria": "原 Bot 委托返回栏",
+  "botShell.return.fromBot": "来自 Bot「{botName}」的委托",
+  "botShell.return.viewDiff": "查看 Diff",
+  "botShell.return.backToRun": "返回原 Bot Run",
+  "botShell.missingTask.toast":
+    "原会话已删除或不可用，已保留该 Bot 委托的历史摘要与记录。",
+  "botShell.missingTask.bannerTitle": "关联的原会话已失效（{taskId}）",
+  "botShell.missingTask.bannerDesc":
+    "原任务已被删除或无法加载，本委托的结果摘要、用量与审计记录均已保留。",
+  "botShell.missingTask.deletedReturned":
+    "当前查看的 Bot 关联会话已被删除，已安全返回原 Bot 委托。",
+  "botShell.missingTask.dismiss": "知道了",
+
+  "botShell.stopAll.aria": "停止全部 Bot 活动回合",
+  "botShell.stopAll.scopeNote":
+    "仅取消 Bot 托管的活动回合，不影响普通项目与自由聊天会话",
+  "botShell.stopAll.reportSummary":
+    "已请求停止 {requested} 项，待核实 {unverified} 项",
+
+  "attention.kind.botPlanConfirm": "待确认计划",
+  "attention.kind.botReviewAccept": "待人工验收",
+  "attention.kind.botReconcile": "待核实停止",
+  "attention.bot.planConfirmTitle": "计划待确认：{goal}",
+  "attention.bot.planConfirmFallback":
+    "有待确认的执行计划（确认前 0 个执行项）",
+  "attention.bot.reviewAcceptTitle": "委托待验收：{goal}",
+  "attention.bot.reviewAcceptFallback":
+    "委托已完成，请人工核对结果后决定是否验收",
+  "attention.bot.reconcileTitle": "状态待核实：{goal}",
+  "attention.bot.reconcileFallback":
+    "停止或恢复状态尚未证实，请人工核查关联会话与 Worktree",
+  "attention.bot.openPlanAction": "前往审阅计划",
+  "attention.bot.openReviewAction": "前往审阅验收",
+  "attention.bot.openReconcileAction": "前往核实状态",
+  "attention.bot.planShortcutGuardNote":
+    "请在工作区核对并手动确认（不受审批快捷键 Y/A/N 影响）",
+  "attention.bot.originBadge": "Bot · {name}",
+  "attention.bot.openRunLink": "打开所属 Bot Run",
 } as const;
