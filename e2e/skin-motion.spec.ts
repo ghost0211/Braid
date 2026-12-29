@@ -50,13 +50,27 @@ for (const [id, theme] of [
       content:
         "body *:not(.skin-dynamic-backdrop *) { animation: none !important; transition: none !important; }",
     });
-    const running = await backdrop.evaluate(
-      (root) =>
-        root
-          .getAnimations({ subtree: true })
-          .filter((a) => a.playState === "running").length,
-    );
-    expect(running).toBeGreaterThan(0);
+    // Check reduced motion before captureAt takes ownership of the timelines.
+    // Chromium retains script-paused animations even after CSS removes them.
+    await page.emulateMedia({ reducedMotion: "reduce" });
+    await expect(backdrop).toHaveAttribute("data-reduced-motion", "true");
+    await expect
+      .poll(() =>
+        backdrop.evaluate(
+          (root) => root.getAnimations({ subtree: true }).length,
+        ),
+      )
+      .toBe(0);
+    await page.emulateMedia({ reducedMotion: "no-preference" });
+    await expect(backdrop).not.toHaveAttribute("data-reduced-motion", "true");
+    const running = () =>
+      backdrop.evaluate(
+        (root) =>
+          root
+            .getAnimations({ subtree: true })
+            .filter((a) => a.playState === "running").length,
+      );
+    await expect.poll(running).toBeGreaterThan(0);
 
     const frames = [await captureAt(page, 500), await captureAt(page, 1500)];
     const changed = await page.evaluate(async (frames) => {
@@ -89,15 +103,30 @@ for (const [id, theme] of [
     }, frames);
     // Allow for subpixel rounding and tiny compositing differences between devices.
     expect(changed).toBeGreaterThan(100);
-
-    await page.emulateMedia({ reducedMotion: "reduce" });
-    await expect(backdrop).toHaveAttribute("data-reduced-motion", "true");
-    await expect
-      .poll(() =>
-        backdrop.evaluate(
-          (root) => root.getAnimations({ subtree: true }).length,
-        ),
-      )
-      .toBe(0);
   });
 }
+
+test("旧版亮色壁纸在深色模式下保留导航衬底和不透明抽屉", async ({ page }) => {
+  await withMockSetup(
+    page,
+    `
+    await api.settingsSet({ ...(await api.settingsGet()), theme: "dark" });
+    await api.skinRegistryInstall("official", "ink-wash");
+    await api.skinSettingsSet({ ...(await api.skinSettingsGet()), activeSkinId: "ink-wash" });
+  `,
+  );
+  await expect(page.locator("html")).toHaveAttribute("data-skin", "ink-wash");
+  const sidebar = page.locator("#braid-sidebar");
+  for (const surface of [
+    page.locator(".titlebar"),
+    page.locator(".app-rail"),
+    sidebar,
+  ]) {
+    await expect(surface).toBeVisible();
+    await expect(surface).not.toHaveCSS("background-color", "rgba(0, 0, 0, 0)");
+  }
+  await page.setViewportSize({ width: 720, height: 520 });
+  await page.getByRole("button", { name: /显示任务侧栏/ }).click();
+  await expect(sidebar).toBeVisible();
+  await expect(sidebar).toHaveCSS("background-color", /^rgb\(/);
+});

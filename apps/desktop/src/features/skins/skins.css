@@ -37,21 +37,36 @@
   opacity: var(--skin-bg-app-scrim-opacity);
 }
 
-:root[data-skin-bg-app="true"] .titlebar,
-:root[data-skin-bg-app="true"] .shell-body,
-:root[data-skin-bg-app="true"] .app-rail,
-:root[data-skin-bg-app="true"] .sidebar {
-  background: transparent;
-}
-
 :root[data-skin-bg-app="true"] .shell-body {
   z-index: 1;
+  background: transparent;
 }
 
 :root[data-skin-bg-sidebar="true"] .sidebar {
   position: relative;
   isolation: isolate;
   overflow: hidden;
+}
+
+/* Older wallpapers have no sidebar layer. Keep navigation legible even
+   when the artwork is much brighter or darker than the selected theme. */
+:root[data-skin-bg-app="true"] .titlebar,
+:root[data-skin-bg-app="true"] .app-rail,
+:root[data-skin-bg-app="true"] .sidebar {
+  background: color-mix(
+    in srgb,
+    var(--bg-app) calc(var(--skin-panel-opacity, 0.65) * 100%),
+    transparent
+  );
+}
+
+:root[data-skin-bg-app="true"][data-skin-bg-sidebar="true"] .sidebar {
+  background: transparent;
+}
+
+/* Drawers overlay conversation text, so the wallpaper alone is insufficient. */
+:root[data-skin-bg-app="true"] .sidebar-frame--mobile > .sidebar {
+  background: var(--bg-elevated);
 }
 
 /* A painted sidebar shares the workspace frame. Drawers already have their own frame. */
@@ -92,12 +107,6 @@
 :root[data-skin-bg-sidebar="true"] .sidebar::after {
   background: var(--bg-sidebar);
   opacity: var(--skin-bg-sidebar-scrim-opacity);
-}
-
-:root[data-skin-bg-app="true"][data-theme="light"] .titlebar,
-:root[data-skin-bg-app="true"][data-theme="light"] .app-rail,
-:root[data-skin-bg-app="true"][data-theme="light"] .sidebar {
-  background: color-mix(in srgb, var(--bg-app) 58%, transparent);
 }
 
 :root[data-skin-bg-conversation="true"] .conversation-content {
@@ -1983,7 +1992,6 @@
   box-shadow: 0 0 10px color-mix(in srgb, var(--accent) 20%, transparent);
 }
 
-/* biome-ignore lint/style/noDescendingSpecificity: dock style variants intentionally follow earlier background rules */
 :root[data-skin-dock-style="floating"] .app-rail {
   background: transparent;
   padding-inline: 4px;
@@ -2058,6 +2066,9 @@
 }
 
 .skin-scene-sandbox {
+  /* Match the transparent srcdoc's default scheme. A dark embedding frame
+     otherwise gives the sandbox an opaque white canvas in Chromium. */
+  color-scheme: normal;
   position: absolute;
   inset: 0;
   width: 100%;

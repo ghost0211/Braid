@@ -38,7 +38,15 @@ const MAX_READY_HANDSHAKES_PER_SRCDOC = 2;
  * - Host verifies `event.origin === "null"` + exact `contentWindow` source, rate-limits
  *   readiness handshakes, and tears down the frame immediately if a second `load` fires.
  */
-export function SkinSandboxBackdrop({
+export function SkinSandboxBackdrop(props: SkinSandboxBackdropProps) {
+  // A hidden scene gets a fresh iframe when motion resumes. Keep the single-load
+  // guard and message listeners tied to that iframe's lifetime.
+  if (props.reducedMotion && props.sandbox.reducedMotion === "hide")
+    return null;
+  return <MountedSandboxBackdrop {...props} />;
+}
+
+function MountedSandboxBackdrop({
   sandbox,
   skinId,
   skinRev = 0,
@@ -253,7 +261,6 @@ export function SkinSandboxBackdrop({
   }, [sandbox.pointer, paused, focused, navEscaped]);
 
   if (!srcDoc || navEscaped) return null;
-  if (reducedMotion && sandbox.reducedMotion === "hide") return null;
 
   return (
     <iframe

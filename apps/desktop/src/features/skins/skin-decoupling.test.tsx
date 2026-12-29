@@ -23,6 +23,7 @@ import {
 } from "./runtime";
 import { SkinDynamicBackdrop } from "./SkinDynamicBackdrop";
 import { SkinIcon } from "./SkinIcon";
+import { SkinSandboxBackdrop } from "./SkinSandboxBackdrop";
 import {
   buildSceneLayerKeyframes,
   computeLayerPlaybackRate,
@@ -734,6 +735,51 @@ describe("Skin Decoupling Layer 3 (v1.65): zero-privilege sandboxed iframe proce
     expect(
       container.querySelector('[data-testid="skin-scene-sandbox"]'),
     ).toBeNull();
+  });
+
+  test("a hidden scene resumes with a fresh single-load guard", () => {
+    const scene = (reducedMotion: boolean) => (
+      <SkinSandboxBackdrop
+        sandbox={{
+          entry: "scene/index.html",
+          html: "<canvas></canvas>",
+          fpsCap: 30,
+          speed: 1,
+          intensity: 1,
+          pointer: false,
+          reducedMotion: "hide",
+        }}
+        skinId="test-scene"
+        effectiveTheme="dark"
+        paused={reducedMotion}
+        reducedMotion={reducedMotion}
+        focused
+        runningTaskCount={0}
+        viewportWidth={1280}
+        viewportHeight={720}
+      />
+    );
+    const { rerender } = render(scene(false));
+    const frame = () => screen.queryByTestId("skin-scene-sandbox");
+    const first = frame();
+    act(() => {
+      first?.dispatchEvent(new Event("load"));
+    });
+    rerender(scene(true));
+    expect(frame()).toBeNull();
+
+    rerender(scene(false));
+    const resumed = frame();
+    expect(resumed).not.toBeNull();
+    expect(resumed).not.toBe(first);
+    act(() => {
+      resumed?.dispatchEvent(new Event("load"));
+    });
+    expect(frame()).toBe(resumed);
+    act(() => {
+      resumed?.dispatchEvent(new Event("load"));
+    });
+    expect(frame()).toBeNull();
   });
 
   test("security regressions: B6/B7/B8/I10/I11 CSS/SVG adversarial payloads, scoped SVG IDs, and spaces in asset paths", () => {

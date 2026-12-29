@@ -1,5 +1,13 @@
-import { expect, test } from "@playwright/test";
+import { expect, type Page, test } from "@playwright/test";
 import { conversation, openTab, withMockSetup } from "./helpers";
+
+async function switchTheme(page: Page, theme: string) {
+  await page.evaluate(async (theme) => {
+    const { useSettingsStore } = await import("/src/stores/settings.ts");
+    await useSettingsStore.getState().save({ theme });
+  }, theme);
+  await expect(page.locator("html")).toHaveAttribute("data-theme", theme);
+}
 
 test.beforeEach(async ({ page }) => {
   await page.setViewportSize({ width: 1440, height: 900 });
@@ -13,16 +21,16 @@ test.beforeEach(async ({ page }) => {
   await expect(conversation(page)).toBeVisible();
 });
 
-test("珊瑚水族馆实时绘制，失焦和减少动态时停帧", async ({
-  page,
-}) => {
+test("珊瑚水族馆实时绘制，失焦和减少动态时停帧", async ({ page }) => {
   await openTab(page, "计划");
-  const layer = page.getByTestId("skin-live-canvas");
+  const sandbox = page.getByTestId("skin-scene-sandbox");
+  const layer = sandbox.contentFrame().frameLocator("iframe").locator("canvas");
   const backdrop = page.getByTestId("skin-dynamic-backdrop");
   await expect(page.getByTestId("skin-video-element")).toHaveCount(0);
-  await expect(backdrop).toHaveAttribute("data-skin-motion", "aquarium");
+  await expect(page.getByTestId("skin-live-canvas")).toHaveCount(0);
+  await expect(sandbox).toHaveAttribute("sandbox", "allow-scripts");
+  await expect(sandbox).toHaveCSS("pointer-events", "none");
   await expect(layer).toBeVisible();
-  await expect(layer).toHaveCSS("pointer-events", "none");
 
   // Compare the actual transparent overlay, independent of the reef wallpaper.
   const sample = () =>
@@ -54,12 +62,25 @@ test("珊瑚水族馆实时绘制，失焦和减少动态时停帧", async ({
     await expect
       .poll(async () => {
         const next = await sample();
-        return next.filter((value, i) => Math.abs(value - start[i]) > 32).length;
+        return next.filter((value, i) => Math.abs(value - start[i]) > 32)
+          .length;
       })
       .toBeGreaterThan(300);
   };
   const stationary = async () => {
     await expect(backdrop).toHaveAttribute("data-paused", "true");
+    await expect
+      .poll(() =>
+        layer.evaluate(
+          () =>
+            (
+              window as Window & {
+                BraidScene: { getState(): { paused: boolean } | null };
+              }
+            ).BraidScene.getState()?.paused,
+        ),
+      )
+      .toBe(true);
     const paused = await sample();
     const water = await surface();
     expect(paused.some((value) => value > 120)).toBeTruthy();
@@ -74,11 +95,7 @@ test("珊瑚水族馆实时绘制，失焦和减少动态时停帧", async ({
   await moving();
 
   for (const theme of ["dark", "light"]) {
-    await page.evaluate(async (theme) => {
-      const { useSettingsStore } = await import("/src/stores/settings.ts");
-      await useSettingsStore.getState().save({ theme });
-    }, theme);
-    await expect(page.locator("html")).toHaveAttribute("data-theme", theme);
+    await switchTheme(page, theme);
     for (const panel of ["#braid-sidebar", ".shell-main", ".right-panel"]) {
       await expect(page.locator(panel)).toHaveCSS("border-radius", "14px");
     }
@@ -94,7 +111,38 @@ test("珊瑚水族馆实时绘制，失焦和减少动态时停帧", async ({
     const { useSkinsStore } = await import("/src/stores/skins.ts");
     await useSkinsStore.getState().restoreDefault();
   });
-  await expect(layer).toHaveCount(0);
+  await expect(sandbox).toHaveCount(0);
+});
+
+test("深浅主题下透明场景不会遮白水族馆壁纸", async ({ page }) => {
+  const sandbox = page.getByTestId("skin-scene-sandbox");
+  const canvas = sandbox
+    .contentFrame()
+    .frameLocator("iframe")
+    .locator("canvas");
+  await expect(canvas).toBeVisible();
+  // Isolate the two transparent frames from their actual artwork and the UI.
+  // Canvas pixel reads alone miss the browser's opaque iframe backing color.
+  await canvas.evaluate((el) => {
+    el.style.visibility = "hidden";
+  });
+  await page.addStyleTag({
+    content: ".shell-body, .titlebar { visibility: hidden; }",
+  });
+  const capture = () =>
+    page.screenshot({ clip: { x: 380, y: 260, width: 220, height: 150 } });
+  for (const theme of ["dark", "light"]) {
+    await switchTheme(page, theme);
+    await expect(sandbox).toBeVisible();
+    const throughFrames = await capture();
+    await sandbox.evaluate((el) => {
+      el.style.visibility = "hidden";
+    });
+    expect(throughFrames.equals(await capture())).toBe(true);
+    await sandbox.evaluate((el) => {
+      el.style.visibility = "";
+    });
+  }
 });
 
 test("仅水族馆运行中的会话显示游鱼，减少动态时停游", async ({ page }) => {
@@ -119,14 +167,15 @@ test("仅水族馆运行中的会话显示游鱼，减少动态时停游", async
   await setStatus("running");
   const fish = row.locator('.task-row-status-dot[data-kind="running"] > span');
   await expect(row.getByRole("img", { name: "运行中" })).toBeVisible();
-  await expect(fish).toHaveCSS("animation-name", "reef-swim");
+  const icon = fish.locator("svg");
+  await expect(icon).toHaveCSS("animation-name", "coral-status-swim");
   const tail = () =>
-    fish.evaluate((el) => getComputedStyle(el, "::before").transform);
+    icon.locator(".fish-tail").evaluate((el) => getComputedStyle(el).transform);
   const initial = await tail();
   await expect.poll(tail).not.toBe(initial);
   expect((await title.boundingBox())!.x).toBe(left);
   await page.emulateMedia({ reducedMotion: "reduce" });
-  await expect(fish).toHaveCSS("animation-name", "none");
+  await expect(icon).toHaveCSS("animation-name", "none");
   expect(await tail()).toBe("none");
   expect(
     await fish.evaluate((el) => el.getAnimations({ subtree: true }).length),
