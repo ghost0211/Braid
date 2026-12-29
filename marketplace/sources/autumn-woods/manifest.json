@@ -3,7 +3,7 @@
   "id": "autumn-woods",
   "name": "Autumn Woods",
   "author": "Amber Trail",
-  "version": "2.0.0",
+  "version": "2.1.0",
   "description": "Maple-red forest slopes mirrored in a quiet autumn lake, with warm lantern-like highlights and falling leaves.",
   "tags": [
     "dark",
@@ -146,10 +146,17 @@
     "appLogo": "assets/icons/maple.svg",
     "navNewChat": "assets/icons/maple-plus.svg",
     "composerSend": "assets/icons/autumn-send.svg",
-    "emptyStateEmblem": "assets/icons/maple.svg"
+    "emptyStateEmblem": "assets/icons/maple.svg",
+    "statusRunning": "assets/icons/status-running.svg",
+    "statusStarting": "assets/icons/status-starting.svg",
+    "statusApproval": "assets/icons/status-approval.svg",
+    "statusUnread": "assets/icons/status-unread.svg",
+    "statusIdle": "assets/icons/status-idle.svg",
+    "statusFailed": "assets/icons/status-failed.svg"
   },
   "iconStrokeWidth": 1.8,
   "customCssPath": null,
+  "effectsCssPath": "effects.css",
   "effects": {
     "runningEffect": "wave",
     "dockStyle": "pill",

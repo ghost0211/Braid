@@ -55,7 +55,7 @@ const notLoggedInProvider: ProviderInfo = {
   id: "claude",
   displayName: "Claude Code",
   status: "notLoggedIn",
-  statusDetail: "请在终端运行 `claude login`",
+  statusDetail: "请在终端运行 `claude auth login`",
 };
 
 let unbindAppearance: (() => void) | undefined;
@@ -185,7 +185,7 @@ test("completes three-step onboarding in mock mode and does not reappear after r
   await waitFor(() => expect(probeSpy).toHaveBeenCalledWith("agy"));
   expect(screen.getByText("第 1 步：检测本地 Provider")).toBeTruthy();
   expect(screen.getByText("Claude Code")).toBeTruthy();
-  expect(await screen.findByText("claude login")).toBeTruthy();
+  expect(await screen.findByText("claude auth login")).toBeTruthy();
 
   const claudeRow = document.querySelector<HTMLElement>(
     '[data-provider-id="claude"]',
@@ -196,7 +196,9 @@ test("completes three-step onboarding in mock mode and does not reappear after r
       name: "复制登录命令",
     }),
   );
-  await waitFor(() => expect(writeText).toHaveBeenCalledWith("claude login"));
+  await waitFor(() =>
+    expect(writeText).toHaveBeenCalledWith("claude auth login"),
+  );
 
   fireEvent.click(screen.getByRole("button", { name: "下一步" }));
 

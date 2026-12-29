@@ -3,7 +3,7 @@
   "id": "parisian-morning",
   "name": "Parisian Morning",
   "author": "Boulevard Atelier",
-  "version": "2.0.0",
+  "version": "2.1.0",
   "description": "Sunlit cream-stone boulevard with striped café awnings, plane trees, zinc rooftops, and soft blue-hour evenings.",
   "tags": [
     "dark",
@@ -144,10 +144,17 @@
     "appLogo": "assets/icons/awning.svg",
     "navNewChat": "assets/icons/metro.svg",
     "composerSend": "assets/icons/boulevard-send.svg",
-    "emptyStateEmblem": "assets/icons/awning.svg"
+    "emptyStateEmblem": "assets/icons/awning.svg",
+    "statusRunning": "assets/icons/status-running.svg",
+    "statusStarting": "assets/icons/status-starting.svg",
+    "statusApproval": "assets/icons/status-approval.svg",
+    "statusUnread": "assets/icons/status-unread.svg",
+    "statusIdle": "assets/icons/status-idle.svg",
+    "statusFailed": "assets/icons/status-failed.svg"
   },
   "iconStrokeWidth": 1.8,
   "customCssPath": null,
+  "effectsCssPath": "effects.css",
   "effects": {
     "runningEffect": "pulse",
     "dockStyle": "pill",

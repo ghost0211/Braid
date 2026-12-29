@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" fill="none">
+  <path d="M4.5 2.5H2.5v11h2M11.5 2.5h2v11h-2" stroke="currentColor" stroke-width="1.4" stroke-linecap="square"/>
+  <rect x="7.1" y="4.2" width="1.8" height="4.6" fill="currentColor">
+    <animate attributeName="opacity" values="1;0.35;1" dur="1s" repeatCount="indefinite"/>
+  </rect>
+  <rect x="7.1" y="10.2" width="1.8" height="1.8" fill="currentColor">
+    <animate attributeName="opacity" values="1;0.35;1" dur="1s" repeatCount="indefinite"/>
+  </rect>
+</svg>

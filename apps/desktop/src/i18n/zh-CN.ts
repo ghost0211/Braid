@@ -4,6 +4,7 @@ export const zhCN = {
   "common.saving": "保存中…",
   "common.cancel": "取消",
   "common.close": "关闭",
+  "common.done": "完成",
   "common.back": "返回",
   "common.delete": "删除",
   "common.deleting": "删除中…",
@@ -564,7 +565,7 @@ export const zhCN = {
   "settings.providers.guide.agyInstall":
     "请先安装 Antigravity CLI 并确认 agy 在 PATH 中可用。",
   "settings.providers.guide.agyLogin":
-    "请在终端运行 agy 完成交互登录，然后点击重新检测。",
+    "请在终端运行 agy login 完成交互登录，然后点击重新检测。",
   "settings.providers.guide.codexInstall":
     "请先安装 OpenAI Codex CLI 并确认 codex 在 PATH 中可用。",
   "settings.providers.guide.codexLogin":
@@ -572,7 +573,7 @@ export const zhCN = {
   "settings.providers.guide.claudeInstall":
     "请先安装 Claude Code CLI 并确认 claude 在 PATH 中可用。",
   "settings.providers.guide.claudeLogin":
-    "请在终端运行 claude login 完成登录，然后点击重新检测。",
+    "请在终端运行 claude auth login 完成登录，然后点击重新检测。",
   "settings.providers.guide.opencodeInstall":
     "请先安装 OpenCode CLI 并确认 opencode 在 PATH 中可用。",
   "settings.providers.guide.opencodeLogin":
@@ -580,7 +581,7 @@ export const zhCN = {
   "settings.providers.guide.piInstall":
     "请先安装 Pi Agent CLI（@earendil-works/pi-coding-agent）并确认 pi 在 PATH 中可用。",
   "settings.providers.guide.piLogin":
-    "请在终端运行 pi auth 登录提供商或配置对应 API Key 环境变量，然后点击重新检测。",
+    "请在终端运行 pi auth login 登录提供商或配置对应 API Key 环境变量，然后点击重新检测。",
   "settings.providers.guide.kimiInstall":
     "请先安装 Kimi Code CLI（@moonshot-ai/kimi-code），例如在 PowerShell 运行 npm i -g @moonshot-ai/kimi-code 或使用 winget 安装（Windows 需先准备好 Git Bash），并确认 kimi 在 PATH 中可用。",
   "settings.providers.guide.kimiLogin":
@@ -1976,6 +1977,12 @@ export const zhCN = {
   "conversation.timeline.turnOf": "第 {current} / {total} 轮",
   "conversation.timeline.rangeTurns": "{range} · {count} 轮",
   "conversation.timeline.splitTitle": "{title} · 第 {range} 轮",
+  "conversation.timeline.clusterTitle": "{start} – {end}",
+  "conversation.timeline.clusterTurns": "{title} · {groups} 组 · {count} 轮",
+  "conversation.timeline.clusterSummary": "{groups} 组 · 共 {count} 轮",
+  "conversation.timeline.clusterRegionAria": "{title}的分组与对话轮次",
+  "conversation.timeline.clusterGroupsAria": "分段分组列表",
+  "conversation.timeline.groupCountBadge": "{count} 轮",
   "conversation.timeline.image": "图片",
   "conversation.timeline.emptyMessage": "空消息",
   "conversation.subagent.badge": "子代理",
@@ -3164,6 +3171,174 @@ export const zhCN = {
   "settings.providers.enableHostNow": "立即启用主机",
   "settings.providers.dismissResult": "关闭连接测试结果",
   "settings.providers.sshDetectedNone": "未检测到内置 Agent",
+  "settings.providers.auth.loginAction": "登录",
+  "settings.providers.auth.reloginAction": "重新登录",
+  "settings.providers.auth.logoutAction": "退出登录",
+  "settings.providers.auth.loginAria": "登录 {name}",
+  "settings.providers.auth.logoutAria": "退出登录 {name}",
+  "settings.providers.auth.loginTitle": "登录 {name}",
+  "settings.providers.auth.logoutTitle": "退出登录 {name}",
+  "settings.providers.auth.loginDesc":
+    "认证全程由官方 CLI 自行完成，Braid 不读取、不存储任何凭据文件。",
+  "settings.providers.auth.logoutDesc":
+    "调用官方 CLI 清除已保存的登录态并释放该 Agent 的空闲连接池。",
+  "settings.providers.auth.loadingInfo": "正在加载认证方式…",
+  "settings.providers.auth.startingLogin": "正在启动官方登录流程…",
+  "settings.providers.auth.unsupportedLogin":
+    "此 Provider 暂不支持内置登录流程，请在终端按对应文档完成认证。",
+  "settings.providers.auth.unsupportedLogout":
+    "此 Provider 的 CLI 暂不提供非交互退出登录命令，请手动在终端退出。",
+  "settings.providers.auth.methodAria": "选择登录方式",
+  "settings.providers.auth.methodBrowser": "浏览器 OAuth",
+  "settings.providers.auth.methodDeviceCode": "设备码登录",
+  "settings.providers.auth.methodTerminal": "内嵌终端登录",
+  "settings.providers.auth.waitingBrowser":
+    "已在系统浏览器中打开授权页面，完成登录后此处将自动刷新状态…",
+  "settings.providers.auth.openBrowser": "重新打开浏览器",
+  "settings.providers.auth.copyUrl": "复制登录链接",
+  "settings.providers.auth.urlCopied": "已复制登录链接",
+  "settings.providers.auth.waitingDeviceCode":
+    "请打开验证页面并输入下方一次性设备码，完成后将自动同步状态…",
+  "settings.providers.auth.copyCode": "复制设备码",
+  "settings.providers.auth.codeCopied": "已复制设备码",
+  "settings.providers.auth.openVerificationPage": "打开验证页面",
+  "settings.providers.auth.openDetectedUrl": "打开登录链接",
+  "settings.providers.auth.ptyWaiting": "正在等待 CLI 输出…",
+  "settings.providers.auth.openExternalTerminal": "在外部终端打开",
+  "settings.providers.auth.openedExternalTerminal": "已在系统终端打开登录命令",
+  "settings.providers.auth.targetLabel": "选择要登录的模型供应方（Pi）",
+  "settings.providers.auth.logoutTargetLabel":
+    "选择要退出登录的模型供应方（Pi）",
+  "settings.providers.auth.targetPlaceholder":
+    "例如 anthropic、openai、deepseek",
+  "settings.providers.auth.startLogin": "开始登录",
+  "settings.providers.auth.loginSuccess": "登录已完成，状态与模型列表已刷新。",
+  "settings.providers.auth.loginSuccessToast": "登录成功，已刷新可用状态",
+  "settings.providers.auth.loginFailed": "登录未完成，请重试或改用外部终端。",
+  "settings.providers.auth.logoutWarning":
+    "将调用官方 CLI 退出 {name} 的当前登录账号。若该 Agent 有运行中的会话，请先等待结束或停止。",
+  "settings.providers.auth.confirmLogout": "确认退出登录",
+  "settings.providers.auth.loggingOut": "正在退出…",
+  "settings.providers.auth.logoutSuccessToast": "已退出 {name} 登录",
+  "settings.providers.endpoints.heading": "第三方模型 / 兼容网关",
+  "settings.providers.endpoints.officialBadge": "官方账号",
+  "settings.providers.endpoints.activeBadge": "网关 · {name}",
+  "settings.providers.endpoints.modeAria": "选择模型来源",
+  "settings.providers.endpoints.modeOfficial": "官方账号",
+  "settings.providers.endpoints.modeThirdParty": "第三方网关",
+  "settings.providers.endpoints.claudeHint":
+    "按进程动态注入 ANTHROPIC_BASE_URL 与认证变量，不改动本机 ~/.claude 凭据；API Key 保存在系统密钥链或引用环境变量，绝不写入数据库。",
+  "settings.providers.endpoints.codexHint":
+    "按进程级 -c model_provider=... 参数动态生效，不修改 ~/.codex/config.toml。Codex 0.173+ 要求网关支持 OpenAI Responses API（/v1/responses）。",
+  "settings.providers.endpoints.listAria": "已保存的第三方网关方案",
+  "settings.providers.endpoints.inUse": "使用中",
+  "settings.providers.endpoints.credNone": "无需密钥",
+  "settings.providers.endpoints.credEnvUnset": "未填变量名",
+  "settings.providers.endpoints.credKeychainSet": "密钥链已保存",
+  "settings.providers.endpoints.credKeychainMissing": "未设密钥",
+  "settings.providers.endpoints.editAria": "编辑网关 {name}",
+  "settings.providers.endpoints.deleteAria": "删除网关 {name}",
+  "settings.providers.endpoints.addProfile": "添加网关方案",
+  "settings.providers.endpoints.editorAddTitle": "新建第三方网关方案",
+  "settings.providers.endpoints.editorEditTitle": "编辑网关：{name}",
+  "settings.providers.endpoints.presetsLabel": "快捷预设模板",
+  "settings.providers.endpoints.nameLabel": "方案名称",
+  "settings.providers.endpoints.namePlaceholder":
+    "例如 DeepSeek 官方 / 公司中转网关",
+  "settings.providers.endpoints.baseUrlLabel": "网关地址 (Base URL)",
+  "settings.providers.endpoints.keySourceLabel": "API Key 来源",
+  "settings.providers.endpoints.keySourceKeychain": "系统密钥链（推荐）",
+  "settings.providers.endpoints.keySourceEnvVar": "环境变量引用",
+  "settings.providers.endpoints.keySourceNone": "无需密钥",
+  "settings.providers.endpoints.remoteKeyNotice":
+    "远端 SSH 主机默认通过远端环境变量读取密钥，避免经 SSH 命令行传输明文密钥。",
+  "settings.providers.endpoints.apiKeyLabel": "API Key",
+  "settings.providers.endpoints.keyInputPlaceholder":
+    "输入 API Key（仅写入系统密钥链）",
+  "settings.providers.endpoints.keyStoredPlaceholder":
+    "已安全保存在系统密钥链，输入新值可替换",
+  "settings.providers.endpoints.saveKey": "存入密钥链",
+  "settings.providers.endpoints.clearKey": "清除密钥",
+  "settings.providers.endpoints.keychainStoredNote":
+    "密钥已保存在操作系统密钥链中，不会写入 braid.db，也不会在界面回显。",
+  "settings.providers.endpoints.keychainSecurityNote":
+    "保存方案时将自动把上方 API Key 写入系统密钥链（Windows 凭据管理器 / macOS 钥匙串 / Linux 密钥环），绝不落盘到数据库。",
+  "settings.providers.endpoints.envVarLabel": "环境变量名",
+  "settings.providers.endpoints.envDetected": "本机已检测到",
+  "settings.providers.endpoints.envNotDetected": "本机未检测到",
+  "settings.providers.endpoints.envVarLocalNote":
+    "运行时从本机该环境变量读取密钥，请确保启动 Braid 前已在系统环境中设置。",
+  "settings.providers.endpoints.envVarRemoteNote":
+    "运行时由远端 SSH Shell 直接读取远端主机的该环境变量（例如 ~/.bashrc / ~/.profile 中的 export）。",
+  "settings.providers.endpoints.authHeaderLabel": "认证环境变量",
+  "settings.providers.endpoints.disableTrafficLabel": "禁用非必要官方流量",
+  "settings.providers.endpoints.disableTrafficDesc":
+    "注入 CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1，避免第三方网关场景下连接 Anthropic 遥测/更新端点。",
+  "settings.providers.endpoints.defaultModelLabel": "默认模型 ID",
+  "settings.providers.endpoints.addModelLabel": "添加可选模型",
+  "settings.providers.endpoints.addModelPlaceholder": "输入模型 ID 后回车",
+  "settings.providers.endpoints.addModelBtn": "添加",
+  "settings.providers.endpoints.setDefaultModelTitle": "点击设为默认模型",
+  "settings.providers.endpoints.removeModelAria": "移除模型 {model}",
+  "settings.providers.endpoints.mappingToggle":
+    "Claude 别名映射（Sonnet / Opus / Haiku，可选）",
+  "settings.providers.endpoints.testAndFetch": "测试连接并拉取模型",
+  "settings.providers.endpoints.testing": "正在测试…",
+  "settings.providers.endpoints.discoveredLabel":
+    "发现 {count} 个模型（点击加入/移出）：",
+  "settings.providers.endpoints.importModels": "一键导入前 12 个",
+  "settings.providers.endpoints.saveOnly": "仅保存",
+  "settings.providers.endpoints.saveAndActivate": "保存并启用",
+  "settings.providers.endpoints.keyEmpty": "请输入 API Key。",
+  "settings.providers.endpoints.keySaved": "API Key 已安全存入系统密钥链",
+  "settings.providers.endpoints.keyCleared":
+    "已从系统密钥链清除该端点的 API Key",
+  "settings.providers.endpoints.baseUrlRequired": "请先填写网关 Base URL。",
+  "settings.providers.endpoints.baseUrlInvalid":
+    "请输入合法的 http:// 或 https:// 网关地址。",
+  "settings.providers.endpoints.envVarInvalid":
+    "环境变量名仅支持字母、数字与下划线，且不能以数字开头。",
+  "settings.providers.endpoints.switchedOfficial":
+    "已切回官方账号模式，状态与模型已刷新",
+  "settings.providers.endpoints.switchedEndpoint":
+    "已切换至第三方网关「{name}」",
+  "settings.providers.endpoints.savedToast": "已保存网关方案「{name}」",
+  "settings.providers.endpoints.savedAndActivated":
+    "已保存并启用第三方网关「{name}」",
+  "settings.providers.endpoints.deletedToast": "已删除网关方案「{name}」",
+  "settings.providers.endpoints.mapSonnet": "Sonnet 映射",
+  "settings.providers.endpoints.mapOpus": "Opus 映射",
+  "settings.providers.endpoints.mapHaiku": "Haiku 映射",
+  "settings.providers.endpoints.preset.deepseekLabel": "DeepSeek",
+  "settings.providers.endpoints.preset.deepseekName": "DeepSeek 官方",
+  "settings.providers.endpoints.preset.deepseekResponsesName":
+    "DeepSeek / Responses 网关",
+  "settings.providers.endpoints.preset.glmLabel": "智谱 GLM",
+  "settings.providers.endpoints.preset.glmName": "智谱 GLM",
+  "settings.providers.endpoints.preset.kimiLabel": "Kimi",
+  "settings.providers.endpoints.preset.kimiName": "月之暗面 Kimi",
+  "settings.providers.endpoints.preset.minimaxLabel": "MiniMax",
+  "settings.providers.endpoints.preset.minimaxName": "MiniMax",
+  "settings.providers.endpoints.preset.openrouterLabel": "OpenRouter",
+  "settings.providers.endpoints.preset.openrouterName": "OpenRouter",
+  "settings.providers.endpoints.preset.openrouterResponsesName":
+    "OpenRouter (Responses)",
+  "settings.providers.endpoints.preset.dashscopeLabel": "阿里云百炼",
+  "settings.providers.endpoints.preset.dashscopeName": "阿里云百炼 (DashScope)",
+  "settings.providers.endpoints.preset.siliconflowLabel": "硅基流动",
+  "settings.providers.endpoints.preset.siliconflowName":
+    "硅基流动 (SiliconFlow)",
+  "settings.providers.endpoints.preset.ollamaLabel": "Ollama 本地",
+  "settings.providers.endpoints.preset.ollamaName": "Ollama 本地模型",
+  "settings.providers.endpoints.preset.lmstudioLabel": "LM Studio",
+  "settings.providers.endpoints.preset.lmstudioName": "LM Studio 本地",
+  "settings.providers.endpoints.preset.customLabel": "自定义网关",
+  "settings.providers.endpoints.preset.customClaudeName":
+    "自定义 Anthropic 网关",
+  "settings.providers.endpoints.preset.customCodexName":
+    "自定义 OpenAI 兼容网关",
+  "composer.slash.loginDesc": "登录或切换当前 Agent 账号",
+  "composer.slash.logoutDesc": "退出当前 Agent 登录账号",
 
   // WP-101: Embedded browser preview panel
   "preview.command.open": "打开浏览器预览",
@@ -4045,6 +4220,11 @@ export const zhCN = {
   "skins.studio.iconSlot.composerSend": "输入框：发送按钮",
   "skins.studio.iconSlot.emptyStateEmblem": "空状态徽标",
   "skins.studio.iconSlot.statusRunning": "运行状态指示器",
+  "skins.studio.iconSlot.statusIdle": "空闲状态指示器",
+  "skins.studio.iconSlot.statusStarting": "启动中状态指示器",
+  "skins.studio.iconSlot.statusApproval": "待审批状态指示器",
+  "skins.studio.iconSlot.statusFailed": "失败状态指示器",
+  "skins.studio.iconSlot.statusUnread": "未读完成状态指示器",
   "skins.studio.iconSlot.navThemeToggle": "Dock：主题切换",
   "skins.studio.iconSlot.navQuota": "Dock：账户额度",
   "skins.studio.iconSlot.folderClosed": "文件夹：收起",
@@ -4109,6 +4289,27 @@ export const zhCN = {
     "可与静态壁纸叠层共存；窗口失焦或系统减弱动态效果时自动暂停。",
   "skins.studio.effects.motionIntensity": "动态背景强度",
   "skins.studio.effects.motionSpeed": "动态背景速度",
+  "skins.studio.sceneLayers.title": "声明式动态图层（sceneLayers）",
+  "skins.studio.sceneLayers.hint":
+    "纯 JSON + 图片/SVG 声明贴合壁纸坐标的 GPU 动画图层（支持 rotate / sway / bob / drift / orbit / pulse、多边形裁剪 clipPolygon、同步组 syncGroup 与运行态加速），无需改动主程序。",
+  "skins.studio.sceneLayers.uploadAsset": "上传图层素材",
+  "skins.studio.sceneLayers.aspectRatioLabel":
+    "壁纸原图宽高比（可选，如 1.7778）",
+  "skins.studio.sceneLayers.label": "sceneLayers JSON 数组",
+  "skins.studio.sceneLayers.placeholder":
+    '[\n  {\n    "id": "sails",\n    "asset": "assets/scene/sails.png",\n    "x": 0.7835, "y": 0.3666, "width": 0.4187,\n    "motion": { "kind": "rotate", "periodMs": 20000, "runningSpeedMultiplier": 1.8 }\n  }\n]',
+  "skins.studio.sceneLayers.valid": "已校验 {count} 个声明式动态图层",
+  "skins.studio.sceneSandbox.title": "零权限沙箱程序化场景（scene/index.html）",
+  "skins.studio.sceneSandbox.hint":
+    "面向鱼群/水母/粒子/WebGL 等复杂程序化背景（≤256 KiB）：仅运行于无同源权限、禁网 CSP、不可交互的隔离 iframe 中，宿主单向推送 theme / tokens / runningCount / pointer。",
+  "skins.studio.sceneSandbox.uploadHtml": "上传 HTML 场景",
+  "skins.studio.sceneSandbox.fpsCapLabel": "帧率上限提示（10–60 FPS）",
+  "skins.studio.sceneSandbox.pointerLabel":
+    "向场景转发鼠标位置（仅归一化坐标）",
+  "skins.studio.sceneSandbox.htmlLabel": "scene/index.html 源码",
+  "skins.studio.sceneSandbox.placeholder":
+    '<canvas id="c"></canvas>\n<script>\nwindow.BraidScene.onState((s) => { /* 根据 s.theme / s.runningCount / s.paused 绘制 */ });\n</script>',
+  "skins.studio.sceneSandbox.valid": "沙箱 HTML 静态安全校验通过",
   "skins.studio.icons.formatHint":
     "支持 SVG / PNG / WebP / GIF（光栅单图 <= 8 MiB，SVG <= 512 KiB）；GIF 需具备合法 GIF87a/GIF89a 文件头。",
   "skins.studio.error.invalidGif":
@@ -4116,6 +4317,14 @@ export const zhCN = {
   "skins.studio.error.invalidVideo":
     "文件「{name}」不是有效的 WebM / MP4 视频（缺少合法 EBML 或 ftyp 文件头）。",
   "skins.studio.error.packageTooLarge": "皮肤包体总大小超过 25 MiB 上限。",
+  "skins.badge.effectsCss": "安全动效 CSS",
+  "skins.badge.sceneSandbox": "沙箱场景",
+  "skins.studio.effectsCss.label": "安全动效 effects.css（默认自动生效）",
+  "skins.studio.effectsCss.hint":
+    "面向会话状态动画、项目运行动效与输入框光效的白名单 CSS（≤64 KiB）：仅允许 @keyframes、安全 @media、公开皮肤钩子选择器（如 .task-row-status-dot、.ui-status、.sidebar-project-row、.prompt-editor）及视觉动效属性，市场安装即自动生效。",
+  "skins.studio.effectsCss.placeholder":
+    '/* 示例：自定义会话运行态动画（无需改动主程序） */\n.task-row-status-dot[data-kind="running"] > span {\n  animation: my-pulse 1.4s ease-in-out infinite;\n}\n@keyframes my-pulse {\n  0%, 100% { transform: scale(1); opacity: 0.85; }\n  50% { transform: scale(1.25); opacity: 1; }\n}',
+  "skins.studio.effectsCss.valid": "安全动效白名单校验通过（默认自动生效）",
   "skins.studio.css.label": "受控 custom.css（可选）",
   "skins.studio.css.hint":
     '仅允许包内 url("asset://assets/...") 引用；严禁 @import、http(s):// 外链、expression()、data: 与脚本协议。需开启外观页「允许加载皮肤自定义 CSS」开关后才会在应用常态下生效。',
@@ -4126,6 +4335,10 @@ export const zhCN = {
     "检测到禁止的 @import 规则（{detail}）",
   "skins.studio.css.issue.forbiddenAtRule":
     "检测到禁止的 CSS @ 规则（{detail}）",
+  "skins.studio.css.issue.forbiddenSelector":
+    "检测到禁止或越界的选择器（{detail}）",
+  "skins.studio.css.issue.forbiddenProperty":
+    "检测到不允许的 CSS 属性或属性值（{detail}）",
   "skins.studio.css.issue.forbiddenExternalUrl":
     "检测到禁止的外链或非 asset:// URL（{detail}）",
   "skins.studio.css.issue.forbiddenExpression":
@@ -4148,6 +4361,8 @@ export const zhCN = {
     "文件「{name}」超出大小限制（最大 {limit}）。",
   "skins.studio.error.unsupportedFile": "文件「{name}」格式不受支持。",
   "skins.studio.error.cssUnsafe": "请先修复高级 CSS 中的静态安全告警后再保存。",
+  "skins.studio.error.tooManySceneLayers":
+    "动效图层数量已达上限（最多 {limit} 层）。",
   "skins.studio.action.cancel": "取消",
   "skins.studio.action.export": "导出 .braid-skin",
   "skins.studio.action.saveApply": "保存并应用",

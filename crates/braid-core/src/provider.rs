@@ -73,6 +73,19 @@ pub trait Provider: Send + Sync {
     /// Releases pooled processes after the core has closed the provider's idle sessions.
     async fn drain_for_update(&self) {}
 
+    /// Returns a non-secret label describing the active authentication source
+    /// (e.g. `"ChatGPT · Plus"`, `"Claude 订阅"`, `"第三方兼容网关"`), derived solely
+    /// from the latest probe metadata without ever reading credential files.
+    fn auth_source(&self) -> Option<String> {
+        None
+    }
+
+    /// Runs the CLI's official logout flow (optionally targeting a sub-provider such as Pi's
+    /// `<provider>` slug) without touching credential files directly.
+    async fn logout_cli(&self, _target: Option<&str>) -> Result<Option<String>> {
+        Err(BraidError::not_implemented("provider logout"))
+    }
+
     /// Reverts immediately before a zero-based turn when native history aligns with local turns.
     async fn revert_thread_to_turn_index(
         &self,

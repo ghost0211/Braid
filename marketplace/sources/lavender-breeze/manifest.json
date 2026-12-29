@@ -3,7 +3,7 @@
   "id": "lavender-breeze",
   "name": "Lavender Breeze",
   "author": "Provence Atelier",
-  "version": "2.0.0",
+  "version": "2.1.0",
   "description": "Rolling lavender fields under a pastel sky with a distant windmill, drifting pollen motes, and soft lilac glass.",
   "tags": [
     "dark",
@@ -146,10 +146,17 @@
     "appLogo": "assets/icons/lavender.svg",
     "navNewChat": "assets/icons/lavender-plus.svg",
     "composerSend": "assets/icons/butterfly-send.svg",
-    "emptyStateEmblem": "assets/icons/lavender.svg"
+    "emptyStateEmblem": "assets/icons/lavender.svg",
+    "statusRunning": "assets/icons/status-running.svg",
+    "statusStarting": "assets/icons/status-starting.svg",
+    "statusApproval": "assets/icons/status-approval.svg",
+    "statusUnread": "assets/icons/status-unread.svg",
+    "statusIdle": "assets/icons/status-idle.svg",
+    "statusFailed": "assets/icons/status-failed.svg"
   },
   "iconStrokeWidth": 1.7,
   "customCssPath": null,
+  "effectsCssPath": "effects.css",
   "effects": {
     "runningEffect": "pulse",
     "dockStyle": "floating",

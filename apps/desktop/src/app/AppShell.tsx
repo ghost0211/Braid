@@ -35,6 +35,7 @@ import { Composer, NewTaskView } from "../features/composer";
 import { ConversationHeader, ConversationView } from "../features/conversation";
 import { ImportSessionsDialog } from "../features/import-sessions/ImportSessionsDialog";
 import { PlanPanel } from "../features/plan";
+import { ProviderAuthDialog } from "../features/settings/ProviderAuthDialog";
 import { SettingsNav } from "../features/settings/SettingsNav";
 import { Sidebar } from "../features/sidebar";
 import { SkinDynamicBackdrop } from "../features/skins/SkinDynamicBackdrop";
@@ -1065,6 +1066,7 @@ export function AppShell({ ipc }: { ipc: "tauri" | "mock" }) {
         </div>
       </div>
       <ImportSessionsDialog />
+      <ProviderAuthDialog />
       {scheduleDialogOpen && (
         <Suspense fallback={null}>
           <ScheduleFormDialog />

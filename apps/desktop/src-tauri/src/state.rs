@@ -5,7 +5,7 @@ use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::{Duration, SystemTime};
 
 use braid_acp::{
@@ -17,11 +17,25 @@ use braid_acp::{
 use braid_core::BraidCore;
 use braid_core::error::{BraidError, Result};
 use braid_core::provider::Provider;
+#[cfg(test)]
+use braid_core::provider_endpoints::MemorySecretStore;
+#[cfg(not(test))]
+use braid_core::provider_endpoints::OsKeyringSecretStore;
+use braid_core::provider_endpoints::{
+    CODE_INVALID_ENDPOINT, EndpointSecretStore, active_endpoint, delete_endpoint_secret,
+    query_endpoint_secret_statuses, sanitize_provider_endpoints, save_endpoint_secret,
+    supports_third_party_endpoints, synthesize_claude_endpoint, synthesize_codex_endpoint,
+    test_provider_endpoint_with_origin_guard, validate_endpoint_id,
+};
 use braid_core::ssh::{Ssh, map_ssh_error};
 use braid_git::Git;
 use braid_protocol::{
     CustomAcpProviderConfig, DiagnosticsDirTarget, DiagnosticsPaths, GatewayBindMode,
-    GatewayDevicePlatform, LocalMcpStatus, ProviderConfig, ProviderEnvEntry, ProviderProcessMode,
+    GatewayDevicePlatform, LocalMcpStatus, ProviderAuthInfo, ProviderAuthLoginEvent,
+    ProviderAuthLoginMethod, ProviderAuthLoginStartResult, ProviderAuthLogoutResult,
+    ProviderConfig, ProviderEndpointKeySource, ProviderEndpointProfile,
+    ProviderEndpointSecretStatus, ProviderEndpointTestRequest, ProviderEndpointTestResult,
+    ProviderEndpointWireApi, ProviderEnvEntry, ProviderProcessMode, ProviderStatus,
     ProviderUpdateResult, RemoteGatewayConfig, RemoteGatewayDevice, RemoteGatewayPairingTicket,
     RemoteGatewayStatus, SshHostConfig,
 };
@@ -43,7 +57,7 @@ use braid_provider_opencode::{
 use braid_provider_pi::{
     PROVIDER_ID as PI_PROVIDER_ID, PiConfig, PiProvider, pi_provider_with_config,
 };
-use braid_pty::PtyManager;
+use braid_pty::{PtyCommandSpec, PtyManager};
 use braid_server::{
     BindMode, DevicePlatform, GatewayConfig, GatewayError, GatewayRuntimeStatus,
     PairedDeviceSummary, RemoteGateway,
@@ -77,10 +91,25 @@ pub(crate) struct AppState {
     ssh_providers: Mutex<HashMap<String, RemoteProviders>>,
     custom_acp_providers: Mutex<HashMap<String, Arc<GenericAcpProvider>>>,
     pty: PtyManager,
+    secret_store: Arc<dyn EndpointSecretStore>,
+    auth_sessions: Arc<Mutex<HashMap<String, ActiveAuthSession>>>,
+    auth_in_flight: Arc<Mutex<HashSet<String>>>,
+    auth_session_seq: AtomicU64,
     gateway: Arc<RemoteGateway>,
     gateway_control: Mutex<()>,
     shutdown_started: AtomicBool,
     shutdown_completed: AtomicBool,
+}
+
+struct ActiveAuthSession {
+    provider_id: String,
+    kind: ActiveAuthSessionKind,
+}
+
+enum ActiveAuthSessionKind {
+    CodexNative(braid_provider_codex::auth::CodexNativeLoginCancel),
+    PtyStarting { exited: bool },
+    Pty(String),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -155,18 +184,23 @@ struct RemoteProviders {
     pi: Arc<PiProvider>,
 }
 
+struct RemoteProviderConfigs<'a> {
+    agy: &'a ProviderConfig,
+    codex: &'a ProviderConfig,
+    claude: &'a ProviderConfig,
+    opencode: &'a ProviderConfig,
+    pi: &'a ProviderConfig,
+}
+
 impl RemoteProviders {
-    fn register(
+    async fn register(
         core: &BraidCore,
         host: &SshHostConfig,
-        agy_config: &ProviderConfig,
-        codex_config: &ProviderConfig,
-        claude_config: &ProviderConfig,
-        opencode_config: &ProviderConfig,
-        pi_config: &ProviderConfig,
+        configs: RemoteProviderConfigs<'_>,
+        secret_store: &Arc<dyn EndpointSecretStore>,
     ) -> Result<Self> {
         let base_ssh = Ssh::new(host.clone()).map_err(map_ssh_error)?;
-        let agy_ssh = remote_ssh_for_agent(host, RemoteProviderKind::Agy, agy_config)
+        let agy_ssh = remote_ssh_for_agent(host, RemoteProviderKind::Agy, configs.agy)
             .unwrap_or_else(|error| {
                 warn!(
                     host_id = %host.id,
@@ -175,7 +209,7 @@ impl RemoteProviders {
                 );
                 base_ssh.clone()
             });
-        let codex_ssh = remote_ssh_for_agent(host, RemoteProviderKind::Codex, codex_config)
+        let codex_ssh = remote_ssh_for_agent(host, RemoteProviderKind::Codex, configs.codex)
             .unwrap_or_else(|error| {
                 warn!(
                     host_id = %host.id,
@@ -184,7 +218,7 @@ impl RemoteProviders {
                 );
                 base_ssh.clone()
             });
-        let claude_ssh = remote_ssh_for_agent(host, RemoteProviderKind::Claude, claude_config)
+        let claude_ssh = remote_ssh_for_agent(host, RemoteProviderKind::Claude, configs.claude)
             .unwrap_or_else(|error| {
                 warn!(
                     host_id = %host.id,
@@ -193,20 +227,17 @@ impl RemoteProviders {
                 );
                 base_ssh.clone()
             });
-        let opencode_ssh = remote_ssh_for_agent(
-            host,
-            RemoteProviderKind::OpenCode,
-            opencode_config,
-        )
-        .unwrap_or_else(|error| {
-            warn!(
-                host_id = %host.id,
-                %error,
-                "Stored remote opencode executable override is invalid; falling back to SSH host command"
-            );
-            base_ssh.clone()
-        });
-        let pi_ssh = remote_ssh_for_agent(host, RemoteProviderKind::Pi, pi_config)
+        let opencode_ssh =
+            remote_ssh_for_agent(host, RemoteProviderKind::OpenCode, configs.opencode)
+                .unwrap_or_else(|error| {
+                    warn!(
+                        host_id = %host.id,
+                        %error,
+                        "Stored remote opencode executable override is invalid; falling back to SSH host command"
+                    );
+                    base_ssh.clone()
+                });
+        let pi_ssh = remote_ssh_for_agent(host, RemoteProviderKind::Pi, configs.pi)
             .unwrap_or_else(|error| {
                 warn!(
                     host_id = %host.id,
@@ -217,7 +248,7 @@ impl RemoteProviders {
             });
 
         let (agy_cfg, agy_mode) =
-            to_remote_agy_settings(agy_config, agy_ssh, &core.store().paths().logs());
+            to_remote_agy_settings(configs.agy, agy_ssh, &core.store().paths().logs());
         let agy = Arc::new(agy_provider_with_config(
             agy_cfg,
             AcpPoolConfig {
@@ -225,7 +256,14 @@ impl RemoteProviders {
                 ..AcpPoolConfig::default()
             },
         ));
-        let (codex_cfg, codex_mode) = to_remote_codex_settings(codex_config, codex_ssh);
+        let codex_remote_id = format!("ssh:{}:codex", host.id);
+        let (codex_cfg, codex_mode) = resolve_codex_settings(
+            &codex_remote_id,
+            configs.codex,
+            Some(codex_ssh),
+            secret_store,
+        )
+        .await;
         let codex = Arc::new(codex_provider_with_config(
             codex_cfg,
             CodexPoolConfig {
@@ -233,12 +271,18 @@ impl RemoteProviders {
                 ..CodexPoolConfig::default()
             },
         ));
-        let claude = Arc::new(claude_provider_with_config(to_remote_claude_settings(
-            claude_config,
-            claude_ssh,
-        )));
+        let claude_remote_id = format!("ssh:{}:claude", host.id);
+        let claude = Arc::new(claude_provider_with_config(
+            resolve_claude_settings(
+                &claude_remote_id,
+                configs.claude,
+                Some(claude_ssh),
+                secret_store,
+            )
+            .await,
+        ));
         let (opencode_cfg, opencode_mode) =
-            to_remote_opencode_settings(opencode_config, opencode_ssh);
+            to_remote_opencode_settings(configs.opencode, opencode_ssh);
         let opencode = Arc::new(opencode_provider_with_config(
             opencode_cfg,
             AcpPoolConfig {
@@ -247,7 +291,7 @@ impl RemoteProviders {
             },
         ));
         let pi = Arc::new(pi_provider_with_config(to_remote_pi_settings(
-            pi_config, pi_ssh,
+            configs.pi, pi_ssh,
         )));
         core.register_provider(Arc::clone(&agy) as Arc<dyn Provider>);
         core.register_provider(Arc::clone(&codex) as Arc<dyn Provider>);
@@ -264,11 +308,11 @@ impl RemoteProviders {
         };
         providers.apply_enabled(
             core,
-            agy_config.enabled,
-            codex_config.enabled,
-            claude_config.enabled,
-            opencode_config.enabled,
-            pi_config.enabled,
+            configs.agy.enabled,
+            configs.codex.enabled,
+            configs.claude.enabled,
+            configs.opencode.enabled,
+            configs.pi.enabled,
         );
         Ok(providers)
     }
@@ -326,6 +370,11 @@ impl AppState {
             }
         };
 
+        #[cfg(test)]
+        let secret_store: Arc<dyn EndpointSecretStore> = Arc::new(MemorySecretStore::new());
+        #[cfg(not(test))]
+        let secret_store: Arc<dyn EndpointSecretStore> = Arc::new(OsKeyringSecretStore::new());
+
         let agy_config = load_provider_config(&store, AGY_PROVIDER_ID).await?;
         let (flavor_cfg, pool_mode) = to_agy_settings(&agy_config, &paths.logs());
         let pool_cfg = AcpPoolConfig {
@@ -335,7 +384,8 @@ impl AppState {
         let agy_provider = Arc::new(agy_provider_with_config(flavor_cfg, pool_cfg));
 
         let codex_config = load_provider_config(&store, CODEX_PROVIDER_ID).await?;
-        let (codex_cfg, codex_pool_mode) = to_codex_settings(&codex_config);
+        let (codex_cfg, codex_pool_mode) =
+            resolve_codex_settings(CODEX_PROVIDER_ID, &codex_config, None, &secret_store).await;
         let codex_pool_cfg = CodexPoolConfig {
             process_mode: codex_pool_mode,
             ..CodexPoolConfig::default()
@@ -369,9 +419,9 @@ impl AppState {
         )));
 
         let claude_config = load_provider_config(&store, CLAUDE_PROVIDER_ID).await?;
-        let claude_provider = Arc::new(claude_provider_with_config(to_claude_settings(
-            &claude_config,
-        )));
+        let claude_provider = Arc::new(claude_provider_with_config(
+            resolve_claude_settings(CLAUDE_PROVIDER_ID, &claude_config, None, &secret_store).await,
+        ));
 
         let core = Arc::new(BraidCore::with_git(store.clone(), git));
         core.register_provider(Arc::clone(&agy_provider) as Arc<dyn Provider>);
@@ -417,12 +467,17 @@ impl AppState {
             match RemoteProviders::register(
                 &core,
                 &host,
-                &agy_cfg,
-                &codex_cfg,
-                &claude_cfg,
-                &opencode_cfg,
-                &pi_cfg,
-            ) {
+                RemoteProviderConfigs {
+                    agy: &agy_cfg,
+                    codex: &codex_cfg,
+                    claude: &claude_cfg,
+                    opencode: &opencode_cfg,
+                    pi: &pi_cfg,
+                },
+                &secret_store,
+            )
+            .await
+            {
                 Ok(remote) => {
                     ssh_providers.insert(id, remote);
                 }
@@ -554,6 +609,10 @@ impl AppState {
             ssh_providers: Mutex::new(ssh_providers),
             custom_acp_providers: Mutex::new(custom_acp_providers),
             pty: PtyManager::new(),
+            secret_store,
+            auth_sessions: Arc::new(Mutex::new(HashMap::new())),
+            auth_in_flight: Arc::new(Mutex::new(HashSet::new())),
+            auth_session_seq: AtomicU64::new(0),
             gateway,
             gateway_control: Mutex::new(()),
             shutdown_started: AtomicBool::new(false),
@@ -790,12 +849,16 @@ impl AppState {
             let new = RemoteProviders::register(
                 &self.core,
                 &host,
-                &agy_cfg,
-                &codex_cfg,
-                &claude_cfg,
-                &opencode_cfg,
-                &pi_cfg,
-            )?;
+                RemoteProviderConfigs {
+                    agy: &agy_cfg,
+                    codex: &codex_cfg,
+                    claude: &claude_cfg,
+                    opencode: &opencode_cfg,
+                    pi: &pi_cfg,
+                },
+                &self.secret_store,
+            )
+            .await?;
             if let Some(old) = providers.insert(host.id.clone(), new) {
                 old.shutdown().await;
             }
@@ -967,6 +1030,509 @@ impl AppState {
             None
         };
         self.core.provider_update(id).await
+    }
+
+    /// Returns non-secret authentication capabilities and active provenance label for `provider_id`.
+    pub(crate) async fn provider_auth_info(&self, provider_id: &str) -> Result<ProviderAuthInfo> {
+        let id = normalize_provider_id(provider_id)?;
+        let ssh_host = if let Some((host_id, _)) = parse_remote_provider_id(id) {
+            self.core
+                .store()
+                .ssh_hosts()
+                .get(host_id)
+                .await
+                .map_err(ssh_store_error)?
+        } else {
+            None
+        };
+        let auth_source = self.core.provider_auth_source(id);
+        Ok(braid_core::provider_auth::build_provider_auth_info(
+            id,
+            ssh_host.as_ref(),
+            auth_source,
+        ))
+    }
+
+    /// Executes the provider's official logout command and refreshes its status & caches.
+    pub(crate) async fn provider_auth_logout(
+        &self,
+        provider_id: &str,
+        target: Option<String>,
+    ) -> Result<ProviderAuthLogoutResult> {
+        let id = normalize_provider_id(provider_id)?;
+        let is_remote = parse_remote_provider_id(id).is_some()
+            || parse_custom_acp_provider_id(id).is_some_and(|(host, _)| host.is_some());
+        let _route = if is_remote {
+            Some(self.ssh_routing.try_read().map_err(|_| {
+                BraidError::new(BraidError::CONFLICT, "SSH 主机配置正在修改，请稍候。")
+            })?)
+        } else {
+            None
+        };
+        {
+            let sessions = self.auth_sessions.lock().await;
+            if sessions.values().any(|s| s.provider_id == id) {
+                return Err(BraidError::new(
+                    BraidError::CONFLICT,
+                    "当前 Agent 正在执行登录流程，请先取消或等待完成后再退出登录。",
+                ));
+            }
+            let mut in_flight = self.auth_in_flight.lock().await;
+            if !in_flight.insert(id.to_owned()) {
+                return Err(BraidError::new(
+                    BraidError::CONFLICT,
+                    "当前 Agent 正在执行认证操作，请稍候。",
+                ));
+            }
+        }
+        let result = self.core.provider_auth_logout(id, target.as_deref()).await;
+        self.auth_in_flight.lock().await.remove(id);
+        result
+    }
+
+    /// Starts an interactive `/login` flow for `provider_id`, using native Codex RPC
+    /// (`account/login/start`) when available or an embedded interactive PTY otherwise.
+    pub(crate) async fn provider_auth_login_start(
+        &self,
+        provider_id: &str,
+        method: ProviderAuthLoginMethod,
+        target: Option<String>,
+        cols: u16,
+        rows: u16,
+        on_event: Arc<dyn Fn(ProviderAuthLoginEvent) + Send + Sync>,
+    ) -> Result<ProviderAuthLoginStartResult> {
+        let id = normalize_provider_id(provider_id)?.to_owned();
+        let parsed = braid_core::provider_auth::parse_auth_provider(&id).ok_or_else(|| {
+            BraidError::new(
+                BraidError::NOT_IMPLEMENTED,
+                format!("Provider '{id}' 不支持内置登录流程。"),
+            )
+        })?;
+        let is_remote = parsed.ssh_host_id.is_some();
+        let _route = if is_remote {
+            Some(self.ssh_routing.try_read().map_err(|_| {
+                BraidError::new(BraidError::CONFLICT, "SSH 主机配置正在修改，请稍候。")
+            })?)
+        } else {
+            None
+        };
+
+        // Single-flight guard: reject concurrent login/logout on the same provider.
+        {
+            let sessions = self.auth_sessions.lock().await;
+            if sessions.values().any(|s| s.provider_id == id) {
+                return Err(BraidError::new(
+                    BraidError::CONFLICT,
+                    "当前 Agent 已有进行中的登录会话，请先取消后再重新发起。",
+                ));
+            }
+            let mut in_flight = self.auth_in_flight.lock().await;
+            if !in_flight.insert(id.clone()) {
+                return Err(BraidError::new(
+                    BraidError::CONFLICT,
+                    "当前 Agent 正在启动认证流程，请稍候。",
+                ));
+            }
+        }
+        let result = self
+            .provider_auth_login_start_inner(&id, parsed, method, target, cols, rows, on_event)
+            .await;
+        self.auth_in_flight.lock().await.remove(&id);
+        result
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn provider_auth_login_start_inner(
+        &self,
+        id: &str,
+        parsed: braid_core::provider_auth::ParsedAuthProvider,
+        method: ProviderAuthLoginMethod,
+        target: Option<String>,
+        cols: u16,
+        rows: u16,
+        on_event: Arc<dyn Fn(ProviderAuthLoginEvent) + Send + Sync>,
+    ) -> Result<ProviderAuthLoginStartResult> {
+        let is_remote = parsed.ssh_host_id.is_some();
+        let info = self.core.prepare_provider_for_auth(id).await?;
+
+        if parsed.kind == braid_core::provider_auth::BuiltinAuthKind::Mock {
+            let (refreshed, _) = self.core.refresh_provider_after_auth(id).await?;
+            return Ok(ProviderAuthLoginStartResult::Completed {
+                provider: refreshed,
+                output: Some("Mock Agent 已完成登录。".to_owned()),
+            });
+        }
+
+        // Native Codex `app-server` structured OAuth / DeviceCode login path.
+        if parsed.kind == braid_core::provider_auth::BuiltinAuthKind::Codex
+            && method != ProviderAuthLoginMethod::Terminal
+        {
+            let codex_provider = if let Some(host_id) = parsed.ssh_host_id.as_deref() {
+                let guard = self.ssh_providers.lock().await;
+                guard
+                    .get(host_id)
+                    .map(|r| Arc::clone(&r.codex))
+                    .ok_or_else(|| {
+                        BraidError::new(
+                            BraidError::PROVIDER_UNAVAILABLE,
+                            format!("未找到 SSH 主机「{host_id}」的 Codex 适配器。"),
+                        )
+                    })?
+            } else {
+                Arc::clone(&self.codex_provider)
+            };
+
+            let use_device_code = method == ProviderAuthLoginMethod::DeviceCode || is_remote;
+            let (challenge, handle) = codex_provider.start_native_login(use_device_code).await?;
+            let (cancel, completion_rx) = handle.split();
+
+            let session_id = format!(
+                "auth-{}",
+                self.auth_session_seq.fetch_add(1, Ordering::Relaxed) + 1
+            );
+            self.auth_sessions.lock().await.insert(
+                session_id.clone(),
+                ActiveAuthSession {
+                    provider_id: id.to_owned(),
+                    kind: ActiveAuthSessionKind::CodexNative(cancel),
+                },
+            );
+
+            let sessions_ref = Arc::clone(&self.auth_sessions);
+            let core_ref = Arc::clone(&self.core);
+            let provider_id_bg = id.to_owned();
+            let session_id_bg = session_id.clone();
+            let on_event_bg = Arc::clone(&on_event);
+            tokio::spawn(async move {
+                let outcome = completion_rx.await;
+                sessions_ref.lock().await.remove(&session_id_bg);
+                match outcome {
+                    Ok(Ok(())) => match core_ref.refresh_provider_after_auth(&provider_id_bg).await
+                    {
+                        Ok((refreshed, auth_source)) => {
+                            let ok = refreshed.status == ProviderStatus::Ready;
+                            on_event_bg(ProviderAuthLoginEvent::Completed {
+                                success: ok,
+                                error: (!ok).then(|| {
+                                    refreshed.status_detail.clone().unwrap_or_else(|| {
+                                        "登录完成后状态仍未就绪，请重试。".into()
+                                    })
+                                }),
+                                provider: Some(refreshed),
+                                auth_source,
+                            });
+                        }
+                        Err(err) => {
+                            on_event_bg(ProviderAuthLoginEvent::Completed {
+                                success: false,
+                                error: Some(err.message),
+                                provider: None,
+                                auth_source: None,
+                            });
+                        }
+                    },
+                    Ok(Err(err)) => {
+                        on_event_bg(ProviderAuthLoginEvent::Completed {
+                            success: false,
+                            error: Some(err.message),
+                            provider: None,
+                            auth_source: None,
+                        });
+                    }
+                    Err(_) => {
+                        on_event_bg(ProviderAuthLoginEvent::Completed {
+                            success: false,
+                            error: Some("登录会话意外中断。".into()),
+                            provider: None,
+                            auth_source: None,
+                        });
+                    }
+                }
+            });
+
+            return Ok(match challenge {
+                braid_provider_codex::auth::CodexNativeLoginChallenge::OAuth {
+                    auth_url, ..
+                } => ProviderAuthLoginStartResult::OAuth {
+                    session_id,
+                    auth_url,
+                },
+                braid_provider_codex::auth::CodexNativeLoginChallenge::DeviceCode {
+                    verification_url,
+                    user_code,
+                    ..
+                } => ProviderAuthLoginStartResult::DeviceCode {
+                    session_id,
+                    verification_url,
+                    user_code,
+                },
+            });
+        }
+
+        // Embedded interactive PTY login path (local CLI or `ssh -tt`).
+        let (launch, env) = self
+            .resolve_auth_cli_launch(id, method, target.as_deref(), info.executable.as_deref())
+            .await?;
+
+        let (pty_program, pty_args) = prepare_pty_program(launch.program, launch.args);
+        let spec = PtyCommandSpec {
+            program: pty_program,
+            args: pty_args,
+            cwd: std::env::temp_dir(),
+            env,
+            env_remove: launch.env_remove,
+        };
+
+        let session_id = format!(
+            "auth-{}",
+            self.auth_session_seq.fetch_add(1, Ordering::Relaxed) + 1
+        );
+        // Reserve session slot BEFORE opening PTY so a 0ms instant exit cannot race ahead of insert.
+        self.auth_sessions.lock().await.insert(
+            session_id.clone(),
+            ActiveAuthSession {
+                provider_id: id.to_owned(),
+                kind: ActiveAuthSessionKind::PtyStarting { exited: false },
+            },
+        );
+
+        let on_output_cb = Arc::clone(&on_event);
+        let on_output: Box<dyn Fn(String) + Send + Sync> = Box::new(move |data| {
+            on_output_cb(ProviderAuthLoginEvent::Output { data });
+        });
+
+        let runtime = tokio::runtime::Handle::current();
+        let sessions_ref = Arc::clone(&self.auth_sessions);
+        let core_ref = Arc::clone(&self.core);
+        let provider_id_bg = id.to_owned();
+        let session_id_bg = session_id.clone();
+        let on_exit_cb = Arc::clone(&on_event);
+        let on_exit: braid_pty::PtyExitCallback = Box::new(move |exit_code, success| {
+            on_exit_cb(ProviderAuthLoginEvent::Exited { exit_code, success });
+            runtime.spawn(async move {
+                {
+                    let mut sessions = sessions_ref.lock().await;
+                    if let Some(entry) = sessions.get_mut(&session_id_bg) {
+                        if let ActiveAuthSessionKind::PtyStarting { exited } = &mut entry.kind {
+                            *exited = true;
+                        } else {
+                            sessions.remove(&session_id_bg);
+                        }
+                    }
+                }
+                match core_ref.refresh_provider_after_auth(&provider_id_bg).await {
+                    Ok((refreshed, auth_source)) => {
+                        let ready = refreshed.status == ProviderStatus::Ready;
+                        let ok = success && ready;
+                        let error = if ok {
+                            None
+                        } else if !success {
+                            Some(format!(
+                                "登录命令已退出（退出码 {}）。",
+                                exit_code
+                                    .map(|c| c.to_string())
+                                    .unwrap_or_else(|| "unknown".into())
+                            ))
+                        } else {
+                            refreshed
+                                .status_detail
+                                .clone()
+                                .or_else(|| Some("命令已结束，但仍未检测到已登录状态。".into()))
+                        };
+                        on_exit_cb(ProviderAuthLoginEvent::Completed {
+                            success: ok,
+                            error,
+                            provider: Some(refreshed),
+                            auth_source,
+                        });
+                    }
+                    Err(err) => {
+                        on_exit_cb(ProviderAuthLoginEvent::Completed {
+                            success: false,
+                            error: Some(err.message),
+                            provider: None,
+                            auth_source: None,
+                        });
+                    }
+                }
+            });
+        });
+
+        let pty = self.pty.clone();
+        let owner = format!("auth:{id}");
+        let open_result = tokio::task::spawn_blocking(move || {
+            pty.open_command(
+                owner,
+                spec,
+                cols.max(40),
+                rows.max(12),
+                on_output,
+                Some(on_exit),
+            )
+        })
+        .await;
+
+        let terminal_id = match open_result {
+            Ok(Ok(tid)) => tid,
+            Ok(Err(err)) => {
+                self.auth_sessions.lock().await.remove(&session_id);
+                return Err(BraidError::new(
+                    BraidError::INTERNAL,
+                    format!("无法打开登录终端：{err}"),
+                ));
+            }
+            Err(err) => {
+                self.auth_sessions.lock().await.remove(&session_id);
+                return Err(BraidError::new(
+                    BraidError::INTERNAL,
+                    format!("登录终端启动失败：{err}"),
+                ));
+            }
+        };
+
+        let should_close = {
+            let mut sessions = self.auth_sessions.lock().await;
+            match sessions.get_mut(&session_id) {
+                Some(entry) => match entry.kind {
+                    ActiveAuthSessionKind::PtyStarting { exited: true } => {
+                        sessions.remove(&session_id);
+                        false
+                    }
+                    ActiveAuthSessionKind::PtyStarting { exited: false } => {
+                        entry.kind = ActiveAuthSessionKind::Pty(terminal_id.clone());
+                        false
+                    }
+                    _ => false,
+                },
+                None => true,
+            }
+        };
+        if should_close {
+            let pty_close = self.pty.clone();
+            let tid_close = terminal_id.clone();
+            let _ = tokio::task::spawn_blocking(move || pty_close.close(&tid_close)).await;
+        }
+
+        Ok(ProviderAuthLoginStartResult::Pty {
+            session_id,
+            terminal_id,
+            command_display: launch.display_command,
+        })
+    }
+
+    /// Cancels an active native OAuth/DeviceCode login or closes an active PTY login session.
+    pub(crate) async fn provider_auth_login_cancel(&self, session_id: &str) -> Result<()> {
+        let entry = self.auth_sessions.lock().await.remove(session_id);
+        match entry.map(|s| s.kind) {
+            Some(ActiveAuthSessionKind::CodexNative(cancel)) => {
+                cancel.cancel_and_wait(Duration::from_secs(3)).await;
+            }
+            Some(ActiveAuthSessionKind::Pty(terminal_id)) => {
+                let pty = self.pty.clone();
+                let _ = tokio::task::spawn_blocking(move || pty.close(&terminal_id)).await;
+            }
+            Some(ActiveAuthSessionKind::PtyStarting { .. }) | None => {}
+        }
+        Ok(())
+    }
+
+    /// Opens the provider's official login command inside a platform external system terminal.
+    pub(crate) async fn provider_auth_open_external_terminal(
+        &self,
+        provider_id: &str,
+        target: Option<String>,
+    ) -> Result<()> {
+        let id = normalize_provider_id(provider_id)?.to_owned();
+        let info = self.core.provider_list().await?;
+        let detected_exe = info
+            .into_iter()
+            .find(|p| p.id == id)
+            .and_then(|p| p.executable);
+        let (launch, env) = self
+            .resolve_auth_cli_launch(
+                &id,
+                ProviderAuthLoginMethod::Terminal,
+                target.as_deref(),
+                detected_exe.as_deref(),
+            )
+            .await?;
+        let mut argv = Vec::with_capacity(1 + launch.args.len());
+        argv.push(launch.program.to_string_lossy().into_owned());
+        argv.extend(launch.args);
+        let is_remote = launch.is_remote;
+        let env_remove = launch.env_remove;
+        tokio::task::spawn_blocking(move || {
+            braid_core::cli_resume::spawn_external_command_with_env(
+                &argv,
+                None,
+                is_remote,
+                &env,
+                &env_remove,
+            )
+        })
+        .await
+        .map_err(|err| BraidError::new(BraidError::INTERNAL, format!("拉起系统终端失败：{err}")))?
+    }
+
+    async fn resolve_auth_cli_launch(
+        &self,
+        provider_id: &str,
+        method: ProviderAuthLoginMethod,
+        target: Option<&str>,
+        detected_executable: Option<&str>,
+    ) -> Result<(
+        braid_core::provider_auth::AuthCliLaunch,
+        Vec<(String, String)>,
+    )> {
+        let cfg = load_provider_config(self.core.store(), provider_id).await?;
+        let env: Vec<(String, String)> = cfg
+            .env
+            .iter()
+            .map(|e| (e.key.clone(), e.value.clone()))
+            .collect();
+
+        if let Some((host_id, remote_kind)) = parse_remote_provider_id(provider_id) {
+            let host = self
+                .core
+                .store()
+                .ssh_hosts()
+                .get(host_id)
+                .await
+                .map_err(ssh_store_error)?
+                .ok_or_else(|| {
+                    BraidError::new(
+                        BraidError::NOT_FOUND,
+                        format!("SSH 主机「{host_id}」不存在。"),
+                    )
+                })?;
+            let ssh = remote_ssh_for_agent(&host, remote_kind, &cfg)?;
+            let remote_env_setup = braid_core::provider_auth::build_remote_env_setup(&env);
+            let launch = braid_core::provider_auth::build_provider_auth_launch(
+                provider_id,
+                method,
+                target,
+                None,
+                Some(&ssh),
+                &remote_env_setup,
+            )?;
+            return Ok((launch, Vec::new()));
+        }
+
+        let local_exe = cfg
+            .executable
+            .as_deref()
+            .filter(|s| !s.trim().is_empty())
+            .or(detected_executable)
+            .map(PathBuf::from);
+        let launch = braid_core::provider_auth::build_provider_auth_launch(
+            provider_id,
+            method,
+            target,
+            local_exe.as_deref(),
+            None,
+            "",
+        )?;
+        Ok((launch, env))
     }
 
     /// Saves per-provider configuration to SQLite and applies runtime updates to live providers.
@@ -1171,6 +1737,14 @@ impl AppState {
             && let serde_json::Value::Object(updated_fields) = value
         {
             existing.remove(braid_core::core::AUTO_DISABLED_UNINSTALLED_KEY);
+            // Explicitly clear skipped-on-empty fields so switching back to official or
+            // deleting the last endpoint persists cleanly in SQLite without resurrecting on reload.
+            if sanitized.active_endpoint_id.is_none() {
+                existing.remove("activeEndpointId");
+            }
+            if sanitized.endpoints.is_empty() {
+                existing.remove("endpoints");
+            }
             for (k, v) in updated_fields {
                 existing.insert(k, v);
             }
@@ -1185,10 +1759,29 @@ impl AppState {
             .map_err(|err| BraidError::new(BraidError::INTERNAL, err.to_string()))?;
         self.core.notify_limits_changed();
 
+        // Clean up orphaned Keychain entries for any endpoint profiles removed in this save.
+        let retained_endpoints: HashSet<&str> = sanitized
+            .endpoints
+            .iter()
+            .map(|ep| ep.id.as_str())
+            .collect();
+        for old_ep in &previous_config.endpoints {
+            if !retained_endpoints.contains(old_ep.id.as_str()) {
+                let _ = delete_endpoint_secret(
+                    Arc::clone(&self.secret_store),
+                    id.to_string(),
+                    old_ep.id.clone(),
+                )
+                .await;
+            }
+        }
+
         let runtime_settings_changed = previous_config.process_mode != sanitized.process_mode
             || previous_config.executable != sanitized.executable
             || previous_config.extra_args != sanitized.extra_args
-            || previous_config.env != sanitized.env;
+            || previous_config.env != sanitized.env
+            || previous_config.active_endpoint_id != sanitized.active_endpoint_id
+            || previous_config.endpoints != sanitized.endpoints;
         let effective_enabled = match &target {
             LiveTarget::RemoteAgy { host_enabled, .. }
             | LiveTarget::RemoteCodex { host_enabled, .. }
@@ -1222,9 +1815,18 @@ impl AppState {
                     );
                 }
                 LiveTarget::LocalCodex => {
-                    let (codex_cfg, pool_mode) = to_codex_settings(&sanitized);
+                    let (codex_cfg, pool_mode) = resolve_codex_settings(
+                        CODEX_PROVIDER_ID,
+                        &sanitized,
+                        None,
+                        &self.secret_store,
+                    )
+                    .await;
                     self.codex_provider.set_config(codex_cfg);
                     self.codex_provider.set_process_mode(pool_mode);
+                    if matches!(self.core.has_live_provider_tasks(id).await, Ok(false)) {
+                        self.codex_provider.shutdown_pool().await;
+                    }
                     self.core
                         .register_provider(Arc::clone(&self.codex_provider) as Arc<dyn Provider>);
                     info!(
@@ -1232,18 +1834,33 @@ impl AppState {
                         has_custom_executable = sanitized.executable.is_some(),
                         extra_arg_count = sanitized.extra_args.len(),
                         env_count = sanitized.env.len(),
+                        active_endpoint = sanitized.active_endpoint_id.as_deref().unwrap_or("official"),
                         "Applied updated provider_configs to CodexProvider"
                     );
                 }
                 LiveTarget::LocalClaude => {
-                    self.claude_provider
-                        .set_config(to_claude_settings(&sanitized));
+                    self.claude_provider.set_config(
+                        resolve_claude_settings(
+                            CLAUDE_PROVIDER_ID,
+                            &sanitized,
+                            None,
+                            &self.secret_store,
+                        )
+                        .await,
+                    );
+                    if matches!(self.core.has_live_provider_tasks(id).await, Ok(false)) {
+                        self.claude_provider.shutdown_all().await;
+                    }
                     self.core
                         .register_provider(Arc::clone(&self.claude_provider) as Arc<dyn Provider>);
                     info!(
                         has_custom_executable = sanitized.executable.is_some(),
                         extra_arg_count = sanitized.extra_args.len(),
                         env_count = sanitized.env.len(),
+                        active_endpoint = sanitized
+                            .active_endpoint_id
+                            .as_deref()
+                            .unwrap_or("official"),
                         "Applied updated provider_configs to ClaudeProvider"
                     );
                 }
@@ -1322,9 +1939,18 @@ impl AppState {
                     );
                 }
                 LiveTarget::RemoteCodex { provider, ssh, .. } => {
-                    let (codex_cfg, pool_mode) = to_remote_codex_settings(&sanitized, ssh.clone());
+                    let (codex_cfg, pool_mode) = resolve_codex_settings(
+                        id,
+                        &sanitized,
+                        Some(ssh.clone()),
+                        &self.secret_store,
+                    )
+                    .await;
                     provider.set_config(codex_cfg);
                     provider.set_process_mode(pool_mode);
+                    if matches!(self.core.has_live_provider_tasks(id).await, Ok(false)) {
+                        provider.shutdown_pool().await;
+                    }
                     self.core
                         .register_provider(Arc::clone(provider) as Arc<dyn Provider>);
                     info!(
@@ -1333,11 +1959,23 @@ impl AppState {
                         has_custom_executable = sanitized.executable.is_some(),
                         extra_arg_count = sanitized.extra_args.len(),
                         env_count = sanitized.env.len(),
+                        active_endpoint = sanitized.active_endpoint_id.as_deref().unwrap_or("official"),
                         "Applied updated provider_configs to remote CodexProvider"
                     );
                 }
                 LiveTarget::RemoteClaude { provider, ssh, .. } => {
-                    provider.set_config(to_remote_claude_settings(&sanitized, ssh.clone()));
+                    provider.set_config(
+                        resolve_claude_settings(
+                            id,
+                            &sanitized,
+                            Some(ssh.clone()),
+                            &self.secret_store,
+                        )
+                        .await,
+                    );
+                    if matches!(self.core.has_live_provider_tasks(id).await, Ok(false)) {
+                        provider.shutdown_all().await;
+                    }
                     self.core
                         .register_provider(Arc::clone(provider) as Arc<dyn Provider>);
                     info!(
@@ -1345,6 +1983,10 @@ impl AppState {
                         has_custom_executable = sanitized.executable.is_some(),
                         extra_arg_count = sanitized.extra_args.len(),
                         env_count = sanitized.env.len(),
+                        active_endpoint = sanitized
+                            .active_endpoint_id
+                            .as_deref()
+                            .unwrap_or("official"),
                         "Applied updated provider_configs to remote ClaudeProvider"
                     );
                 }
@@ -1485,6 +2127,194 @@ impl AppState {
         }
 
         Ok(sanitized)
+    }
+
+    /// Re-applies persisted runtime config to a local Claude/Codex provider after a Keychain secret change.
+    async fn refresh_local_endpoint_provider(&self, id: &str, config: &ProviderConfig) {
+        match id {
+            CODEX_PROVIDER_ID => {
+                let (codex_cfg, pool_mode) =
+                    resolve_codex_settings(CODEX_PROVIDER_ID, config, None, &self.secret_store)
+                        .await;
+                self.codex_provider.set_config(codex_cfg);
+                self.codex_provider.set_process_mode(pool_mode);
+                if matches!(self.core.has_live_provider_tasks(id).await, Ok(false)) {
+                    self.codex_provider.shutdown_pool().await;
+                }
+                self.core
+                    .register_provider(Arc::clone(&self.codex_provider) as Arc<dyn Provider>);
+            }
+            CLAUDE_PROVIDER_ID => {
+                self.claude_provider.set_config(
+                    resolve_claude_settings(CLAUDE_PROVIDER_ID, config, None, &self.secret_store)
+                        .await,
+                );
+                if matches!(self.core.has_live_provider_tasks(id).await, Ok(false)) {
+                    self.claude_provider.shutdown_all().await;
+                }
+                self.core
+                    .register_provider(Arc::clone(&self.claude_provider) as Arc<dyn Provider>);
+            }
+            _ => {}
+        }
+    }
+
+    /// Saves or replaces a third-party endpoint API key inside the OS native Keychain.
+    pub(crate) async fn provider_endpoint_secret_set(
+        &self,
+        provider_id: &str,
+        endpoint_id: &str,
+        secret: String,
+    ) -> Result<ProviderEndpointSecretStatus> {
+        let id = normalize_provider_id(provider_id)?;
+        if !supports_third_party_endpoints(id) {
+            return Err(BraidError::new(
+                CODE_INVALID_ENDPOINT,
+                "当前 Agent 不支持第三方模型网关配置。",
+            ));
+        }
+        if id.starts_with("ssh:") {
+            return Err(BraidError::new(
+                CODE_INVALID_ENDPOINT,
+                "远端 SSH 主机不支持将本地密钥链明文转发至 SSH 命令行，请改用「环境变量引用」模式。",
+            ));
+        }
+        let ep_id = validate_endpoint_id(endpoint_id)?;
+        let _write_guard = self.provider_config_write.lock().await;
+        save_endpoint_secret(
+            Arc::clone(&self.secret_store),
+            id.to_string(),
+            ep_id.clone(),
+            secret,
+        )
+        .await?;
+
+        let cfg = load_provider_config(self.core.store(), id).await?;
+        if cfg.active_endpoint_id.as_deref() == Some(ep_id.as_str()) {
+            self.refresh_local_endpoint_provider(id, &cfg).await;
+        }
+
+        let target = cfg
+            .endpoints
+            .into_iter()
+            .find(|ep| ep.id == ep_id)
+            .unwrap_or_else(|| placeholder_endpoint_profile(&ep_id));
+        let statuses = query_endpoint_secret_statuses(
+            Arc::clone(&self.secret_store),
+            id.to_string(),
+            vec![target],
+        )
+        .await;
+        Ok(statuses
+            .into_iter()
+            .next()
+            .unwrap_or(ProviderEndpointSecretStatus {
+                endpoint_id: ep_id,
+                has_keychain_secret: true,
+                env_var_present: false,
+            }))
+    }
+
+    /// Removes a third-party endpoint API key from the OS native Keychain.
+    pub(crate) async fn provider_endpoint_secret_delete(
+        &self,
+        provider_id: &str,
+        endpoint_id: &str,
+    ) -> Result<ProviderEndpointSecretStatus> {
+        let id = normalize_provider_id(provider_id)?;
+        if !supports_third_party_endpoints(id) {
+            return Err(BraidError::new(
+                CODE_INVALID_ENDPOINT,
+                "当前 Agent 不支持第三方模型网关配置。",
+            ));
+        }
+        let ep_id = validate_endpoint_id(endpoint_id)?;
+        let _write_guard = self.provider_config_write.lock().await;
+        delete_endpoint_secret(
+            Arc::clone(&self.secret_store),
+            id.to_string(),
+            ep_id.clone(),
+        )
+        .await?;
+
+        let cfg = load_provider_config(self.core.store(), id).await?;
+        if cfg.active_endpoint_id.as_deref() == Some(ep_id.as_str()) {
+            self.refresh_local_endpoint_provider(id, &cfg).await;
+        }
+
+        let target = cfg
+            .endpoints
+            .into_iter()
+            .find(|ep| ep.id == ep_id)
+            .unwrap_or_else(|| placeholder_endpoint_profile(&ep_id));
+        let statuses = query_endpoint_secret_statuses(
+            Arc::clone(&self.secret_store),
+            id.to_string(),
+            vec![target],
+        )
+        .await;
+        Ok(statuses
+            .into_iter()
+            .next()
+            .unwrap_or(ProviderEndpointSecretStatus {
+                endpoint_id: ep_id,
+                has_keychain_secret: false,
+                env_var_present: false,
+            }))
+    }
+
+    /// Queries non-secret credential presence for saved (or requested) third-party endpoints.
+    pub(crate) async fn provider_endpoint_secret_status(
+        &self,
+        provider_id: &str,
+        endpoint_ids: Option<Vec<String>>,
+    ) -> Result<Vec<ProviderEndpointSecretStatus>> {
+        let id = normalize_provider_id(provider_id)?;
+        if !supports_third_party_endpoints(id) {
+            return Ok(Vec::new());
+        }
+        let cfg = load_provider_config(self.core.store(), id).await?;
+        let targets: Vec<ProviderEndpointProfile> = match endpoint_ids {
+            Some(ids) if !ids.is_empty() => ids
+                .into_iter()
+                .filter_map(|raw| validate_endpoint_id(&raw).ok())
+                .map(|ep_id| {
+                    cfg.endpoints
+                        .iter()
+                        .find(|ep| ep.id == ep_id)
+                        .cloned()
+                        .unwrap_or_else(|| placeholder_endpoint_profile(&ep_id))
+                })
+                .collect(),
+            _ => cfg.endpoints,
+        };
+        Ok(
+            query_endpoint_secret_statuses(Arc::clone(&self.secret_store), id.to_string(), targets)
+                .await,
+        )
+    }
+
+    /// Tests third-party gateway connectivity and fetches `/models` without storing or logging secrets.
+    pub(crate) async fn provider_endpoint_test(
+        &self,
+        mut request: ProviderEndpointTestRequest,
+    ) -> Result<ProviderEndpointTestResult> {
+        let id = normalize_provider_id(&request.provider_id)?.to_owned();
+        if !supports_third_party_endpoints(&id) {
+            return Err(BraidError::new(
+                CODE_INVALID_ENDPOINT,
+                "当前 Agent 不支持第三方模型网关测试。",
+            ));
+        }
+        request.provider_id = id.clone();
+        let cfg = load_provider_config(self.core.store(), &id).await?;
+        let persisted_base_url = cfg
+            .endpoints
+            .iter()
+            .find(|ep| ep.id == request.endpoint.id)
+            .map(|ep| ep.base_url.as_str());
+        test_provider_endpoint_with_origin_guard(&request, persisted_base_url, &self.secret_store)
+            .await
     }
 
     /// Lists custom ACP definitions in settings order.
@@ -1942,6 +2772,19 @@ impl AppState {
             );
         }
 
+        let active_auth: Vec<ActiveAuthSession> = self
+            .auth_sessions
+            .lock()
+            .await
+            .drain()
+            .map(|(_, session)| session)
+            .collect();
+        for session in active_auth {
+            if let ActiveAuthSessionKind::CodexNative(cancel) = session.kind {
+                cancel.cancel_and_wait(Duration::from_secs(2)).await;
+            }
+        }
+
         let pty = self.pty.clone();
         let (closed_terminals, core_shutdown) = tokio::join!(
             tokio::task::spawn_blocking(move || pty.close_all()),
@@ -2131,6 +2974,60 @@ fn to_protocol_gateway_device(device: PairedDeviceSummary) -> RemoteGatewayDevic
     }
 }
 
+/// Unwraps Windows npm `.cmd`/`.bat` shims directly to `node.exe <entry.js>` when possible,
+/// falling back to `cmd.exe /D /C` so ConPTY never runs AutoRun scripts or shell metacharacters.
+fn prepare_pty_program(program: PathBuf, args: Vec<String>) -> (PathBuf, Vec<String>) {
+    #[cfg(windows)]
+    {
+        let is_batch = program
+            .extension()
+            .and_then(|e| e.to_str())
+            .is_some_and(|e| e.eq_ignore_ascii_case("cmd") || e.eq_ignore_ascii_case("bat"));
+        if is_batch {
+            if let Some((node, script)) = unwrap_windows_npm_cmd(&program) {
+                let mut unwrapped = Vec::with_capacity(1 + args.len());
+                unwrapped.push(script.to_string_lossy().into_owned());
+                unwrapped.extend(args);
+                return (node, unwrapped);
+            }
+            let mut wrapped = Vec::with_capacity(3 + args.len());
+            wrapped.push("/D".to_owned());
+            wrapped.push("/C".to_owned());
+            wrapped.push(program.to_string_lossy().into_owned());
+            wrapped.extend(args);
+            return (PathBuf::from("cmd.exe"), wrapped);
+        }
+    }
+    (program, args)
+}
+
+#[cfg(windows)]
+fn unwrap_windows_npm_cmd(cmd_path: &Path) -> Option<(PathBuf, PathBuf)> {
+    let content = std::fs::read_to_string(cmd_path).ok()?;
+    let cmd_dir = cmd_path.parent()?;
+    for token in content.split('"') {
+        let lower = token.to_ascii_lowercase();
+        if (lower.ends_with(".js") || lower.ends_with(".mjs") || lower.ends_with(".cjs"))
+            && let Some(rel) = token
+                .strip_prefix("%dp0%\\")
+                .or_else(|| token.strip_prefix("%~dp0\\"))
+                .or_else(|| token.strip_prefix("%dp0%/"))
+        {
+            let script = cmd_dir.join(rel.replace('/', "\\"));
+            if script.is_file() {
+                let local_node = cmd_dir.join("node.exe");
+                let node = if local_node.is_file() {
+                    local_node
+                } else {
+                    PathBuf::from("node.exe")
+                };
+                return Some((node, script));
+            }
+        }
+    }
+    None
+}
+
 fn normalize_provider_id(provider_id: &str) -> Result<&str> {
     let trimmed = provider_id.trim();
     if trimmed.is_empty() {
@@ -2178,6 +3075,9 @@ pub(crate) fn sanitize_provider_config(config: ProviderConfig) -> ProviderConfig
         .filter(|s| !s.is_empty() && seen_disabled.insert(s.clone()))
         .collect();
 
+    let (active_endpoint_id, endpoints) =
+        sanitize_provider_endpoints(config.active_endpoint_id, config.endpoints);
+
     ProviderConfig {
         process_mode: config.process_mode,
         executable,
@@ -2185,7 +3085,106 @@ pub(crate) fn sanitize_provider_config(config: ProviderConfig) -> ProviderConfig
         env,
         enabled: config.enabled,
         disabled_models,
+        active_endpoint_id,
+        endpoints,
     }
+}
+
+fn placeholder_endpoint_profile(endpoint_id: &str) -> ProviderEndpointProfile {
+    ProviderEndpointProfile {
+        id: endpoint_id.to_string(),
+        name: endpoint_id.to_string(),
+        preset: None,
+        base_url: "https://example.invalid".to_string(),
+        key_source: ProviderEndpointKeySource::Keychain,
+        env_var_name: None,
+        auth_header: Default::default(),
+        wire_api: ProviderEndpointWireApi::Responses,
+        default_model: None,
+        models: Vec::new(),
+        model_mapping: None,
+        disable_nonessential_traffic: true,
+    }
+}
+
+fn merge_env_entries(
+    base: &[(String, String)],
+    overrides: &[(String, String)],
+) -> Vec<(String, String)> {
+    let mut out = base.to_vec();
+    for (k, v) in overrides {
+        let same = |existing: &(String, String)| {
+            if cfg!(windows) {
+                existing.0.eq_ignore_ascii_case(k)
+            } else {
+                existing.0 == *k
+            }
+        };
+        if let Some(entry) = out.iter_mut().find(|e| same(e)) {
+            entry.1 = v.clone();
+        } else {
+            out.push((k.clone(), v.clone()));
+        }
+    }
+    out
+}
+
+/// Resolves persisted [`ProviderConfig`] + optional active third-party endpoint into [`CodexConfig`].
+async fn resolve_codex_settings(
+    provider_id: &str,
+    config: &ProviderConfig,
+    ssh: Option<Ssh>,
+    secret_store: &Arc<dyn EndpointSecretStore>,
+) -> (CodexConfig, CodexProcessMode) {
+    let (mut codex, mode) = to_codex_settings(config);
+    if let Some(ep) = active_endpoint(config) {
+        let synth = synthesize_codex_endpoint(provider_id, ep, ssh.is_some(), secret_store).await;
+        if !synth.extra_args.is_empty() {
+            let mut merged_args = synth.extra_args;
+            merged_args.extend(codex.extra_args);
+            codex.extra_args = merged_args;
+        }
+        if !synth.env.is_empty() {
+            codex.env = merge_env_entries(&codex.env, &synth.env);
+        }
+        codex.custom_models = synth.custom_models;
+        codex.endpoint_label = Some(synth.endpoint_label);
+    }
+    if let Some(ssh) = ssh {
+        codex = codex.with_ssh(ssh);
+    }
+    (codex, mode)
+}
+
+/// Resolves persisted [`ProviderConfig`] + optional active third-party endpoint into [`ClaudeConfig`].
+async fn resolve_claude_settings(
+    provider_id: &str,
+    config: &ProviderConfig,
+    ssh: Option<Ssh>,
+    secret_store: &Arc<dyn EndpointSecretStore>,
+) -> ClaudeConfig {
+    let mut claude = to_claude_settings(config);
+    if let Some(ep) = active_endpoint(config) {
+        let synth =
+            synthesize_claude_endpoint(provider_id, ep, ssh.is_some(), &claude.env, secret_store)
+                .await;
+        let remove_set: HashSet<&str> = synth.env_remove.iter().map(String::as_str).collect();
+        let filtered_base: Vec<(String, String)> = claude
+            .env
+            .into_iter()
+            .filter(|(k, _)| !remove_set.contains(k.as_str()))
+            .collect();
+        claude.env = merge_env_entries(&filtered_base, &synth.env);
+        claude.env_remove = synth.env_remove;
+        claude.remote_env_aliases = synth.remote_env_aliases;
+        claude.custom_models = synth.custom_models;
+        claude.endpoint_label = Some(synth.endpoint_label);
+        claude.endpoint_missing_secret = synth.missing_secret;
+    }
+    if let Some(ssh) = ssh {
+        claude = claude.with_ssh(ssh);
+    }
+    claude
 }
 
 /// Converts persisted [`ProviderConfig`] into remote [`AgyConfig`] and [`ProcessMode`].
@@ -2196,20 +3195,6 @@ pub(crate) fn to_remote_agy_settings(
 ) -> (AgyConfig, ProcessMode) {
     let (agy, mode) = to_agy_settings(config, logs_dir);
     (agy.with_ssh(ssh), mode)
-}
-
-/// Converts persisted [`ProviderConfig`] into remote [`CodexConfig`] and [`CodexProcessMode`].
-pub(crate) fn to_remote_codex_settings(
-    config: &ProviderConfig,
-    ssh: Ssh,
-) -> (CodexConfig, CodexProcessMode) {
-    let (codex, mode) = to_codex_settings(config);
-    (codex.with_ssh(ssh), mode)
-}
-
-/// Converts persisted [`ProviderConfig`] into remote [`ClaudeConfig`].
-pub(crate) fn to_remote_claude_settings(config: &ProviderConfig, ssh: Ssh) -> ClaudeConfig {
-    to_claude_settings(config).with_ssh(ssh)
 }
 
 /// Converts persisted [`ProviderConfig`] into remote [`OpenCodeConfig`] and [`ProcessMode`].
@@ -2989,6 +3974,7 @@ mod tests {
                         },
                     ],
                     disabled_models: vec![],
+                    ..ProviderConfig::default()
                 },
             )
             .await
@@ -3139,6 +4125,7 @@ mod tests {
                     value: "ok".into(),
                 }],
                 disabled_models: vec!["gemini-pro-orchestrator".into()],
+                ..ProviderConfig::default()
             };
             store
                 .provider_configs()
@@ -3249,6 +4236,7 @@ mod tests {
                     env: vec![],
                     enabled: true,
                     disabled_models: vec![],
+                    ..ProviderConfig::default()
                 },
             )
             .await
@@ -3336,6 +4324,7 @@ mod tests {
                         "gemini-pro-orchestrator".into(),
                         "   ".into(),
                     ],
+                    ..ProviderConfig::default()
                 },
             )
             .await
@@ -3734,6 +4723,7 @@ mod tests {
                         value: "secret-opencode-val-999".into(),
                     }],
                     disabled_models: vec!["opencode/big-pickle".into()],
+                    ..ProviderConfig::default()
                 },
             )
             .await
@@ -3823,6 +4813,7 @@ mod tests {
                         value: "secret-kimi-val-104".into(),
                     }],
                     disabled_models: vec!["kimi-k2".into()],
+                    ..ProviderConfig::default()
                 },
             )
             .await
@@ -3870,6 +4861,7 @@ mod tests {
                     enabled: true,
                     env: vec![],
                     disabled_models: vec![],
+                    ..ProviderConfig::default()
                 },
             )
             .await
@@ -3983,6 +4975,7 @@ mod tests {
                     }],
                     enabled: true,
                     disabled_models: vec!["opencode/big-pickle".into()],
+                    ..ProviderConfig::default()
                 },
             )
             .await
@@ -4243,6 +5236,7 @@ mod tests {
                         },
                     ],
                     disabled_models: vec!["haiku".into()],
+                    ..ProviderConfig::default()
                 },
             )
             .await
@@ -4561,6 +5555,7 @@ mod tests {
                     }],
                     enabled: true,
                     disabled_models: vec!["haiku".into()],
+                    ..ProviderConfig::default()
                 },
             )
             .await
@@ -4638,5 +5633,274 @@ mod tests {
         restarted.ssh_host_delete("ubuntu-claude").await.unwrap();
         assert!(restarted.core().registry().get(claude_id).is_err());
         restarted.run_shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn provider_auth_info_login_and_logout_lifecycle_for_mock_and_custom_acp() {
+        let data_dir = tempfile::tempdir().unwrap();
+        let store = Store::open_in(data_dir.path()).await.unwrap();
+        let state = AppState::initialize(store).await.unwrap();
+
+        let mock_info = state
+            .provider_auth_info(braid_provider_mock::PROVIDER_ID)
+            .await
+            .unwrap();
+        assert!(mock_info.supports_login);
+        assert!(mock_info.supports_logout);
+        assert_eq!(
+            mock_info.login_mode,
+            braid_protocol::ProviderAuthMode::Native
+        );
+        assert_eq!(mock_info.auth_source.as_deref(), Some("Mock 会话"));
+
+        let codex_info = state.provider_auth_info(CODEX_PROVIDER_ID).await.unwrap();
+        assert!(codex_info.supports_login);
+        assert!(codex_info.supports_logout);
+        assert_eq!(codex_info.login_command, "codex login");
+        assert_eq!(codex_info.logout_command.as_deref(), Some("codex logout"));
+
+        let pi_info = state.provider_auth_info(PI_PROVIDER_ID).await.unwrap();
+        assert!(pi_info.requires_target);
+        assert!(pi_info.target_suggestions.iter().any(|s| s == "anthropic"));
+
+        let custom_info = state.provider_auth_info("acp:custom-agent").await.unwrap();
+        assert!(!custom_info.supports_login);
+        assert!(!custom_info.supports_logout);
+        assert_eq!(
+            custom_info.login_mode,
+            braid_protocol::ProviderAuthMode::Unsupported
+        );
+
+        // Mock login completes synchronously without touching external CLIs.
+        let login_res = state
+            .provider_auth_login_start(
+                braid_provider_mock::PROVIDER_ID,
+                ProviderAuthLoginMethod::Default,
+                None,
+                80,
+                24,
+                Arc::new(|_| {}),
+            )
+            .await
+            .unwrap();
+        assert!(matches!(
+            login_res,
+            ProviderAuthLoginStartResult::Completed { .. }
+        ));
+
+        // Mock logout runs cleanly and drains caches.
+        let logout_res = state
+            .provider_auth_logout(braid_provider_mock::PROVIDER_ID, None)
+            .await
+            .unwrap();
+        assert!(
+            logout_res
+                .output
+                .as_deref()
+                .is_some_and(|s| s.contains("退出登录"))
+        );
+
+        // Cancelling an unknown session ID is a clean no-op.
+        state
+            .provider_auth_login_cancel("nonexistent-session")
+            .await
+            .unwrap();
+
+        state.run_shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn provider_endpoints_keychain_and_codex_claude_runtime_synthesis() {
+        let data_dir = tempfile::tempdir().unwrap();
+        let store = Store::open_in(data_dir.path()).await.unwrap();
+        let state = AppState::initialize(store.clone()).await.unwrap();
+
+        // 1. Save Keychain secrets for Claude and Codex endpoints (MemorySecretStore in tests).
+        let claude_secret = "sk-claude-keychain-never-in-db";
+        let claude_status = state
+            .provider_endpoint_secret_set(
+                CLAUDE_PROVIDER_ID,
+                "ep-deepseek",
+                claude_secret.to_string(),
+            )
+            .await
+            .unwrap();
+        assert!(claude_status.has_keychain_secret);
+
+        let codex_secret = "sk-codex-keychain-never-in-db";
+        let codex_status = state
+            .provider_endpoint_secret_set(
+                CODEX_PROVIDER_ID,
+                "ep-openrouter",
+                codex_secret.to_string(),
+            )
+            .await
+            .unwrap();
+        assert!(codex_status.has_keychain_secret);
+
+        // 2. Activate Claude DeepSeek endpoint and verify runtime synthesis + zero DB plaintext.
+        let claude_ep = ProviderEndpointProfile {
+            id: "ep-deepseek".into(),
+            name: "DeepSeek 官方".into(),
+            preset: Some("deepseek".into()),
+            base_url: "https://api.deepseek.com/anthropic/".into(),
+            key_source: ProviderEndpointKeySource::Keychain,
+            env_var_name: None,
+            auth_header: braid_protocol::ProviderEndpointAuthHeader::AuthToken,
+            wire_api: ProviderEndpointWireApi::Responses,
+            default_model: Some("deepseek-chat".into()),
+            models: vec!["deepseek-chat".into(), "deepseek-reasoner".into()],
+            model_mapping: None,
+            disable_nonessential_traffic: true,
+        };
+        state
+            .provider_config_set(
+                CLAUDE_PROVIDER_ID,
+                ProviderConfig {
+                    active_endpoint_id: Some("ep-deepseek".into()),
+                    endpoints: vec![claude_ep],
+                    ..ProviderConfig::default()
+                },
+            )
+            .await
+            .unwrap();
+
+        let claude_live = state.claude_provider.config();
+        assert_eq!(claude_live.endpoint_label.as_deref(), Some("DeepSeek 官方"));
+        assert_eq!(
+            claude_live.custom_models,
+            vec!["deepseek-chat".to_string(), "deepseek-reasoner".to_string()]
+        );
+        assert!(claude_live.env.contains(&(
+            "ANTHROPIC_BASE_URL".into(),
+            "https://api.deepseek.com/anthropic".into()
+        )));
+        assert!(
+            claude_live
+                .env
+                .contains(&("ANTHROPIC_AUTH_TOKEN".into(), claude_secret.into()))
+        );
+        assert!(
+            claude_live
+                .env_remove
+                .contains(&"ANTHROPIC_API_KEY".to_string())
+        );
+
+        let stored_claude_json = store
+            .provider_configs()
+            .get(CLAUDE_PROVIDER_ID)
+            .await
+            .unwrap()
+            .unwrap()
+            .to_string();
+        assert!(
+            !stored_claude_json.contains(claude_secret),
+            "API key must NEVER be persisted to SQLite provider_configs!"
+        );
+
+        // 3. Activate Codex OpenRouter endpoint and verify process-level `-c` overrides.
+        let codex_ep = ProviderEndpointProfile {
+            id: "ep-openrouter".into(),
+            name: "OpenRouter".into(),
+            preset: Some("openrouter".into()),
+            base_url: "https://openrouter.ai/api/v1".into(),
+            key_source: ProviderEndpointKeySource::Keychain,
+            env_var_name: None,
+            auth_header: braid_protocol::ProviderEndpointAuthHeader::AuthToken,
+            wire_api: ProviderEndpointWireApi::Responses,
+            default_model: Some("openai/gpt-4.1".into()),
+            models: vec!["openai/gpt-4.1".into()],
+            model_mapping: None,
+            disable_nonessential_traffic: true,
+        };
+        state
+            .provider_config_set(
+                CODEX_PROVIDER_ID,
+                ProviderConfig {
+                    active_endpoint_id: Some("ep-openrouter".into()),
+                    endpoints: vec![codex_ep],
+                    ..ProviderConfig::default()
+                },
+            )
+            .await
+            .unwrap();
+
+        let codex_live = state.codex_provider.config();
+        assert_eq!(codex_live.endpoint_label.as_deref(), Some("OpenRouter"));
+        assert_eq!(codex_live.custom_models, vec!["openai/gpt-4.1".to_string()]);
+        assert!(
+            codex_live
+                .extra_args
+                .contains(&"model_provider=\"braid_ep_ep_openrouter\"".to_string())
+        );
+        assert!(codex_live.extra_args.contains(
+            &"model_providers.braid_ep_ep_openrouter.wire_api=\"responses\"".to_string()
+        ));
+        assert!(codex_live.env.contains(&(
+            braid_core::provider_endpoints::CODEX_KEYCHAIN_ENV_KEY.into(),
+            codex_secret.into()
+        )));
+
+        // Verify redacted Debug on live ClaudeConfig & CodexConfig never exposes plaintext secrets.
+        assert!(
+            !format!("{claude_live:?}").contains(claude_secret),
+            "ClaudeConfig Debug must redact secret values"
+        );
+        assert!(
+            !format!("{codex_live:?}").contains(codex_secret),
+            "CodexConfig Debug must redact secret values"
+        );
+
+        // 4. Switching back to official (`active_endpoint_id: None`) persists to DB without zombie resurrection (B3).
+        let claude_cfg_before_switch = state.provider_config_get(CLAUDE_PROVIDER_ID).await.unwrap();
+        assert_eq!(
+            claude_cfg_before_switch.active_endpoint_id.as_deref(),
+            Some("ep-deepseek")
+        );
+        state
+            .provider_config_set(
+                CLAUDE_PROVIDER_ID,
+                ProviderConfig {
+                    active_endpoint_id: None,
+                    endpoints: claude_cfg_before_switch.endpoints,
+                    ..ProviderConfig::default()
+                },
+            )
+            .await
+            .unwrap();
+        let claude_after_official = state.provider_config_get(CLAUDE_PROVIDER_ID).await.unwrap();
+        assert!(
+            claude_after_official.active_endpoint_id.is_none(),
+            "activeEndpointId must be removed from SQLite when switching back to official"
+        );
+        assert_eq!(claude_after_official.endpoints.len(), 1);
+
+        // 5. Removing the last endpoint from config cleans up its Keychain secret AND persists empty endpoints to SQLite (B3).
+        state
+            .provider_config_set(CODEX_PROVIDER_ID, ProviderConfig::default())
+            .await
+            .unwrap();
+        let codex_after_delete = state.provider_config_get(CODEX_PROVIDER_ID).await.unwrap();
+        assert!(
+            codex_after_delete.active_endpoint_id.is_none()
+                && codex_after_delete.endpoints.is_empty(),
+            "deleted endpoints must not resurrect on subsequent provider_config_get"
+        );
+        let after_delete = state
+            .provider_endpoint_secret_status(CODEX_PROVIDER_ID, Some(vec!["ep-openrouter".into()]))
+            .await
+            .unwrap();
+        assert!(!after_delete[0].has_keychain_secret);
+        assert!(state.codex_provider.config().endpoint_label.is_none());
+
+        // 6. Remote SSH providers reject local Keychain secret writes cleanly.
+        assert!(
+            state
+                .provider_endpoint_secret_set("ssh:dev:claude", "ep-1", "sk-nope".into())
+                .await
+                .is_err()
+        );
+
+        state.run_shutdown().await;
     }
 }

@@ -11,6 +11,7 @@ import { create } from "zustand";
 import { t } from "../../i18n";
 import { api, isMockApi } from "../../lib/ipc";
 import { useProvidersStore } from "../../stores/providers";
+import { sanitizeEndpoints } from "./endpoint-presets";
 
 export type { ProviderConfig, ProviderEnvEntry, ProviderProcessMode };
 
@@ -130,7 +131,7 @@ function builtinGuide(providerId: string): ProviderGuide | null {
   switch (providerId) {
     case "agy":
       return {
-        loginCommand: "agy",
+        loginCommand: "agy login",
         installHint: t("settings.providers.guide.agyInstall"),
         loginHint: t("settings.providers.guide.agyLogin"),
         defaultExecutable: "C:\\Users\\demo\\AppData\\Local\\agy\\bin\\agy.exe",
@@ -146,7 +147,7 @@ function builtinGuide(providerId: string): ProviderGuide | null {
       };
     case "claude":
       return {
-        loginCommand: "claude login",
+        loginCommand: "claude auth login",
         installHint: t("settings.providers.guide.claudeInstall"),
         loginHint: t("settings.providers.guide.claudeLogin"),
         defaultExecutable: "C:\\Users\\demo\\.local\\bin\\claude.exe",
@@ -163,7 +164,7 @@ function builtinGuide(providerId: string): ProviderGuide | null {
       };
     case "pi":
       return {
-        loginCommand: "pi auth",
+        loginCommand: "pi auth login",
         installHint: t("settings.providers.guide.piInstall"),
         loginHint: t("settings.providers.guide.piLogin"),
         defaultExecutable: "C:\\Users\\demo\\AppData\\Roaming\\npm\\pi.cmd",
@@ -244,15 +245,15 @@ export function getProviderLoginCommand(
     const portArg = sshHost?.port ? ` -p ${sshHost.port}` : "";
     const remoteCmd =
       remote.kind === "agy"
-        ? `${sshHost?.agyCommand ?? "agy"} --login`
+        ? `${sshHost?.agyCommand ?? "agy"} login --no-browser`
         : remote.kind === "claude"
           ? `${sshHost?.claudeCommand ?? "claude"} auth login`
           : remote.kind === "opencode"
             ? `${sshHost?.opencodeCommand ?? "opencode"} auth login`
             : remote.kind === "pi"
-              ? `${sshHost?.piCommand ?? "pi"} auth`
-              : `${sshHost?.codexCommand ?? "codex"} login`;
-    return `ssh${portArg} ${target} ${remoteCmd}`;
+              ? `${sshHost?.piCommand ?? "pi"} auth login --no-browser <provider>`
+              : `${sshHost?.codexCommand ?? "codex"} login --device-auth`;
+    return `ssh -t${portArg} ${target} ${remoteCmd}`;
   }
   const fromDetail = provider.statusDetail?.match(/`([^`]+)`/)?.[1]?.trim();
   if (fromDetail) return fromDetail;
@@ -344,6 +345,10 @@ function sanitizeConfig(raw: unknown): ProviderConfig {
       disabledModels.push(trimmed);
     }
   }
+  const { endpoints, activeEndpointId } = sanitizeEndpoints(
+    record.endpoints,
+    record.activeEndpointId,
+  );
   return {
     processMode,
     executable,
@@ -351,6 +356,8 @@ function sanitizeConfig(raw: unknown): ProviderConfig {
     env,
     enabled: record.enabled !== false,
     disabledModels,
+    ...(activeEndpointId ? { activeEndpointId } : {}),
+    ...(endpoints.length > 0 ? { endpoints } : {}),
   };
 }
 

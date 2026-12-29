@@ -16,6 +16,8 @@ import {
   ChevronRight,
   Copy,
   Loader2,
+  LogIn,
+  LogOut,
   MinusCircle,
   Monitor,
   Pencil,
@@ -49,9 +51,12 @@ import {
 import { type MessageKey, useT } from "../../i18n";
 import { isMockApi } from "../../lib/ipc";
 import { useCustomAcpStore } from "../../stores/custom-acp";
+import { useProviderAuthStore } from "../../stores/provider-auth";
 import { useProvidersStore } from "../../stores/providers";
 import { useSshHostsStore } from "../../stores/ssh-hosts";
 import { CustomAcpDialog, DeleteCustomAcpDialog } from "./CustomAcpSection";
+import { getEndpointProviderKind } from "./endpoint-presets";
+import { ProviderEndpointsPanel } from "./ProviderEndpointsPanel";
 import {
   copyTextToClipboard,
   customAcpProviderId,
@@ -274,6 +279,12 @@ export function ProviderCard({
   const updating = useProvidersStore(
     (state) => state.updatingProviders[provider.id],
   );
+  const authInfo = useProviderAuthStore(
+    (state) => state.authInfoByProvider[provider.id],
+  );
+  const loadAuthInfo = useProviderAuthStore((state) => state.loadAuthInfo);
+  const openLogin = useProviderAuthStore((state) => state.openLogin);
+  const openLogout = useProviderAuthStore((state) => state.openLogout);
 
   const [savingEnabled, setSavingEnabled] = useState(false);
   const [refreshingModels, setRefreshingModels] = useState(false);
@@ -315,7 +326,15 @@ export function ProviderCard({
 
   const remote = parseRemoteProviderId(provider.id);
   const isRemote = remote !== null;
+  const endpointKind = !customAcp ? getEndpointProviderKind(provider.id) : null;
   const effectiveEnabled = hostEnabled && config.enabled;
+
+  useEffect(() => {
+    if (!effectiveEnabled || customAcp || provider.status === "notInstalled") {
+      return;
+    }
+    void loadAuthInfo(provider.id);
+  }, [customAcp, effectiveEnabled, loadAuthInfo, provider.id, provider.status]);
   const disabledLabel = !hostEnabled
     ? t("status.provider.hostDisabled")
     : t("status.provider.disabled");
@@ -788,6 +807,11 @@ export function ProviderCard({
             status={effectiveStatus}
             disabledLabel={disabledLabel}
           />
+          {effectiveStatus === "ready" && authInfo?.authSource && (
+            <Chip className="provider-auth-source-chip">
+              {authInfo.authSource}
+            </Chip>
+          )}
         </div>
         <div className="provider-card-actions">
           <label
@@ -845,7 +869,11 @@ export function ProviderCard({
           )}
           <Button
             disabled={!effectiveEnabled || probing || savingEnabled || updating}
-            onClick={() => void onProbe(provider.id)}
+            onClick={() => {
+              void onProbe(provider.id).then(() => {
+                if (!customAcp) void loadAuthInfo(provider.id);
+              });
+            }}
             aria-label={t("settings.providers.probeAria", { name })}
           >
             <RefreshCw
@@ -858,22 +886,60 @@ export function ProviderCard({
               : t("settings.providers.reprobe")}
           </Button>
           {!customAcp && (
-            <Button
-              disabled={!effectiveEnabled || updating}
-              onClick={() => {
-                void handleCopyLogin();
-              }}
-              aria-label={
-                isRemote
-                  ? t("settings.providers.copyRemoteLoginAria", { name })
-                  : t("settings.providers.copyLoginAria", { name })
-              }
-            >
-              <Copy size={13} aria-hidden="true" />
-              {isRemote
-                ? t("settings.providers.remoteLoginCmd")
-                : t("settings.providers.copyLoginCmd")}
-            </Button>
+            <>
+              {provider.status !== "notInstalled" &&
+                authInfo?.supportsLogin !== false && (
+                  <Button
+                    variant={
+                      effectiveStatus === "notLoggedIn" ? "primary" : "default"
+                    }
+                    disabled={
+                      !effectiveEnabled || probing || savingEnabled || updating
+                    }
+                    onClick={() => openLogin(provider.id)}
+                    aria-label={t("settings.providers.auth.loginAria", {
+                      name,
+                    })}
+                  >
+                    <LogIn size={13} aria-hidden="true" />
+                    {effectiveStatus === "ready"
+                      ? t("settings.providers.auth.reloginAction")
+                      : t("settings.providers.auth.loginAction")}
+                  </Button>
+                )}
+              {effectiveStatus === "ready" &&
+                authInfo?.supportsLogout !== false && (
+                  <Button
+                    variant="ghost"
+                    disabled={
+                      !effectiveEnabled || probing || savingEnabled || updating
+                    }
+                    onClick={() => openLogout(provider.id)}
+                    aria-label={t("settings.providers.auth.logoutAria", {
+                      name,
+                    })}
+                  >
+                    <LogOut size={13} aria-hidden="true" />
+                    {t("settings.providers.auth.logoutAction")}
+                  </Button>
+                )}
+              <Button
+                disabled={!effectiveEnabled || updating}
+                onClick={() => {
+                  void handleCopyLogin();
+                }}
+                aria-label={
+                  isRemote
+                    ? t("settings.providers.copyRemoteLoginAria", { name })
+                    : t("settings.providers.copyLoginAria", { name })
+                }
+              >
+                <Copy size={13} aria-hidden="true" />
+                {isRemote
+                  ? t("settings.providers.remoteLoginCmd")
+                  : t("settings.providers.copyLoginCmd")}
+              </Button>
+            </>
           )}
           {customAcp?.actions}
         </div>
@@ -993,6 +1059,16 @@ export function ProviderCard({
             })}
           </div>
         </div>
+      )}
+
+      {endpointKind && (
+        <ProviderEndpointsPanel
+          providerId={provider.id}
+          kind={endpointKind}
+          isRemote={isRemote}
+          config={config}
+          disabled={!effectiveEnabled || updating}
+        />
       )}
 
       <div className="provider-models-section">

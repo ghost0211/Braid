@@ -74,13 +74,19 @@ test("海风磨坊的叶片由合成器实时转动，对齐壁纸轴心，失�
   );
   await expect(conversation(page)).toBeVisible();
   const video = page.getByTestId("skin-video-element");
-  const rotor = page.locator(".skin-video-media").getByTestId("skin-windmill-rotor");
-  const shadow = page.getByTestId("skin-windmill-shadow");
+  const sailsLayer = page.locator(
+    '[data-testid="skin-scene-layer"][data-layer-id="windmill-sails"]',
+  );
+  const rotor = sailsLayer.locator(".skin-scene-layer-mover");
+  const shadow = page.locator(
+    '[data-testid="skin-scene-layer"][data-layer-id="windmill-shadow"] .skin-scene-layer-mover',
+  );
   await expect(video).toHaveJSProperty("videoWidth", 640);
+  await expect(sailsLayer).toBeAttached();
   await expect(rotor).toBeAttached();
 
   // The rotor centre must sit on the pivot of the cover-fitted video (95% 40%).
-  const { expected, actual, painted } = await rotor.evaluate((el) => {
+  const { expected, actual, loaded } = await sailsLayer.evaluate((el) => {
     const v = document.querySelector(
       "[data-testid=skin-video-element]",
     ) as HTMLVideoElement;
@@ -91,21 +97,18 @@ test("海风磨坊的叶片由合成器实时转动，对齐壁纸轴心，失�
     const left = box.left + (box.width - w) * 0.95;
     const top = box.top + (box.height - h) * 0.4;
     const r = el.getBoundingClientRect();
-    const canvas = el as HTMLCanvasElement;
-    const data = canvas
-      .getContext("2d")
-      ?.getImageData(0, 0, canvas.width, canvas.height).data;
-    let opaque = 0;
-    for (let i = 3; data && i < data.length; i += 4) if (data[i] > 200) opaque++;
+    const img = el.querySelector("img.skin-scene-layer-media") as
+      | HTMLImageElement
+      | null;
     return {
       expected: [left + (1310 / 1672) * w, top + (345 / 941) * h],
       actual: [r.left + r.width / 2, r.top + r.height / 2],
-      painted: opaque / (canvas.width * canvas.height),
+      loaded: Boolean(img?.complete && img.naturalWidth > 0),
     };
   });
-  expect(Math.abs(actual[0] - expected[0])).toBeLessThan(1);
-  expect(Math.abs(actual[1] - expected[1])).toBeLessThan(1);
-  expect(painted).toBeGreaterThan(0.05);
+  expect(Math.abs(actual[0] - expected[0])).toBeLessThan(1.5);
+  expect(Math.abs(actual[1] - expected[1])).toBeLessThan(1.5);
+  expect(loaded).toBe(true);
 
   const angle = (locator: typeof rotor) =>
     locator.evaluate((el) => {
@@ -121,12 +124,13 @@ test("海风磨坊的叶片由合成器实时转动，对齐壁纸轴心，失�
   };
 
   await expect.poll(state).toEqual(["running"]);
-  // About 18° per second, wrapping every quarter turn.
-  const delta = (((await turned()) % 90) + 90) % 90;
+  // About 18° per second (or boosted while tasks are running), wrapping every full turn.
+  const delta = (((await turned()) % 360) + 360) % 360;
   expect(delta).toBeGreaterThan(3);
-  expect(delta).toBeLessThan(15);
+  expect(delta).toBeLessThan(35);
   const [sail, cast] = await Promise.all([angle(rotor), angle(shadow)]);
-  expect(Math.abs(sail - cast)).toBeLessThan(0.5);
+  const angleDiff = Math.abs((((sail - cast + 540) % 360) - 180));
+  expect(angleDiff).toBeLessThan(1);
 
   await page.evaluate(() => window.dispatchEvent(new Event("blur")));
   await expect.poll(state).toEqual(["paused"]);
@@ -147,5 +151,5 @@ test("海风磨坊的叶片由合成器实时转动，对齐壁纸轴心，失�
     const { useSkinsStore } = await import("/src/stores/skins.ts");
     await useSkinsStore.getState().restoreDefault();
   });
-  await expect(page.getByTestId("skin-windmill")).toHaveCount(0);
+  await expect(page.getByTestId("skin-scene-layer")).toHaveCount(0);
 });

@@ -111,7 +111,7 @@ export function createSeedState(): SeedState {
         plan: true,
         usage: true,
       },
-      statusDetail: "请在终端运行 `claude login` 完成登录后重新检测。",
+      statusDetail: "请在终端运行 `claude auth login` 完成登录后重新检测。",
     },
     {
       id: "kimi",

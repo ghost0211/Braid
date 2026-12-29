@@ -6,8 +6,11 @@ import type {
 import type { CSSProperties } from "react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useSkinsStore } from "../../stores/skins";
+import { useTasksStore } from "../../stores/tasks";
 import { createAquarium } from "./aquarium";
 import { LiveBackdrop } from "./LiveBackdrop";
+import { SceneLayersStage } from "./SceneLayersStage";
+import { SkinSandboxBackdrop } from "./SkinSandboxBackdrop";
 import { SkinVideoBackdrop } from "./SkinVideoBackdrop";
 import { WindmillSails } from "./WindmillSails";
 
@@ -753,7 +756,21 @@ function renderMotionLayers(kind: string, intensity: number) {
 export function SkinDynamicBackdrop() {
   const motion = useSkinsStore((state) => state.backgroundMotion);
   const sceneBackdrop = useSkinsStore((state) => state.sceneBackdrop);
+  const sceneSandbox = useSkinsStore((state) => state.sceneSandbox);
   const videoBackdrop = useSkinsStore((state) => state.videoBackdrop);
+  const effectiveTheme = useSkinsStore((state) => state.effectiveTheme);
+  const skinRev = useSkinsStore((state) => state.skinRev);
+  const activeSkinId = useSkinsStore(
+    (state) => state.activeDetail?.summary.id ?? state.settings.activeSkinId,
+  );
+  const runningTaskCount = useTasksStore((state) =>
+    state.tasks.reduce(
+      (count, task) =>
+        count +
+        (task.status === "running" || task.status === "starting" ? 1 : 0),
+      0,
+    ),
+  );
   const reducedMotion = usePrefersReducedMotion();
   const focused = useWindowFocused();
   const containerRef = useRef<HTMLDivElement | null>(null);
@@ -762,12 +779,19 @@ export function SkinDynamicBackdrop() {
   );
 
   const hasMotion = Boolean(motion && motion.kind !== "none");
-  const hasScene = Boolean(sceneBackdrop && sceneBackdrop.effects.length > 0);
+  const hasSceneEffects = Boolean(
+    sceneBackdrop && sceneBackdrop.effects.length > 0,
+  );
+  const hasSceneLayers = Boolean(
+    sceneBackdrop && sceneBackdrop.layers.length > 0,
+  );
+  const hasScene = hasSceneEffects || hasSceneLayers;
+  const hasSandbox = Boolean(sceneSandbox);
   const hasVideo = Boolean(videoBackdrop);
   const hasWindmill = motion?.kind === "windmill";
   const containerSize = useContainerDimensions(
     containerRef,
-    hasScene || hasWindmill,
+    hasScene || hasWindmill || hasSandbox,
   );
 
   // Fallback natural aspect ratio probe when `sceneAspectRatio` is not declared in manifest.
@@ -798,7 +822,7 @@ export function SkinDynamicBackdrop() {
     }
   }, []);
 
-  if (!hasMotion && !hasScene && !hasVideo) return null;
+  if (!hasMotion && !hasScene && !hasVideo && !hasSandbox) return null;
 
   const intensity = clamp(motion?.intensity, 0.1, 1, 0.5);
   const speed = clamp(motion?.speed, 0.25, 2, 1);
@@ -845,6 +869,12 @@ export function SkinDynamicBackdrop() {
       className="skin-dynamic-backdrop"
       data-skin-motion={hasMotion && motion ? motion.kind : undefined}
       data-skin-scene={hasScene ? "true" : undefined}
+      data-skin-scene-layers={
+        hasSceneLayers && sceneBackdrop
+          ? String(sceneBackdrop.layers.length)
+          : undefined
+      }
+      data-skin-sandbox={hasSandbox ? "true" : undefined}
       data-skin-video={hasVideo ? "true" : undefined}
       data-paused={paused ? "true" : undefined}
       data-reduced-motion={reducedMotion ? "true" : undefined}
@@ -863,6 +893,21 @@ export function SkinDynamicBackdrop() {
         >
           {sails}
         </SkinVideoBackdrop>
+      )}
+      {hasSandbox && sceneSandbox && (
+        <SkinSandboxBackdrop
+          key={`${activeSkinId}:${sceneSandbox.entry}`}
+          sandbox={sceneSandbox}
+          skinId={activeSkinId}
+          skinRev={skinRev}
+          effectiveTheme={effectiveTheme}
+          paused={paused}
+          reducedMotion={reducedMotion}
+          focused={focused}
+          runningTaskCount={runningTaskCount}
+          viewportWidth={containerSize.width}
+          viewportHeight={containerSize.height}
+        />
       )}
       {hasScene && sceneBackdrop && sceneLayout && (
         <div
@@ -885,6 +930,16 @@ export function SkinDynamicBackdrop() {
               height: `${sceneLayout.height}px`,
             }}
           >
+            {sceneBackdrop.layers.length > 0 && (
+              <SceneLayersStage
+                layers={sceneBackdrop.layers}
+                stage={sceneLayout}
+                paused={paused}
+                reducedMotion={reducedMotion}
+                runningTaskCount={runningTaskCount}
+                effectiveTheme={effectiveTheme}
+              />
+            )}
             {sceneBackdrop.effects.map((effect, index) =>
               renderSceneEffectItem(effect, index, sceneLayout.width),
             )}

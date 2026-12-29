@@ -6,6 +6,7 @@ export const en: Record<MessageKey, string> = {
   "common.saving": "Saving…",
   "common.cancel": "Cancel",
   "common.close": "Close",
+  "common.done": "Done",
   "common.back": "Back",
   "common.delete": "Delete",
   "common.deleting": "Deleting…",
@@ -587,7 +588,7 @@ export const en: Record<MessageKey, string> = {
   "settings.providers.guide.agyInstall":
     "Install the Antigravity CLI and ensure `agy` is available on PATH.",
   "settings.providers.guide.agyLogin":
-    "Run `agy` in a terminal to sign in, then click Recheck.",
+    "Run `agy login` in a terminal to sign in, then click Recheck.",
   "settings.providers.guide.codexInstall":
     "Install the OpenAI Codex CLI and ensure `codex` is available on PATH.",
   "settings.providers.guide.codexLogin":
@@ -595,7 +596,7 @@ export const en: Record<MessageKey, string> = {
   "settings.providers.guide.claudeInstall":
     "Install the Claude Code CLI and ensure `claude` is available on PATH.",
   "settings.providers.guide.claudeLogin":
-    "Run `claude login` in a terminal to sign in, then click Recheck.",
+    "Run `claude auth login` in a terminal to sign in, then click Recheck.",
   "settings.providers.guide.opencodeInstall":
     "Install the OpenCode CLI and ensure `opencode` is available on PATH.",
   "settings.providers.guide.opencodeLogin":
@@ -603,7 +604,7 @@ export const en: Record<MessageKey, string> = {
   "settings.providers.guide.piInstall":
     "Install the Pi Agent CLI (@earendil-works/pi-coding-agent) and ensure `pi` is on PATH.",
   "settings.providers.guide.piLogin":
-    "Run `pi auth` in a terminal or configure provider API key env vars, then click Recheck.",
+    "Run `pi auth login` in a terminal or configure provider API key env vars, then click Recheck.",
   "settings.providers.guide.kimiInstall":
     "Install Kimi Code CLI (@moonshot-ai/kimi-code) first, for example `npm i -g @moonshot-ai/kimi-code` in PowerShell or via winget (Git Bash is required on Windows), then make sure `kimi` is on PATH.",
   "settings.providers.guide.kimiLogin":
@@ -2081,6 +2082,13 @@ export const en: Record<MessageKey, string> = {
   "conversation.timeline.turnOf": "Turn {current} / {total}",
   "conversation.timeline.rangeTurns": "{range} · {count} turns",
   "conversation.timeline.splitTitle": "{title} · Turns {range}",
+  "conversation.timeline.clusterTitle": "{start} – {end}",
+  "conversation.timeline.clusterTurns":
+    "{title} · {groups} groups · {count} turns",
+  "conversation.timeline.clusterSummary": "{groups} groups · {count} turns",
+  "conversation.timeline.clusterRegionAria": "Groups and turns from {title}",
+  "conversation.timeline.clusterGroupsAria": "Section groups",
+  "conversation.timeline.groupCountBadge": "{count}",
   "conversation.timeline.image": "Image",
   "conversation.timeline.emptyMessage": "Empty message",
   "conversation.subagent.badge": "Subagent",
@@ -3316,6 +3324,183 @@ export const en: Record<MessageKey, string> = {
   "settings.providers.enableHostNow": "Enable Host",
   "settings.providers.dismissResult": "Dismiss connection test result",
   "settings.providers.sshDetectedNone": "No built-in Agents detected",
+  "settings.providers.auth.loginAction": "Sign In",
+  "settings.providers.auth.reloginAction": "Switch Account",
+  "settings.providers.auth.logoutAction": "Sign Out",
+  "settings.providers.auth.loginAria": "Sign in to {name}",
+  "settings.providers.auth.logoutAria": "Sign out of {name}",
+  "settings.providers.auth.loginTitle": "Sign in to {name}",
+  "settings.providers.auth.logoutTitle": "Sign out of {name}",
+  "settings.providers.auth.loginDesc":
+    "Authentication runs directly through the official CLI. Braid never reads or stores credential files.",
+  "settings.providers.auth.logoutDesc":
+    "Runs the official CLI logout command and drains idle pooled connections for this agent.",
+  "settings.providers.auth.loadingInfo": "Loading authentication options…",
+  "settings.providers.auth.startingLogin": "Starting official sign-in flow…",
+  "settings.providers.auth.unsupportedLogin":
+    "This provider does not support built-in sign-in. Authenticate via its CLI in your terminal.",
+  "settings.providers.auth.unsupportedLogout":
+    "This provider's CLI does not expose a non-interactive logout command.",
+  "settings.providers.auth.methodAria": "Sign-in method",
+  "settings.providers.auth.methodBrowser": "Browser OAuth",
+  "settings.providers.auth.methodDeviceCode": "Device Code",
+  "settings.providers.auth.methodTerminal": "Embedded Terminal",
+  "settings.providers.auth.waitingBrowser":
+    "Opened the sign-in page in your browser. Waiting for confirmation…",
+  "settings.providers.auth.openBrowser": "Open Browser Again",
+  "settings.providers.auth.copyUrl": "Copy Sign-in URL",
+  "settings.providers.auth.urlCopied": "Sign-in URL copied",
+  "settings.providers.auth.waitingDeviceCode":
+    "Open the verification page and enter the one-time code below…",
+  "settings.providers.auth.copyCode": "Copy Code",
+  "settings.providers.auth.codeCopied": "Device code copied",
+  "settings.providers.auth.openVerificationPage": "Open Verification Page",
+  "settings.providers.auth.openDetectedUrl": "Open Sign-in Link",
+  "settings.providers.auth.ptyWaiting": "Waiting for CLI output…",
+  "settings.providers.auth.openExternalTerminal": "Open in System Terminal",
+  "settings.providers.auth.openedExternalTerminal":
+    "Opened sign-in command in system terminal",
+  "settings.providers.auth.targetLabel": "Choose provider to sign in (Pi)",
+  "settings.providers.auth.logoutTargetLabel":
+    "Choose provider to sign out (Pi)",
+  "settings.providers.auth.targetPlaceholder":
+    "e.g. anthropic, openai, deepseek",
+  "settings.providers.auth.startLogin": "Start Sign-in",
+  "settings.providers.auth.loginSuccess":
+    "Signed in. Provider status and models refreshed.",
+  "settings.providers.auth.loginSuccessToast":
+    "Signed in and refreshed provider status",
+  "settings.providers.auth.loginFailed":
+    "Sign-in did not complete. Retry or use the system terminal.",
+  "settings.providers.auth.logoutWarning":
+    "Runs the official CLI logout for {name}. Finish or stop any running sessions on this agent first.",
+  "settings.providers.auth.confirmLogout": "Confirm Sign Out",
+  "settings.providers.auth.loggingOut": "Signing out…",
+  "settings.providers.auth.logoutSuccessToast": "Signed out of {name}",
+  "settings.providers.endpoints.heading":
+    "Third-Party Models / Compatible Gateways",
+  "settings.providers.endpoints.officialBadge": "Official Account",
+  "settings.providers.endpoints.activeBadge": "Gateway · {name}",
+  "settings.providers.endpoints.modeAria": "Choose model source",
+  "settings.providers.endpoints.modeOfficial": "Official Account",
+  "settings.providers.endpoints.modeThirdParty": "Third-Party Gateway",
+  "settings.providers.endpoints.claudeHint":
+    "Injects ANTHROPIC_BASE_URL and auth env vars per process without altering ~/.claude. API keys live in OS Keychain or an external env var — never in SQLite.",
+  "settings.providers.endpoints.codexHint":
+    "Applies process-level -c model_provider=... overrides without touching ~/.codex/config.toml. Codex 0.173+ requires an OpenAI Responses API (/v1/responses) gateway.",
+  "settings.providers.endpoints.listAria": "Saved third-party gateway profiles",
+  "settings.providers.endpoints.inUse": "Active",
+  "settings.providers.endpoints.credNone": "No Key",
+  "settings.providers.endpoints.credEnvUnset": "Env Var Unset",
+  "settings.providers.endpoints.credKeychainSet": "Keychain Saved",
+  "settings.providers.endpoints.credKeychainMissing": "Key Missing",
+  "settings.providers.endpoints.editAria": "Edit gateway {name}",
+  "settings.providers.endpoints.deleteAria": "Delete gateway {name}",
+  "settings.providers.endpoints.addProfile": "Add Gateway Profile",
+  "settings.providers.endpoints.editorAddTitle":
+    "New Third-Party Gateway Profile",
+  "settings.providers.endpoints.editorEditTitle": "Edit Gateway: {name}",
+  "settings.providers.endpoints.presetsLabel": "Quick Presets",
+  "settings.providers.endpoints.nameLabel": "Profile Name",
+  "settings.providers.endpoints.namePlaceholder":
+    "e.g. DeepSeek / Company Proxy",
+  "settings.providers.endpoints.baseUrlLabel": "Base URL",
+  "settings.providers.endpoints.keySourceLabel": "API Key Source",
+  "settings.providers.endpoints.keySourceKeychain": "OS Keychain (Recommended)",
+  "settings.providers.endpoints.keySourceEnvVar": "Environment Variable",
+  "settings.providers.endpoints.keySourceNone": "No Key Required",
+  "settings.providers.endpoints.remoteKeyNotice":
+    "SSH remote hosts read secrets from remote environment variables so plaintext keys are never sent via SSH arguments.",
+  "settings.providers.endpoints.apiKeyLabel": "API Key",
+  "settings.providers.endpoints.keyInputPlaceholder":
+    "Enter API key (stored only in OS Keychain)",
+  "settings.providers.endpoints.keyStoredPlaceholder":
+    "Saved securely in OS Keychain — enter a new value to replace",
+  "settings.providers.endpoints.saveKey": "Save to Keychain",
+  "settings.providers.endpoints.clearKey": "Clear Key",
+  "settings.providers.endpoints.keychainStoredNote":
+    "Secret is stored in your OS Keychain, never written to braid.db and never displayed back.",
+  "settings.providers.endpoints.keychainSecurityNote":
+    "Saving stores this API key in your OS Keychain (Windows Credential Manager / macOS Keychain / Linux Secret Service) — never in SQLite.",
+  "settings.providers.endpoints.envVarLabel": "Environment Variable Name",
+  "settings.providers.endpoints.envDetected": "Detected locally",
+  "settings.providers.endpoints.envNotDetected": "Not set locally",
+  "settings.providers.endpoints.envVarLocalNote":
+    "Reads the secret from this local environment variable at launch time.",
+  "settings.providers.endpoints.envVarRemoteNote":
+    "Expanded inside the remote SSH shell from the remote host environment (e.g. ~/.bashrc / ~/.profile).",
+  "settings.providers.endpoints.authHeaderLabel": "Auth Environment Variable",
+  "settings.providers.endpoints.disableTrafficLabel":
+    "Disable non-essential official traffic",
+  "settings.providers.endpoints.disableTrafficDesc":
+    "Sets CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1 so third-party gateways skip Anthropic telemetry/update calls.",
+  "settings.providers.endpoints.defaultModelLabel": "Default Model ID",
+  "settings.providers.endpoints.addModelLabel": "Add Selectable Model",
+  "settings.providers.endpoints.addModelPlaceholder":
+    "Enter model ID and press Enter",
+  "settings.providers.endpoints.addModelBtn": "Add",
+  "settings.providers.endpoints.setDefaultModelTitle":
+    "Click to set as default model",
+  "settings.providers.endpoints.removeModelAria": "Remove model {model}",
+  "settings.providers.endpoints.mappingToggle":
+    "Claude Alias Mapping (Sonnet / Opus / Haiku, optional)",
+  "settings.providers.endpoints.testAndFetch": "Test Connection & Fetch Models",
+  "settings.providers.endpoints.testing": "Testing…",
+  "settings.providers.endpoints.discoveredLabel":
+    "Found {count} models (click to add/remove):",
+  "settings.providers.endpoints.importModels": "Import First 12",
+  "settings.providers.endpoints.saveOnly": "Save Only",
+  "settings.providers.endpoints.saveAndActivate": "Save & Activate",
+  "settings.providers.endpoints.keyEmpty": "Enter an API key.",
+  "settings.providers.endpoints.keySaved": "API key saved to OS Keychain",
+  "settings.providers.endpoints.keyCleared": "API key removed from OS Keychain",
+  "settings.providers.endpoints.baseUrlRequired":
+    "Enter a gateway Base URL first.",
+  "settings.providers.endpoints.baseUrlInvalid":
+    "Enter a valid http:// or https:// gateway URL.",
+  "settings.providers.endpoints.envVarInvalid":
+    "Environment variable name must use letters, digits, and underscores only.",
+  "settings.providers.endpoints.switchedOfficial":
+    "Switched back to official account mode",
+  "settings.providers.endpoints.switchedEndpoint":
+    "Activated third-party gateway “{name}”",
+  "settings.providers.endpoints.savedToast": "Saved gateway profile “{name}”",
+  "settings.providers.endpoints.savedAndActivated":
+    "Saved and activated gateway “{name}”",
+  "settings.providers.endpoints.deletedToast":
+    "Deleted gateway profile “{name}”",
+  "settings.providers.endpoints.mapSonnet": "Sonnet Mapping",
+  "settings.providers.endpoints.mapOpus": "Opus Mapping",
+  "settings.providers.endpoints.mapHaiku": "Haiku Mapping",
+  "settings.providers.endpoints.preset.deepseekLabel": "DeepSeek",
+  "settings.providers.endpoints.preset.deepseekName": "DeepSeek Official",
+  "settings.providers.endpoints.preset.deepseekResponsesName":
+    "DeepSeek / Responses Gateway",
+  "settings.providers.endpoints.preset.glmLabel": "Zhipu GLM",
+  "settings.providers.endpoints.preset.glmName": "Zhipu GLM",
+  "settings.providers.endpoints.preset.kimiLabel": "Kimi",
+  "settings.providers.endpoints.preset.kimiName": "Moonshot Kimi",
+  "settings.providers.endpoints.preset.minimaxLabel": "MiniMax",
+  "settings.providers.endpoints.preset.minimaxName": "MiniMax",
+  "settings.providers.endpoints.preset.openrouterLabel": "OpenRouter",
+  "settings.providers.endpoints.preset.openrouterName": "OpenRouter",
+  "settings.providers.endpoints.preset.openrouterResponsesName":
+    "OpenRouter (Responses)",
+  "settings.providers.endpoints.preset.dashscopeLabel": "DashScope",
+  "settings.providers.endpoints.preset.dashscopeName": "Alibaba DashScope",
+  "settings.providers.endpoints.preset.siliconflowLabel": "SiliconFlow",
+  "settings.providers.endpoints.preset.siliconflowName": "SiliconFlow",
+  "settings.providers.endpoints.preset.ollamaLabel": "Local Ollama",
+  "settings.providers.endpoints.preset.ollamaName": "Local Ollama",
+  "settings.providers.endpoints.preset.lmstudioLabel": "LM Studio",
+  "settings.providers.endpoints.preset.lmstudioName": "Local LM Studio",
+  "settings.providers.endpoints.preset.customLabel": "Custom Gateway",
+  "settings.providers.endpoints.preset.customClaudeName":
+    "Custom Anthropic Gateway",
+  "settings.providers.endpoints.preset.customCodexName":
+    "Custom OpenAI-Compatible Gateway",
+  "composer.slash.loginDesc": "Sign in or switch the current agent account",
+  "composer.slash.logoutDesc": "Sign out of the current agent account",
 
   // WP-101: Embedded browser preview panel
   "preview.command.open": "Open Browser Preview",
@@ -4242,6 +4427,11 @@ export const en: Record<MessageKey, string> = {
   "skins.studio.iconSlot.composerSend": "Composer: Send Action",
   "skins.studio.iconSlot.emptyStateEmblem": "Empty State Emblem",
   "skins.studio.iconSlot.statusRunning": "Running Status Indicator",
+  "skins.studio.iconSlot.statusIdle": "Idle Status Indicator",
+  "skins.studio.iconSlot.statusStarting": "Starting Status Indicator",
+  "skins.studio.iconSlot.statusApproval": "Approval Status Indicator",
+  "skins.studio.iconSlot.statusFailed": "Failed Status Indicator",
+  "skins.studio.iconSlot.statusUnread": "Unread Done Status Indicator",
   "skins.studio.iconSlot.navThemeToggle": "Dock: Theme Toggle",
   "skins.studio.iconSlot.navQuota": "Dock: Account Quota",
   "skins.studio.iconSlot.folderClosed": "Folder: Closed",
@@ -4308,6 +4498,30 @@ export const en: Record<MessageKey, string> = {
     "Can layer together with static wallpapers and pauses automatically under reduced motion or on window blur.",
   "skins.studio.effects.motionIntensity": "Dynamic backdrop intensity",
   "skins.studio.effects.motionSpeed": "Dynamic backdrop speed",
+  "skins.studio.sceneLayers.title": "Declarative Scene Layers (sceneLayers)",
+  "skins.studio.sceneLayers.hint":
+    "Pure JSON + image/SVG GPU compositor layers locked to wallpaper coordinates (rotate / sway / bob / drift / orbit / pulse, clipPolygon, syncGroup, and running-session speed boost) without modifying Braid.",
+  "skins.studio.sceneLayers.uploadAsset": "Upload layer asset",
+  "skins.studio.sceneLayers.aspectRatioLabel":
+    "Source wallpaper aspect ratio (optional, e.g. 1.7778)",
+  "skins.studio.sceneLayers.label": "sceneLayers JSON array",
+  "skins.studio.sceneLayers.placeholder":
+    '[\n  {\n    "id": "sails",\n    "asset": "assets/scene/sails.png",\n    "x": 0.7835, "y": 0.3666, "width": 0.4187,\n    "motion": { "kind": "rotate", "periodMs": 20000, "runningSpeedMultiplier": 1.8 }\n  }\n]',
+  "skins.studio.sceneLayers.valid":
+    "Validated {count} declarative scene layer(s)",
+  "skins.studio.sceneSandbox.title":
+    "Zero-Privilege Sandboxed Scene (scene/index.html)",
+  "skins.studio.sceneSandbox.hint":
+    'Self-contained Canvas/WebGL procedural backdrop (<=256 KiB): executes inside an opaque sandbox="allow-scripts" iframe with zero network/DOM/Tauri access and one-way read-only state push (theme, tokens, runningCount, pointer).',
+  "skins.studio.sceneSandbox.uploadHtml": "Upload scene HTML",
+  "skins.studio.sceneSandbox.fpsCapLabel": "Frame rate cap hint (10-60 FPS)",
+  "skins.studio.sceneSandbox.pointerLabel":
+    "Forward passive normalized pointer coordinates",
+  "skins.studio.sceneSandbox.htmlLabel": "scene/index.html source",
+  "skins.studio.sceneSandbox.placeholder":
+    '<canvas id="c"></canvas>\n<script>\nwindow.BraidScene.onState((s) => { /* render with s.theme / s.runningCount / s.paused */ });\n</script>',
+  "skins.studio.sceneSandbox.valid":
+    "Sandboxed scene HTML static security check passed",
   "skins.studio.icons.formatHint":
     "Supports SVG / PNG / WebP / GIF (raster <= 8 MiB per image, SVG <= 512 KiB); GIF files must carry a valid GIF87a/GIF89a header.",
   "skins.studio.error.invalidGif":
@@ -4316,6 +4530,15 @@ export const en: Record<MessageKey, string> = {
     'File "{name}" is not a valid WebM / MP4 video (missing EBML or ftyp header).',
   "skins.studio.error.packageTooLarge":
     "The skin package exceeds the 25 MiB total size limit.",
+  "skins.badge.effectsCss": "Effects CSS",
+  "skins.badge.sceneSandbox": "Sandbox Scene",
+  "skins.studio.effectsCss.label": "Safe effects.css (auto-enabled by default)",
+  "skins.studio.effectsCss.hint":
+    "Allowlist-validated CSS (<=64 KiB) for session status animations, running project effects, and composer motion. Permits only @keyframes, safe @media, public skin hook selectors (.task-row-status-dot, .ui-status, .sidebar-project-row, .prompt-editor, etc.), and decorative/motion properties. Auto-applied on install.",
+  "skins.studio.effectsCss.placeholder":
+    '/* Example: custom running-session animation without editing Braid */\n.task-row-status-dot[data-kind="running"] > span {\n  animation: my-pulse 1.4s ease-in-out infinite;\n}\n@keyframes my-pulse {\n  0%, 100% { transform: scale(1); opacity: 0.85; }\n  50% { transform: scale(1.25); opacity: 1; }\n}',
+  "skins.studio.effectsCss.valid":
+    "Safe effects allowlist check passed (auto-enabled)",
   "skins.studio.css.label": "Controlled custom.css (optional)",
   "skins.studio.css.hint":
     'Only local url("asset://assets/...") references are permitted; @import, http(s):// external URLs, expression(), data:, and script protocols are blocked. Active rendering also requires enabling "Allow skin custom CSS" in Appearance.',
@@ -4326,6 +4549,10 @@ export const en: Record<MessageKey, string> = {
     "Forbidden @import rule detected ({detail})",
   "skins.studio.css.issue.forbiddenAtRule":
     "Forbidden CSS at-rule detected ({detail})",
+  "skins.studio.css.issue.forbiddenSelector":
+    "Forbidden or out-of-scope selector detected ({detail})",
+  "skins.studio.css.issue.forbiddenProperty":
+    "Disallowed CSS property or value detected ({detail})",
   "skins.studio.css.issue.forbiddenExternalUrl":
     "Forbidden external or non-asset:// URL detected ({detail})",
   "skins.studio.css.issue.forbiddenExpression":
@@ -4351,6 +4578,8 @@ export const en: Record<MessageKey, string> = {
     'File "{name}" has an unsupported format.',
   "skins.studio.error.cssUnsafe":
     "Resolve the static security warnings in Advanced CSS before saving.",
+  "skins.studio.error.tooManySceneLayers":
+    "Scene layer limit reached (maximum {limit} layers).",
   "skins.studio.action.cancel": "Cancel",
   "skins.studio.action.export": "Export .braid-skin",
   "skins.studio.action.saveApply": "Save & Apply",

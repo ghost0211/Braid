@@ -362,7 +362,7 @@ test("provider cards show ready, notLoggedIn, and notInstalled states with confi
       name: "复制 Antigravity (agy) 登录命令",
     }),
   );
-  await waitFor(() => expect(writeText).toHaveBeenCalledWith("agy"));
+  await waitFor(() => expect(writeText).toHaveBeenCalledWith("agy login"));
 
   fireEvent.click(
     within(agyCard).getByRole("button", { name: "重新检测 Antigravity (agy)" }),
@@ -418,7 +418,7 @@ test("provider cards show ready, notLoggedIn, and notInstalled states with confi
   selectAgentTab(/Claude Code/);
   const claudeCard = await screen.findByLabelText("Claude Code 配置卡片");
   expect(claudeCard.getAttribute("data-status")).toBe("notLoggedIn");
-  expect(claudeCard.textContent).toContain("claude login");
+  expect(claudeCard.textContent).toContain("claude auth login");
 
   fireEvent.click(within(claudeCard).getByRole("button", { name: "未安装" }));
   await waitFor(() =>
@@ -962,7 +962,7 @@ test("SSH host tab manages independent remote Antigravity and Codex agents with 
     );
     await waitFor(() =>
       expect(writeText).toHaveBeenCalledWith(
-        "ssh -p 2222 dev@dev-gpu /usr/local/bin/agy --login",
+        "ssh -t -p 2222 dev@dev-gpu /usr/local/bin/agy login --no-browser",
       ),
     );
 
@@ -1827,7 +1827,7 @@ test("WP-83: SSH host tab exposes Antigravity, Codex, and Pi with piCommand edit
     );
     await waitFor(() =>
       expect(writeText).toHaveBeenCalledWith(
-        "ssh -p 2222 ubuntu@ubuntu-dev /home/ubuntu/.bun/bin/pi auth",
+        "ssh -t -p 2222 ubuntu@ubuntu-dev /home/ubuntu/.bun/bin/pi auth login --no-browser <provider>",
       ),
     );
 
@@ -1964,7 +1964,7 @@ test("WP-85: SSH host tab exposes all four built-in agents including OpenCode wi
     );
     await waitFor(() =>
       expect(writeText).toHaveBeenCalledWith(
-        "ssh -p 2222 ubuntu@ubuntu-oc /home/ubuntu/.local/bin/opencode auth login",
+        "ssh -t -p 2222 ubuntu@ubuntu-oc /home/ubuntu/.local/bin/opencode auth login",
       ),
     );
 
@@ -2484,7 +2484,7 @@ test("WP-109: SSH host tab exposes Claude Code with claudeCommand, version probe
     );
     await waitFor(() =>
       expect(writeText).toHaveBeenCalledWith(
-        "ssh -p 2222 ubuntu@ubuntu-claude /home/ubuntu/.local/bin/claude auth login",
+        "ssh -t -p 2222 ubuntu@ubuntu-claude /home/ubuntu/.local/bin/claude auth login",
       ),
     );
 

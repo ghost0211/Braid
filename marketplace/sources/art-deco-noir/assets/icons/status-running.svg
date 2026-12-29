@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" fill="none">
+  <g>
+    <path d="M8 1.5v2.4M8 12.1v2.4M1.5 8h2.4M12.1 8h2.4M3.4 3.4l1.7 1.7M10.9 10.9l1.7 1.7M12.6 3.4l-1.7 1.7M5.1 10.9l-1.7 1.7" stroke="#d9b25f" stroke-opacity="0.78" stroke-width="1.1" stroke-linecap="round"/>
+    <polygon points="8,4 12,8 8,12 4,8" fill="currentColor" fill-opacity="0.22" stroke="currentColor" stroke-width="1.2"/>
+    <animateTransform attributeName="transform" type="rotate" from="0 8 8" to="360 8 8" dur="4.2s" repeatCount="indefinite"/>
+  </g>
+  <polygon points="8,6.2 9.8,8 8,9.8 6.2,8" fill="currentColor">
+    <animate attributeName="opacity" values="0.6;1;0.6" dur="1.6s" repeatCount="indefinite"/>
+  </polygon>
+</svg>

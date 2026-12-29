@@ -90,6 +90,8 @@ export function buildSkinSummary(
   options: {
     builtin: boolean;
     hasCustomCss: boolean;
+    hasEffectsCss?: boolean;
+    hasSceneSandbox?: boolean;
     installedAt?: number | null;
     sha256?: string | null;
     assetFiles?: readonly string[];
@@ -101,6 +103,8 @@ export function buildSkinSummary(
   const hasSceneEffects = Boolean(
     bg?.sceneEffects && bg.sceneEffects.length > 0,
   );
+  const hasSceneLayers = Boolean(bg?.sceneLayers && bg.sceneLayers.length > 0);
+  const hasSceneSandbox = Boolean(options.hasSceneSandbox ?? bg?.sceneSandbox);
   const hasBackground = Boolean(
     bg &&
       (bg.app ||
@@ -108,6 +112,8 @@ export function buildSkinSummary(
         bg.conversation ||
         hasMotion ||
         hasSceneEffects ||
+        hasSceneLayers ||
+        hasSceneSandbox ||
         (typeof bg.panelOpacity === "number" && bg.panelOpacity < 0.999) ||
         (typeof bg.panelBlurPx === "number" && bg.panelBlurPx > 0)),
   );
@@ -127,6 +133,8 @@ export function buildSkinSummary(
       Object.keys(manifest.icons).length > 0 ||
       typeof manifest.iconStrokeWidth === "number",
     hasCustomCss: options.hasCustomCss,
+    hasEffectsCss: Boolean(options.hasEffectsCss),
+    hasSceneSandbox,
     contrastWarningCount: warnings.length,
     installedAt: options.installedAt ?? null,
     sha256: options.sha256 ?? null,
@@ -491,9 +499,13 @@ export function getBuiltinSkinDetails(): SkinDetail[] {
       summary: buildSkinSummary(cloned, {
         builtin: true,
         hasCustomCss: false,
+        hasEffectsCss: false,
+        hasSceneSandbox: false,
       }),
       manifest: cloned,
       customCss: null,
+      effectsCss: null,
+      sceneHtml: null,
       contrastWarnings,
       assetFiles: [],
     };

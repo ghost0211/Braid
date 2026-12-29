@@ -3,7 +3,7 @@
   "id": "ink-wash",
   "name": "Ink Wash",
   "author": "Studio Sumi",
-  "version": "2.0.0",
+  "version": "2.1.0",
   "description": "Rice-paper and sumi-ink aesthetic with brush-drawn icons, serif typography, and subtle cinnabar accents.",
   "tags": [
     "dark",
@@ -137,8 +137,15 @@
     "appLogo": "assets/icons/seal-mountain.svg",
     "navNewChat": "assets/icons/enso-plus.svg",
     "composerSend": "assets/icons/brush-arrow.svg",
-    "emptyStateEmblem": "assets/icons/enso-circle.svg"
+    "emptyStateEmblem": "assets/icons/enso-circle.svg",
+    "statusRunning": "assets/icons/status-running.svg",
+    "statusStarting": "assets/icons/status-starting.svg",
+    "statusApproval": "assets/icons/status-approval.svg",
+    "statusUnread": "assets/icons/status-unread.svg",
+    "statusIdle": "assets/icons/status-idle.svg",
+    "statusFailed": "assets/icons/status-failed.svg"
   },
   "iconStrokeWidth": 1.8,
-  "customCssPath": "custom.css"
+  "customCssPath": "custom.css",
+  "effectsCssPath": "effects.css"
 }

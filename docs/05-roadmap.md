@@ -1,4 +1,4 @@
-# Braid 后续迭代路线图（v0.2.1 – v0.8.7）
+# Braid 后续迭代路线图（v0.2.1 – v0.8.8）
 
 > 本文档记录 `v0.2.0` 完成原 PRD Windows 端全部需求后，经确认的下一阶段产品演进规划与技术选型基线。具体工作包按波次拆卡至 `docs/tasks/WP-xx-*.md`。
 
@@ -23,6 +23,7 @@
 | **v0.8.5** | 输入框可调节磨砂玻璃、皮肤自定义样式与零脚本 GPU 动效 | 契约 `v1.58` 零迁移为皮肤协议扩展 `composerOpacity`/`composerBlurPx` 与 6 种 `composerStyle`、5 种 `composerEffect`（独立 `.prompt-editor-fx` 装饰层不裁切 `/` 与 `@` 补全弹层，尊重 `prefers-reduced-motion`）；既有毛玻璃壁纸皮肤自动智能兼容；外观实时微调新增 2 条输入框磨砂滑块、可视化皮肤工坊新增完整配置与预览；同步升级 `windmill-coast 1.2.0`、`winter-snow 2.4.0`、`midnight-sakura 2.4.0`、`ocean-abyss 2.1.0`、`blueprint-draft 2.1.0` 5 套官方皮肤 | 已发布（2026-12-28） |
 | **v0.8.6** | 实时交互 Canvas 水族馆动态背景引擎与「珊瑚水族馆 2.0.0」 | 契约 `v1.59` 零迁移追加 `SkinBackgroundMotionKind::Aquarium` 与客户端实时 `LiveBackdrop` Canvas 引擎（WP-146/WP-147：7 群随机巡游避障礁鱼、5 只发光水母、海龟、水流光束、鼠标经过散开/停留靠近交互、1080p 30fps 限流、失焦暂停与减少动态回退、工坊预设）；官方市场扩至 34 套上架 `coral-aquarium 2.0.0`；WP-148 补齐 `v0.8.5` 提前安装后动效缺失的指纹精确自动恢复，并将该皮肤市场最低版本门禁提升至 `0.8.6` | 已发布（2026-12-28） |
 | **v0.8.7** | 海风磨坊高刷合成器实时叶片与珊瑚水族馆景深/生物细节升级 | WP-149 为珊瑚水族馆新增实时水面波纹与光线亮度联动、水平椭圆截面立体鱼体转向、带划水/滑行/回桨动力的重绘海龟及侧栏运行中会话摆尾游鱼状态；WP-150 契约 `v1.60` 零迁移追加 `SkinBackgroundMotionKind::Windmill`，将海风磨坊四叶风车与塔身投影改由 GPU 合成器按屏幕原生刷新率旋转并同步微调透明度/模糊/遮罩，重编无叶片循环底片使 `windmill-coast 2.0.0` 体积由 9.9 MB 降至 3.8 MB（市场最低版本 `0.8.7`）；顺手修复 Windows 进程树单测 PID 复用误报 | 已发布（2026-12-28） |
+| **v0.8.8** | 内置 Agent `/login` 与第三方网关、三层皮肤动效解耦（全量 34 套皮肤升级）与超长会话 3 级时间轴 | 契约 `v1.61–v1.65`：内置 Agent 本机/SSH 统一 `/login` & `/logout` 认证流与认证来源；Claude Code & Codex 第三方模型与兼容网关（OS Keychain + 环境变量隔离、`/models` 探活与别名映射）；三层皮肤解耦架构（白名单 `effects.css` + 作用域化动画 SVG + 6 态状态图标槽、声明式 GPU `sceneLayers`、双层零权限沙箱 `sceneSandbox`）及全量 34 套官方皮肤适配升级（`coral-aquarium 3.0.0`、`windmill-coast 3.0.0`、`steampunk-brass 2.1.0` 等，`minAppVersion: 0.8.8`）；超长会话左侧时间轴每 10 组合并大长条与双栏 2 级菜单；修复 Antigravity/Codex 多额度池转交误报与全量安全加固 | 已发布（2026-12-29） |
 | 独立支线 | **WP-52** macOS 适配 | macOS 窗口/标题栏/子进程回收/打包签名实机适配 | 已合入 `main` |
 
 ---

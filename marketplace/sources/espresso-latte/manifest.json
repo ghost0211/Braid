@@ -3,7 +3,7 @@
   "id": "espresso-latte",
   "name": "Espresso Latte",
   "author": "Roast & Co.",
-  "version": "2.0.0",
+  "version": "2.1.0",
   "description": "Cozy café palette with roasted coffee-bean and warm caramel crema wallpaper, caramel accents, and soft rounded surfaces.",
   "tags": [
     "dark",
@@ -136,8 +136,15 @@
   "fonts": [],
   "icons": {
     "appLogo": "assets/icons/coffee-cup.svg",
-    "emptyStateEmblem": "assets/icons/coffee-cup.svg"
+    "emptyStateEmblem": "assets/icons/coffee-cup.svg",
+    "statusRunning": "assets/icons/status-running.svg",
+    "statusStarting": "assets/icons/status-starting.svg",
+    "statusApproval": "assets/icons/status-approval.svg",
+    "statusUnread": "assets/icons/status-unread.svg",
+    "statusIdle": "assets/icons/status-idle.svg",
+    "statusFailed": "assets/icons/status-failed.svg"
   },
   "iconStrokeWidth": 1.8,
-  "customCssPath": null
+  "customCssPath": null,
+  "effectsCssPath": "effects.css"
 }

@@ -3,7 +3,7 @@
   "id": "midnight-sakura",
   "name": "Midnight Sakura",
   "author": "Braid Community",
-  "version": "2.4.0",
+  "version": "2.5.0",
   "description": "Soft plum moonlit sakura garden with a warm flickering stone lantern, gentle pond shimmer, drifting petals, and frosted glass accents.",
   "tags": [
     "dark",
@@ -159,10 +159,17 @@
   "fonts": [],
   "icons": {
     "appLogo": "assets/icons/sakura.svg",
-    "emptyStateEmblem": "assets/icons/sakura.svg"
+    "emptyStateEmblem": "assets/icons/sakura.svg",
+    "statusRunning": "assets/icons/status-running.svg",
+    "statusStarting": "assets/icons/status-starting.svg",
+    "statusApproval": "assets/icons/status-approval.svg",
+    "statusUnread": "assets/icons/status-unread.svg",
+    "statusIdle": "assets/icons/status-idle.svg",
+    "statusFailed": "assets/icons/status-failed.svg"
   },
   "iconStrokeWidth": 1.8,
   "customCssPath": null,
+  "effectsCssPath": "effects.css",
   "effects": {
     "runningEffect": "sparkle",
     "dockStyle": "glow",

@@ -24,10 +24,12 @@ use tracing::debug;
 use crate::PROVIDER_ID;
 use crate::launch::{
     ClaudeCliCapabilities, ClaudeConfig, STRIPPED_ENV_VARS, build_probe_spawn_options,
-    build_remote_env_setup, has_gateway_or_api_key_env, resolve_spawn_target,
+    build_remote_env_setup_full, has_gateway_or_api_key_env, resolve_spawn_target,
 };
+#[cfg(test)]
+use crate::models::build_claude_models;
 use crate::models::{
-    build_claude_models, convert_claude_commands, convert_slash_command_names,
+    build_claude_models_with_endpoint, convert_claude_commands, convert_slash_command_names,
     is_standard_claude_model,
 };
 use crate::raw_log::RawLogWriter;
@@ -103,6 +105,7 @@ pub struct ProbeOutcome {
     pub models: Option<Vec<ModelInfo>>,
     pub commands: Option<Vec<SlashCommand>>,
     pub cli_capabilities: Option<ClaudeCliCapabilities>,
+    pub auth_source: Option<String>,
 }
 
 /// Parses optional CLI flags supported by `claude` from `claude --help` output.
@@ -351,7 +354,11 @@ async fn run_claude_cli(
     timeout: Duration,
 ) -> std::result::Result<CliOutput, CliRunError> {
     if let (Some(ssh), Some(program)) = (config.remote(), config.ssh_program()) {
-        let env_setup = build_remote_env_setup(&config.env);
+        let env_setup = build_remote_env_setup_full(
+            &config.env,
+            &config.env_remove,
+            &config.remote_env_aliases,
+        );
         let output = match ssh
             .agent_output_with_setup(program, cli_args, &env_setup, timeout)
             .await
@@ -388,6 +395,9 @@ async fn run_claude_cli(
     for stripped in STRIPPED_ENV_VARS {
         cmd.env_remove(stripped);
     }
+    for stripped in &config.env_remove {
+        cmd.env_remove(stripped);
+    }
     for (k, v) in &config.env {
         cmd.env(k, v);
     }
@@ -418,11 +428,122 @@ async fn run_claude_cli(
 }
 
 /// Runs `claude update` (local or remote SSH) via Braid's bounded updater helpers.
+/// Derives a concise non-secret authentication provenance label from Claude's probe
+/// metadata and configured environment variable presence (never reading secret values).
+pub fn detect_claude_auth_source(
+    auth_status: Option<&ClaudeAuthStatus>,
+    init_resp: Option<&ClaudeInitializeResponse>,
+    system_init: Option<&ClaudeSystemInit>,
+    config_env: &[(String, String)],
+    check_process_env: bool,
+) -> Option<String> {
+    let has_env_key = |key: &str| {
+        if let Some((_, val)) = config_env.iter().rev().find(|(k, _)| {
+            if cfg!(windows) {
+                k.eq_ignore_ascii_case(key)
+            } else {
+                k == key
+            }
+        }) {
+            return !val.trim().is_empty();
+        }
+        check_process_env
+            && std::env::var(key)
+                .map(|v| !v.trim().is_empty())
+                .unwrap_or(false)
+    };
+
+    if has_env_key("ANTHROPIC_BASE_URL") {
+        return Some("第三方兼容网关".to_owned());
+    }
+    if has_env_key("CLAUDE_CODE_USE_BEDROCK")
+        || has_env_key("CLAUDE_CODE_USE_VERTEX")
+        || has_env_key("CLAUDE_CODE_USE_FOUNDRY")
+    {
+        return Some("云托管网关".to_owned());
+    }
+    if has_env_key("ANTHROPIC_API_KEY") || has_env_key("ANTHROPIC_AUTH_TOKEN") {
+        return Some("Anthropic API Key".to_owned());
+    }
+    if let Some(status) = auth_status
+        && status.logged_in
+    {
+        let method = status
+            .auth_method
+            .as_deref()
+            .map(str::trim)
+            .unwrap_or_default();
+        if method.eq_ignore_ascii_case("console") {
+            return Some("Anthropic Console".to_owned());
+        }
+        if method.eq_ignore_ascii_case("apiKey") || method.eq_ignore_ascii_case("api_key") {
+            return Some("Anthropic API Key".to_owned());
+        }
+        return Some("Claude 订阅".to_owned());
+    }
+    if system_init.is_some_and(|s| {
+        s.model
+            .as_deref()
+            .map(str::trim)
+            .is_some_and(|m| !m.is_empty() && !is_standard_claude_model(m))
+    }) {
+        return Some("第三方兼容网关".to_owned());
+    }
+    if init_resp
+        .and_then(|r| r.account.as_ref())
+        .is_some_and(account_has_credentials)
+        || system_init.is_some_and(|s| {
+            s.api_key_source
+                .as_deref()
+                .map(str::trim)
+                .is_some_and(|src| !src.is_empty() && !src.eq_ignore_ascii_case("none"))
+        })
+    {
+        return Some("Claude 账号".to_owned());
+    }
+    None
+}
+
+pub(crate) async fn logout_claude(config: &ClaudeConfig) -> Result<Option<String>> {
+    use braid_core::provider_auth::{
+        LOGOUT_TIMEOUT, logout_command, logout_output, run_logout_command,
+    };
+
+    if let (Some(ssh), Some(program)) = (config.remote(), config.ssh_program()) {
+        let env_setup = build_remote_env_setup_full(
+            &config.env,
+            &config.env_remove,
+            &config.remote_env_aliases,
+        );
+        let output = ssh
+            .agent_output_with_setup(program, &["auth", "logout"], &env_setup, LOGOUT_TIMEOUT)
+            .await
+            .map_err(braid_core::ssh::map_ssh_error)?;
+        return logout_output(&config.display_name(), output);
+    }
+
+    let executable = config
+        .resolved_executable()
+        .ok_or_else(|| BraidError::new(BraidError::PROVIDER_UNAVAILABLE, INSTALL_GUIDANCE))?;
+    let (program, args) =
+        resolve_spawn_target(&executable, vec!["auth".to_string(), "logout".to_string()]);
+    let mut command = logout_command(&program, &args);
+    for stripped in STRIPPED_ENV_VARS {
+        command.env_remove(stripped);
+    }
+    command.envs(config.env.iter().cloned());
+    run_logout_command(crate::DISPLAY_NAME, command).await
+}
+
 pub(crate) async fn update_claude(config: &ClaudeConfig) -> Result<Option<String>> {
     use braid_core::updater::{UPDATE_TIMEOUT, run_update, update_command, update_output};
 
     if let (Some(ssh), Some(program)) = (config.remote(), config.ssh_program()) {
-        let env_setup = build_remote_env_setup(&config.env);
+        let env_setup = build_remote_env_setup_full(
+            &config.env,
+            &config.env_remove,
+            &config.remote_env_aliases,
+        );
         let output = ssh
             .agent_output_with_setup(program, &["update"], &env_setup, UPDATE_TIMEOUT)
             .await
@@ -472,6 +593,7 @@ pub(crate) async fn probe_claude_with_env_check(
             models: None,
             commands: None,
             cli_capabilities: None,
+            auth_source: None,
         };
     };
 
@@ -494,6 +616,7 @@ pub(crate) async fn probe_claude_with_env_check(
                 models: None,
                 commands: None,
                 cli_capabilities: None,
+                auth_source: None,
             };
         }
         Err(CliRunError::NotFound) => {
@@ -508,6 +631,7 @@ pub(crate) async fn probe_claude_with_env_check(
                 models: None,
                 commands: None,
                 cli_capabilities: None,
+                auth_source: None,
             };
         }
         Err(CliRunError::Timeout(dur)) => {
@@ -525,6 +649,7 @@ pub(crate) async fn probe_claude_with_env_check(
                 models: None,
                 commands: None,
                 cli_capabilities: None,
+                auth_source: None,
             };
         }
         Err(CliRunError::Spawn(err)) => {
@@ -539,6 +664,7 @@ pub(crate) async fn probe_claude_with_env_check(
                 models: None,
                 commands: None,
                 cli_capabilities: None,
+                auth_source: None,
             };
         }
     };
@@ -581,20 +707,57 @@ pub(crate) async fn probe_claude_with_env_check(
         check_process_env,
     );
 
+    if config.endpoint_missing_secret {
+        return ProbeOutcome {
+            info: build_provider_info(
+                config,
+                ProviderStatus::NotLoggedIn,
+                version,
+                Some(exe_str),
+                Some(
+                    "当前激活的第三方模型网关尚未配置 API Key，请在设置中填入密钥或确认环境变量已设置。".into(),
+                ),
+            ),
+            models: None,
+            commands: None,
+            cli_capabilities: Some(cli_capabilities),
+            auth_source: config
+                .endpoint_label
+                .as_deref()
+                .map(|label| format!("第三方网关 · {label}")),
+        };
+    }
+
     if decision.ready {
         let init_models = init_resp.map(|r| r.models.as_slice()).unwrap_or(&[]);
-        let models = build_claude_models(
+        let models = build_claude_models_with_endpoint(
             init_models,
             decision.active_model.as_deref(),
             &config.env,
+            &config.custom_models,
+            config.endpoint_label.is_some() && !config.custom_models.is_empty(),
             check_process_env,
         );
         let commands = extract_commands_from_handshake(handshake.as_ref());
+        let auth_source = config
+            .endpoint_label
+            .as_deref()
+            .map(|label| format!("第三方网关 · {label}"))
+            .or_else(|| {
+                detect_claude_auth_source(
+                    auth_status.as_ref(),
+                    init_resp,
+                    system_init,
+                    &config.env,
+                    check_process_env,
+                )
+            });
         ProbeOutcome {
             info: build_provider_info(config, ProviderStatus::Ready, version, Some(exe_str), None),
             models: Some(models),
             commands: (!commands.is_empty()).then_some(commands),
             cli_capabilities: Some(cli_capabilities),
+            auth_source,
         }
     } else {
         ProbeOutcome {
@@ -608,6 +771,7 @@ pub(crate) async fn probe_claude_with_env_check(
             models: None,
             commands: None,
             cli_capabilities: Some(cli_capabilities),
+            auth_source: None,
         }
     }
 }
@@ -624,10 +788,12 @@ pub async fn fetch_claude_models(config: &ClaudeConfig) -> Result<Vec<ModelInfo>
     let system_init = handshake.system_init.as_ref();
     let decision = evaluate_readiness(None, init_resp, system_init, &config.env, true);
     let init_models = init_resp.map(|r| r.models.as_slice()).unwrap_or(&[]);
-    Ok(build_claude_models(
+    Ok(build_claude_models_with_endpoint(
         init_models,
         decision.active_model.as_deref(),
         &config.env,
+        &config.custom_models,
+        config.endpoint_label.is_some() && !config.custom_models.is_empty(),
         true,
     ))
 }

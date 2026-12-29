@@ -17,6 +17,8 @@ mod office_preview;
 pub mod process;
 mod project_config;
 pub mod provider;
+pub mod provider_auth;
+pub mod provider_endpoints;
 pub mod question;
 pub mod registry;
 pub mod review;
@@ -45,6 +47,8 @@ pub use session::SessionManager;
 pub use workspace::WorkspaceService;
 pub use worktree::{PreparedWorktree, WorktreeService};
 
+pub mod skin_effects_css;
+pub mod skin_sandbox;
 pub mod skin_store;
 pub mod skins;
 pub mod ssh;

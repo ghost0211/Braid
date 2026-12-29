@@ -3,8 +3,8 @@
   "id": "windmill-coast",
   "name": "Windmill Coast · 海风磨坊",
   "author": "Braid",
-  "version": "2.0.0",
-  "description": "风车叶片跟随屏幕刷新率顺滑转动，帆影掠过白墙。薄云缓缓飘过，海面泛着碎金，草穗随风起伏。Silky live sails, slow clouds, glints on the bay and sunlight sweeping across windblown grass.",
+  "version": "3.0.0",
+  "description": "风车叶片与白墙投影全部由声明式场景图层在皮肤包内独立驱动，会话运行时随海风加速，配齐海风微光动效与 6 套动态状态图标。Pure skin-package live sails, wall shadow, coastal shimmer effects, and animated status icons.",
   "tags": [
     "dark",
     "light",
@@ -138,6 +138,82 @@
     "composerOpacity": 0.56,
     "composerBlurPx": 12,
     "sceneAspectRatio": 1.77778,
+    "sceneLayers": [
+      {
+        "id": "windmill-shadow",
+        "asset": "assets/scene/windmill-shadow.svg",
+        "x": 0.80921,
+        "y": 0.39426,
+        "width": 0.44258,
+        "originX": 0.5,
+        "originY": 0.5,
+        "opacity": 0.36,
+        "blendMode": "multiply",
+        "blurPx": 3,
+        "zIndex": 0,
+        "clipPolygon": [
+          [0.67524, 0.38257],
+          [0.78349, 0.22742],
+          [0.89115, 0.37726],
+          [0.88397, 0.38045],
+          [0.91148, 0.72582],
+          [0.66089, 0.73432],
+          [0.6866, 0.38257]
+        ],
+        "motion": {
+          "kind": "rotate",
+          "periodMs": 20000,
+          "restDeg": 35,
+          "direction": 1,
+          "amplitudeDeg": 2.4,
+          "runningSpeedMultiplier": 1.8,
+          "runningBoostPerTask": 0.35,
+          "syncGroup": "windmill-main",
+          "reducedMotion": "freeze"
+        }
+      },
+      {
+        "id": "windmill-sails",
+        "asset": "assets/scene/windmill-sails.svg",
+        "x": 0.78349,
+        "y": 0.36663,
+        "width": 0.41866,
+        "originX": 0.5,
+        "originY": 0.5,
+        "opacity": 0.88,
+        "blendMode": "normal",
+        "blurPx": 0,
+        "zIndex": 1,
+        "motion": {
+          "kind": "rotate",
+          "periodMs": 20000,
+          "restDeg": 35,
+          "direction": 1,
+          "amplitudeDeg": 2.4,
+          "runningSpeedMultiplier": 1.8,
+          "runningBoostPerTask": 0.35,
+          "syncGroup": "windmill-main",
+          "reducedMotion": "freeze"
+        }
+      },
+      {
+        "id": "windmill-hub",
+        "asset": "assets/scene/windmill-hub.svg",
+        "x": 0.78349,
+        "y": 0.36663,
+        "width": 0.02392,
+        "originX": 0.5,
+        "originY": 0.5,
+        "opacity": 0.88,
+        "blendMode": "normal",
+        "blurPx": 0,
+        "zIndex": 2,
+        "motion": {
+          "kind": "none",
+          "reducedMotion": "freeze"
+        }
+      }
+    ],
     "sceneEffects": [
       {
         "kind": "shimmer",
@@ -176,11 +252,6 @@
         "speed": 0.8
       }
     ],
-    "motion": {
-      "kind": "windmill",
-      "intensity": 1,
-      "speed": 1
-    },
     "sidebar": {
       "asset": "assets/backgrounds/coast.webp",
       "fit": "cover",
@@ -196,10 +267,16 @@
     "navNewChat": "assets/icons/breeze-plus.svg",
     "composerSend": "assets/icons/sail.svg",
     "emptyStateEmblem": "assets/icons/mill.svg",
-    "statusRunning": "assets/icons/rotor.svg"
+    "statusRunning": "assets/icons/status-running.svg",
+    "statusStarting": "assets/icons/status-starting.svg",
+    "statusApproval": "assets/icons/status-approval.svg",
+    "statusUnread": "assets/icons/status-unread.svg",
+    "statusIdle": "assets/icons/status-idle.svg",
+    "statusFailed": "assets/icons/status-failed.svg"
   },
   "iconStrokeWidth": 1.8,
   "customCssPath": null,
+  "effectsCssPath": "effects.css",
   "effects": {
     "runningEffect": "spinner",
     "dockStyle": "floating",

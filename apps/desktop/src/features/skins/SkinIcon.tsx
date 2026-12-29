@@ -34,6 +34,8 @@ export function providerToSkinIconSlot(provider: ProviderId): SkinIconSlot {
   return "providerAcp";
 }
 
+let nextSvgScopeCounter = 0;
+
 function SanitizedSvgIcon({
   markup,
   size,
@@ -44,11 +46,16 @@ function SanitizedSvgIcon({
   className?: string;
 }) {
   const hostRef = useRef<HTMLSpanElement>(null);
+  const scopeIdRef = useRef<string | null>(null);
+  if (!scopeIdRef.current) {
+    nextSvgScopeCounter += 1;
+    scopeIdRef.current = `braid-svg-${nextSvgScopeCounter}`;
+  }
 
   useLayoutEffect(() => {
     const host = hostRef.current;
     if (!host) return;
-    const svg = parseSafeSvgElement(markup);
+    const svg = parseSafeSvgElement(markup, scopeIdRef.current ?? undefined);
     if (!svg) {
       host.replaceChildren();
       return;
@@ -105,6 +112,7 @@ export function SkinIcon({
         aria-hidden="true"
         width={size}
         height={size}
+        style={{ width: size, height: size }}
         data-skin-icon="image"
         className={`skin-icon skin-icon--img ${className ?? ""}`}
       />

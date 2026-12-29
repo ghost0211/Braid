@@ -54,6 +54,19 @@ pub enum PtyError {
     Worker(String),
 }
 
+/// Parameters for launching a specific command inside a managed PTY.
+#[derive(Debug, Clone)]
+pub struct PtyCommandSpec {
+    pub program: PathBuf,
+    pub args: Vec<String>,
+    pub cwd: PathBuf,
+    pub env: Vec<(String, String)>,
+    pub env_remove: Vec<String>,
+}
+
+/// Callback invoked when a PTY command exits naturally (after output drains).
+pub type PtyExitCallback = Box<dyn FnOnce(Option<i32>, bool) + Send + 'static>;
+
 /// Creates and tracks local shell processes for integrated terminals.
 ///
 /// The manager is cheap to clone; all clones share the same sessions.
@@ -76,6 +89,7 @@ struct Session {
     killer: Mutex<Box<dyn ChildKiller + Send + Sync>>,
     pid: Option<u32>,
     exited: Mutex<bool>,
+    exit_status: Mutex<Option<(Option<i32>, bool)>>,
     exit_cv: Condvar,
     close_requested: AtomicBool,
     exit_announced: AtomicBool,
@@ -149,12 +163,50 @@ impl PtyManager {
         rows: u16,
         on_output: Box<dyn Fn(String) + Send + Sync>,
     ) -> Result<TerminalId, PtyError> {
-        if !cwd.is_dir() {
-            return Err(PtyError::InvalidCwd(cwd.display().to_string()));
+        let (program, args) = resolve_shell();
+        self.open_internal(
+            task_id.into(),
+            PtyCommandSpec {
+                program,
+                args,
+                cwd,
+                env: Vec::new(),
+                env_remove: Vec::new(),
+            },
+            cols,
+            rows,
+            on_output,
+            None,
+        )
+    }
+
+    /// Spawns a specific interactive command inside a managed PTY and invokes `on_exit`
+    /// once output has drained (unless closed early via [`close`](Self::close)).
+    pub fn open_command(
+        &self,
+        owner_id: impl Into<String>,
+        spec: PtyCommandSpec,
+        cols: u16,
+        rows: u16,
+        on_output: Box<dyn Fn(String) + Send + Sync>,
+        on_exit: Option<PtyExitCallback>,
+    ) -> Result<TerminalId, PtyError> {
+        self.open_internal(owner_id.into(), spec, cols, rows, on_output, on_exit)
+    }
+
+    fn open_internal(
+        &self,
+        task_id: String,
+        spec: PtyCommandSpec,
+        cols: u16,
+        rows: u16,
+        on_output: Box<dyn Fn(String) + Send + Sync>,
+        on_exit: Option<PtyExitCallback>,
+    ) -> Result<TerminalId, PtyError> {
+        if !spec.cwd.is_dir() {
+            return Err(PtyError::InvalidCwd(spec.cwd.display().to_string()));
         }
 
-        let task_id = task_id.into();
-        let (program, args) = resolve_shell();
         let size = pty_size(cols, rows);
         let pty_system = native_pty_system();
         let pair = pty_system
@@ -172,14 +224,20 @@ impl PtyManager {
         let master = pair.master;
         let slave = pair.slave;
 
-        let mut command = CommandBuilder::new(&program);
-        for arg in &args {
+        let mut command = CommandBuilder::new(&spec.program);
+        for arg in &spec.args {
             command.arg(arg);
         }
-        command.cwd(&cwd);
+        command.cwd(&spec.cwd);
         command.env("TERM", "xterm-256color");
         command.env("COLORTERM", "truecolor");
         command.env("BRAID_TERMINAL", "1");
+        for key in &spec.env_remove {
+            command.env_remove(key);
+        }
+        for (key, value) in &spec.env {
+            command.env(key, value);
+        }
 
         let mut child = match slave.spawn_command(command) {
             Ok(child) => child,
@@ -202,6 +260,7 @@ impl PtyManager {
             killer: Mutex::new(killer),
             pid,
             exited: Mutex::new(false),
+            exit_status: Mutex::new(None),
             exit_cv: Condvar::new(),
             close_requested: AtomicBool::new(false),
             exit_announced: AtomicBool::new(false),
@@ -218,6 +277,13 @@ impl PtyManager {
                 .name(format!("pty-wait-{id}"))
                 .spawn(move || {
                     let status = child.wait();
+                    let parsed_status = match &status {
+                        Ok(exit) => (Some(exit.exit_code() as i32), exit.success()),
+                        Err(_) => (None, false),
+                    };
+                    if let Ok(mut slot) = waiter_session.exit_status.lock() {
+                        *slot = Some(parsed_status);
+                    }
                     // ConPTY keeps its output pipe open until the pseudoconsole
                     // handles are closed, so drop them before signalling exit.
                     // The reader thread will then observe EOF, flush the tail and
@@ -234,7 +300,7 @@ impl PtyManager {
                     debug!(
                         terminal_id = %waiter_session.id,
                         ?status,
-                        "PTY shell exited"
+                        "PTY process exited"
                     );
                 });
         if let Err(error) = waiter_result {
@@ -252,10 +318,19 @@ impl PtyManager {
                 .name(format!("pty-read-{id}"))
                 .spawn(move || {
                     read_output(reader, reader_output);
-                    if !reader_session.close_requested.load(Ordering::Acquire)
-                        && !reader_session.exit_announced.swap(true, Ordering::AcqRel)
-                    {
-                        (output)(EXIT_NOTICE.to_string());
+                    let closed_early = reader_session.close_requested.load(Ordering::Acquire);
+                    if !closed_early {
+                        reader_session.wait_for_exit(Duration::from_secs(2));
+                        if !reader_session.exit_announced.swap(true, Ordering::AcqRel) {
+                            if on_exit.is_none() {
+                                (output)(EXIT_NOTICE.to_string());
+                            }
+                            if let Some(callback) = on_exit {
+                                let (code, ok) =
+                                    lock(&reader_session.exit_status).unwrap_or((None, false));
+                                callback(code, ok);
+                            }
+                        }
                     }
                     inner.remove_if_same(&reader_session);
                 });
@@ -268,8 +343,8 @@ impl PtyManager {
         debug!(
             terminal_id = %id,
             task_id = %task_id,
-            shell = %program.display(),
-            cwd = %cwd.display(),
+            program = %spec.program.display(),
+            cwd = %spec.cwd.display(),
             cols,
             rows,
             "Opened PTY terminal"
@@ -662,5 +737,54 @@ mod tests {
     fn resolves_the_platform_shell() {
         let (program, _args) = resolve_shell();
         assert!(program.is_absolute() || find_program(&program.to_string_lossy()).is_some());
+    }
+
+    #[test]
+    fn open_command_streams_output_and_notifies_exit() {
+        use std::sync::mpsc;
+
+        let manager = PtyManager::new();
+        let output_buf = Arc::new(Mutex::new(String::new()));
+        let output_clone = Arc::clone(&output_buf);
+        let (tx, rx) = mpsc::channel();
+
+        #[cfg(windows)]
+        let spec = PtyCommandSpec {
+            program: PathBuf::from("cmd.exe"),
+            args: vec!["/C".into(), "echo braid-auth-pty-ok".into()],
+            cwd: std::env::temp_dir(),
+            env: vec![],
+            env_remove: vec![],
+        };
+        #[cfg(not(windows))]
+        let spec = PtyCommandSpec {
+            program: PathBuf::from("sh"),
+            args: vec!["-c".into(), "echo braid-auth-pty-ok".into()],
+            cwd: std::env::temp_dir(),
+            env: vec![],
+            env_remove: vec![],
+        };
+
+        let _id = manager
+            .open_command(
+                "auth-test",
+                spec,
+                80,
+                24,
+                Box::new(move |chunk| {
+                    output_clone.lock().unwrap().push_str(&chunk);
+                }),
+                Some(Box::new(move |code, ok| {
+                    let _ = tx.send((code, ok));
+                })),
+            )
+            .expect("open_command succeeds");
+
+        let (code, ok) = rx
+            .recv_timeout(Duration::from_secs(5))
+            .expect("on_exit should fire");
+        assert_eq!(code, Some(0));
+        assert!(ok);
+        assert!(output_buf.lock().unwrap().contains("braid-auth-pty-ok"));
     }
 }

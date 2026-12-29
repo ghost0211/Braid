@@ -877,6 +877,18 @@ export function SkinsSection() {
                                 {t("skins.badge.icons")}
                               </span>
                             )}
+                            {skin.hasEffectsCss && (
+                              <span className="skin-badge">
+                                <Sparkles size={11} aria-hidden="true" />
+                                {t("skins.badge.effectsCss")}
+                              </span>
+                            )}
+                            {skin.hasSceneSandbox && (
+                              <span className="skin-badge">
+                                <Sparkles size={11} aria-hidden="true" />
+                                {t("skins.badge.sceneSandbox")}
+                              </span>
+                            )}
                             {skin.hasCustomCss && (
                               <span className="skin-badge">
                                 <Code2 size={11} aria-hidden="true" />

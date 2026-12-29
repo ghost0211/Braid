@@ -882,7 +882,46 @@ pub fn build_linux_external_commands(info: &TaskCliResumeInfo) -> Vec<ExternalTe
         .collect()
 }
 
+/// Opens a platform system terminal executing an arbitrary argv safely (used by
+/// interactive auth fallback in addition to native CLI session resume).
+pub fn spawn_external_command(argv: &[String], cwd: Option<&Path>, is_remote: bool) -> Result<()> {
+    spawn_external_command_with_env(argv, cwd, is_remote, &[], &[])
+}
+
+/// Launches an arbitrary argv in an external system terminal while applying custom
+/// environment overrides and removals (e.g. stripping `CLAUDECODE` and forwarding `cfg.env`).
+pub fn spawn_external_command_with_env(
+    argv: &[String],
+    cwd: Option<&Path>,
+    is_remote: bool,
+    env: &[(String, String)],
+    env_remove: &[String],
+) -> Result<()> {
+    let cwd_string = cwd
+        .map(|p| p.to_string_lossy().into_owned())
+        .unwrap_or_else(|| std::env::temp_dir().to_string_lossy().into_owned());
+    let info = TaskCliResumeInfo {
+        supported: !argv.is_empty(),
+        provider_session_id: None,
+        command_line: None,
+        argv: argv.to_vec(),
+        cwd: cwd_string,
+        is_remote,
+        can_sync_back: false,
+        unsupported_reason: None,
+    };
+    spawn_external_terminal_with_env(&info, env, env_remove)
+}
+
 fn spawn_external_terminal(info: &TaskCliResumeInfo) -> Result<()> {
+    spawn_external_terminal_with_env(info, &[], &[])
+}
+
+fn spawn_external_terminal_with_env(
+    info: &TaskCliResumeInfo,
+    env: &[(String, String)],
+    env_remove: &[String],
+) -> Result<()> {
     if !info.supported || info.argv.is_empty() {
         return Err(BraidError::new(
             BraidError::CONFLICT,
@@ -904,7 +943,7 @@ fn spawn_external_terminal(info: &TaskCliResumeInfo) -> Result<()> {
 
     let mut last_err: Option<BraidError> = None;
     for spec in candidates {
-        match spawn_candidate(&spec) {
+        match spawn_candidate(&spec, env, env_remove) {
             Ok(()) => return Ok(()),
             Err(err) if err.code == BraidError::PROVIDER_UNAVAILABLE => {
                 last_err = Some(err);
@@ -921,12 +960,22 @@ fn spawn_external_terminal(info: &TaskCliResumeInfo) -> Result<()> {
     }))
 }
 
-fn spawn_candidate(spec: &ExternalTerminalCommand) -> Result<()> {
+fn spawn_candidate(
+    spec: &ExternalTerminalCommand,
+    env: &[(String, String)],
+    env_remove: &[String],
+) -> Result<()> {
     let mut cmd = std::process::Command::new(&spec.program);
     cmd.args(&spec.args)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null());
+    for key in env_remove {
+        cmd.env_remove(key);
+    }
+    for (key, value) in env {
+        cmd.env(key, value);
+    }
     if let Some(dir) = &spec.cwd {
         cmd.current_dir(dir);
     }

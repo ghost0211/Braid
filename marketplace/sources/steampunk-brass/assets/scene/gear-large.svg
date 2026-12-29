@@ -1,0 +1,35 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 240 240" fill="none">
+  <defs>
+    <radialGradient id="sbGearLgBody" cx="42%" cy="36%" r="64%">
+      <stop offset="0%" stop-color="#f7dca0"/>
+      <stop offset="45%" stop-color="#cf8e3c"/>
+      <stop offset="82%" stop-color="#8b551c"/>
+      <stop offset="100%" stop-color="#53300d"/>
+    </radialGradient>
+    <radialGradient id="sbGearLgHub" cx="38%" cy="34%" r="68%">
+      <stop offset="0%" stop-color="#ffeab8"/>
+      <stop offset="55%" stop-color="#c98534"/>
+      <stop offset="100%" stop-color="#5e3711"/>
+    </radialGradient>
+  </defs>
+  <path d="M204.47 110.50 L215.61 111.34 L224.84 114.23 L224.84 125.77 L215.61 128.66 L204.47 129.50 L201.67 143.55 L211.64 148.59 L219.07 154.79 L214.65 165.45 L205.02 164.59 L194.40 161.10 L186.44 173.01 L193.73 181.48 L198.21 190.05 L190.05 198.21 L181.48 193.73 L173.01 186.44 L161.10 194.40 L164.59 205.02 L165.45 214.65 L154.79 219.07 L148.59 211.64 L143.55 201.67 L129.50 204.47 L128.66 215.61 L125.77 224.84 L114.23 224.84 L111.34 215.61 L110.50 204.47 L96.45 201.67 L91.41 211.64 L85.21 219.07 L74.55 214.65 L75.41 205.02 L78.90 194.40 L66.99 186.44 L58.52 193.73 L49.95 198.21 L41.79 190.05 L46.27 181.48 L53.56 173.01 L45.60 161.10 L34.98 164.59 L25.35 165.45 L20.93 154.79 L28.36 148.59 L38.33 143.55 L35.53 129.50 L24.39 128.66 L15.16 125.77 L15.16 114.23 L24.39 111.34 L35.53 110.50 L38.33 96.45 L28.36 91.41 L20.93 85.21 L25.35 74.55 L34.98 75.41 L45.60 78.90 L53.56 66.99 L46.27 58.52 L41.79 49.95 L49.95 41.79 L58.52 46.27 L66.99 53.56 L78.90 45.60 L75.41 34.98 L74.55 25.35 L85.21 20.93 L91.41 28.36 L96.45 38.33 L110.50 35.53 L111.34 24.39 L114.23 15.16 L125.77 15.16 L128.66 24.39 L129.50 35.53 L143.55 38.33 L148.59 28.36 L154.79 20.93 L165.45 25.35 L164.59 34.98 L161.10 45.60 L173.01 53.56 L181.48 46.27 L190.05 41.79 L198.21 49.95 L193.73 58.52 L186.44 66.99 L194.40 78.90 L205.02 75.41 L214.65 74.55 L219.07 85.21 L211.64 91.41 L201.67 96.45 Z M189.40 129.14 A70.00 70.00 0 0 1 162.61 175.53 L141.92 148.56 A36.00 36.00 0 0 0 155.69 124.70 Z M146.79 184.67 A70.00 70.00 0 0 1 93.21 184.67 L106.22 153.26 A36.00 36.00 0 0 0 133.78 153.26 Z M77.39 175.53 A70.00 70.00 0 0 1 50.60 129.14 L84.31 124.70 A36.00 36.00 0 0 0 98.08 148.56 Z M50.60 110.86 A70.00 70.00 0 0 1 77.39 64.47 L98.08 91.44 A36.00 36.00 0 0 0 84.31 115.30 Z M93.21 55.33 A70.00 70.00 0 0 1 146.79 55.33 L133.78 86.74 A36.00 36.00 0 0 0 106.22 86.74 Z M162.61 64.47 A70.00 70.00 0 0 1 189.40 110.86 L155.69 115.30 A36.00 36.00 0 0 0 141.92 91.44 Z" fill="url(#sbGearLgBody)" fill-rule="evenodd" stroke="#ffe5a3" stroke-opacity="0.65" stroke-width="1.35" stroke-linejoin="round"/>
+  <circle cx="120" cy="120" r="84" stroke="#53300d" stroke-opacity="0.7" stroke-width="1.6"/>
+  <circle cx="120" cy="120" r="71.5" stroke="#f7dca0" stroke-opacity="0.55" stroke-width="1.2"/>
+  <circle cx="120" cy="120" r="35" stroke="#6fc3b2" stroke-opacity="0.55" stroke-width="1.8" stroke-dasharray="6 4"/>
+  <circle cx="194.86" cy="140.06" r="2.30" fill="#f7dca0" stroke="#5a3612" stroke-width="0.9"/>
+  <circle cx="174.80" cy="174.80" r="2.30" fill="#f7dca0" stroke="#5a3612" stroke-width="0.9"/>
+  <circle cx="140.06" cy="194.86" r="2.30" fill="#f7dca0" stroke="#5a3612" stroke-width="0.9"/>
+  <circle cx="99.94" cy="194.86" r="2.30" fill="#f7dca0" stroke="#5a3612" stroke-width="0.9"/>
+  <circle cx="65.20" cy="174.80" r="2.30" fill="#f7dca0" stroke="#5a3612" stroke-width="0.9"/>
+  <circle cx="45.14" cy="140.06" r="2.30" fill="#f7dca0" stroke="#5a3612" stroke-width="0.9"/>
+  <circle cx="45.14" cy="99.94" r="2.30" fill="#f7dca0" stroke="#5a3612" stroke-width="0.9"/>
+  <circle cx="65.20" cy="65.20" r="2.30" fill="#f7dca0" stroke="#5a3612" stroke-width="0.9"/>
+  <circle cx="99.94" cy="45.14" r="2.30" fill="#f7dca0" stroke="#5a3612" stroke-width="0.9"/>
+  <circle cx="140.06" cy="45.14" r="2.30" fill="#f7dca0" stroke="#5a3612" stroke-width="0.9"/>
+  <circle cx="174.80" cy="65.20" r="2.30" fill="#f7dca0" stroke="#5a3612" stroke-width="0.9"/>
+  <circle cx="194.86" cy="99.94" r="2.30" fill="#f7dca0" stroke="#5a3612" stroke-width="0.9"/>
+  <circle cx="120" cy="120" r="28" fill="url(#sbGearLgHub)" stroke="#ffe5a3" stroke-opacity="0.6" stroke-width="1.3"/>
+  <polygon points="137.00,120.00 128.50,134.72 111.50,134.72 103.00,120.00 111.50,105.28 128.50,105.28" fill="#3b230c" fill-opacity="0.55" stroke="#f2cf7e" stroke-opacity="0.75" stroke-width="1.2"/>
+  <circle cx="120" cy="120" r="9.5" fill="#1b1209" stroke="#6fc3b2" stroke-opacity="0.85" stroke-width="1.6"/>
+  <rect x="117.5" y="109" width="5" height="6" rx="1" fill="#f2cf7e" fill-opacity="0.8"/>
+</svg>

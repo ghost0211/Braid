@@ -186,6 +186,7 @@ pub struct AgyFlavor {
     config: RwLock<AgyConfig>,
     cached_models: Mutex<Option<Vec<ModelInfo>>>,
     cached_commands: Mutex<AgyCommandCache>,
+    auth_source: RwLock<Option<String>>,
     command_probe_lock: tokio::sync::Mutex<()>,
 }
 
@@ -217,6 +218,7 @@ impl AgyFlavor {
             config: RwLock::new(config),
             cached_models: Mutex::new(None),
             cached_commands: Mutex::new(AgyCommandCache::default()),
+            auth_source: RwLock::new(None),
             command_probe_lock: tokio::sync::Mutex::new(()),
         }
     }
@@ -448,6 +450,12 @@ impl AcpFlavor for AgyFlavor {
         if let Some(models) = outcome.models {
             *self.cached_models.lock() = Some(models);
         }
+        *self.auth_source.write() = if outcome.info.status == braid_protocol::ProviderStatus::Ready
+        {
+            Some("Antigravity 账号".to_owned())
+        } else {
+            None
+        };
         outcome.info.capabilities.usage = true;
         outcome.info.id = self.id();
         outcome.info.display_name = self.display_name.clone();
@@ -580,6 +588,18 @@ impl AcpFlavor for AgyFlavor {
         let result = probe::update_agy(&self.config()).await;
         self.clear_model_cache();
         self.clear_command_cache();
+        result
+    }
+
+    fn auth_source(&self) -> Option<String> {
+        self.auth_source.read().clone()
+    }
+
+    async fn logout_cli(&self, _target: Option<&str>) -> Result<Option<String>> {
+        let result = probe::logout_agy(&self.config()).await;
+        self.clear_model_cache();
+        self.clear_command_cache();
+        *self.auth_source.write() = None;
         result
     }
 

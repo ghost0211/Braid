@@ -276,6 +276,37 @@ pub(crate) async fn update_pi(config: &PiConfig) -> Result<Option<String>> {
     run_update(crate::DISPLAY_NAME, command).await
 }
 
+pub(crate) async fn logout_pi(config: &PiConfig, target: Option<&str>) -> Result<Option<String>> {
+    use braid_core::provider_auth::{
+        LOGOUT_TIMEOUT, logout_command, logout_output, run_logout_command, validate_auth_target,
+    };
+
+    let provider_slug = validate_auth_target(target.unwrap_or_default())?;
+
+    if let (Some(ssh), Some(program)) = (config.remote(), config.ssh_program()) {
+        let env_setup = build_remote_env_setup(&config.env);
+        let output = ssh
+            .agent_output_with_setup(
+                program,
+                &["auth", "logout", &provider_slug],
+                &env_setup,
+                LOGOUT_TIMEOUT,
+            )
+            .await
+            .map_err(braid_core::ssh::map_ssh_error)?;
+        return logout_output(&config.display_name(), output);
+    }
+
+    let executable = config
+        .resolved_executable()
+        .ok_or_else(|| BraidError::new(BraidError::PROVIDER_UNAVAILABLE, INSTALL_GUIDANCE))?;
+    let raw_args = vec!["auth".to_owned(), "logout".to_owned(), provider_slug];
+    let (program, args) = resolve_spawn_target(&executable, raw_args);
+    let mut command = logout_command(&program, &args);
+    command.envs(config.env.iter().cloned());
+    run_logout_command(crate::DISPLAY_NAME, command).await
+}
+
 /// Probes Pi CLI installation, version, and model readiness via `--mode rpc --no-session`.
 pub async fn probe_pi(config: &PiConfig) -> ProbeOutcome {
     let Some(executable) = config.resolved_executable() else {

@@ -3,7 +3,7 @@
   "id": "aurora-tundra",
   "name": "Aurora Tundra",
   "author": "Polar Night",
-  "version": "2.0.0",
+  "version": "2.1.0",
   "description": "Green and violet aurora curtains dancing above snowy pine silhouettes and a frozen mirror lake.",
   "tags": [
     "dark",
@@ -98,10 +98,16 @@
     "navNewChat": "assets/icons/snowflake.svg",
     "composerSend": "assets/icons/aurora-send.svg",
     "emptyStateEmblem": "assets/icons/aurora-pine.svg",
-    "statusRunning": "assets/icons/snowflake.svg"
+    "statusRunning": "assets/icons/status-running.svg",
+    "statusStarting": "assets/icons/status-starting.svg",
+    "statusApproval": "assets/icons/status-approval.svg",
+    "statusUnread": "assets/icons/status-unread.svg",
+    "statusIdle": "assets/icons/status-idle.svg",
+    "statusFailed": "assets/icons/status-failed.svg"
   },
   "iconStrokeWidth": 1.8,
   "customCssPath": null,
+  "effectsCssPath": "effects.css",
   "effects": {
     "runningEffect": "orbit",
     "dockStyle": "indicator",

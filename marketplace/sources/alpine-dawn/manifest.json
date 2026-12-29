@@ -3,7 +3,7 @@
   "id": "alpine-dawn",
   "name": "Alpine Dawn",
   "author": "North Ridge",
-  "version": "2.0.0",
+  "version": "2.1.0",
   "description": "Snow-capped alpine peaks glowing under a quiet sunrise, with crisp icy surfaces and drifting snow particles.",
   "tags": [
     "dark",
@@ -146,10 +146,17 @@
     "appLogo": "assets/icons/mountain.svg",
     "navNewChat": "assets/icons/sunrise.svg",
     "composerSend": "assets/icons/summit-send.svg",
-    "emptyStateEmblem": "assets/icons/mountain.svg"
+    "emptyStateEmblem": "assets/icons/mountain.svg",
+    "statusRunning": "assets/icons/status-running.svg",
+    "statusStarting": "assets/icons/status-starting.svg",
+    "statusApproval": "assets/icons/status-approval.svg",
+    "statusUnread": "assets/icons/status-unread.svg",
+    "statusIdle": "assets/icons/status-idle.svg",
+    "statusFailed": "assets/icons/status-failed.svg"
   },
   "iconStrokeWidth": 1.8,
   "customCssPath": null,
+  "effectsCssPath": "effects.css",
   "effects": {
     "runningEffect": "pulse",
     "dockStyle": "pill",

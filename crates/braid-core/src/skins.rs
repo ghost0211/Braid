@@ -1,10 +1,11 @@
 //! Custom skin package engine: validation, safe installation, export, controlled asset reading,
-//! built-in presets, WCAG contrast inspection, and safe-mode startup fallback (contract v1.44).
+//! built-in presets, WCAG contrast inspection, and safe-mode startup fallback (contract v1.44–v1.65).
 //!
 //! Security invariants:
-//! - Zero JS/HTML execution: strictly allowlists `manifest.json`, optional validated `custom.css`,
-//!   and validated media/font/SVG files under `assets/`. Any `.js`, `.html`, executable, or unknown
-//!   extension is rejected.
+//! - Strictly allowlists `manifest.json`, optional validated `custom.css` / `effects.css`,
+//!   optional zero-privilege sandboxed `scene/*.html` (rendered strictly inside `sandbox="allow-scripts"`
+//!   iframe with network-disabled CSP), and validated media/font/SVG files under `assets/`.
+//!   Any standalone `.js`, executable, or unknown extension is rejected.
 //! - Zip-Slip, symlink, and zip-bomb defense: rejects `..`, absolute paths, Windows drive prefixes,
 //!   symlink entries (ZIP & directory), > 128 files, > 25 MiB total uncompressed bytes, > 8 MiB
 //!   single image, > 10 MiB single font, and > 512 KiB single SVG/CSS/JSON using bounded reads.
@@ -29,7 +30,9 @@ use braid_protocol::{
     SkinBackgroundLayer, SkinBackgroundMotionKind, SkinCodeTheme, SkinComposerEffect,
     SkinComposerStyle, SkinContrastWarning, SkinDetail, SkinDockStyle, SkinFolderStyle,
     SkinFontFace, SkinIconSlot, SkinManifest, SkinPolarity, SkinProjectRunningEffect,
-    SkinRunningEffect, SkinSceneEffect, SkinSceneEffectKind, SkinSettings, SkinSummary,
+    SkinRunningEffect, SkinSceneEffect, SkinSceneEffectKind, SkinSceneLayer,
+    SkinSceneLayerBlendMode, SkinSceneLayerMotion, SkinSceneLayerMotionKind,
+    SkinSceneLayerReducedMotion, SkinSceneLayerTheme, SkinSceneSandbox, SkinSettings, SkinSummary,
     SkinVariants,
 };
 use braid_store::Store;
@@ -43,6 +46,14 @@ use zip::write::SimpleFileOptions;
 use zip::{CompressionMethod, ZipArchive, ZipWriter};
 
 use crate::error::{BraidError, Result};
+use crate::skin_effects_css::{
+    ALLOWED_SVG_ANIMATE_ATTRS, MAX_EFFECTS_CSS_BYTES, sanitize_svg_inline_style,
+    sanitize_svg_inline_style_attr, validate_effects_css,
+};
+use crate::skin_sandbox::{
+    DEFAULT_SCENE_HTML_PATH, MAX_SCENE_HTML_BYTES, validate_scene_html,
+    validate_scene_html_rel_path,
+};
 use crate::support::{map_store_error, now_ms};
 
 /// SQLite KV key storing [`SkinSettings`] inside existing storage without schema migrations.
@@ -71,6 +82,10 @@ pub const MAX_SVG_CSS_BYTES: usize = 512 * 1024;
 pub const MAX_FILES_IN_PACKAGE: usize = 128;
 /// Maximum number of anchored `background.sceneEffects` entries allowed per skin.
 pub const MAX_SCENE_EFFECTS: usize = 24;
+/// Maximum number of declarative `background.sceneLayers` entries allowed per skin (contract v1.64).
+pub const MAX_SCENE_LAYERS: usize = 24;
+/// Maximum number of vertices in a single `background.sceneLayers[].clipPolygon`.
+pub const MAX_SCENE_LAYER_CLIP_POINTS: usize = 24;
 
 const INTERNAL_META_FILENAME: &str = ".braid-skin-meta.json";
 const MAX_REGISTRY_URLS: usize = 16;
@@ -737,6 +752,50 @@ fn load_installed_detail_sync(themes_dir: &Path, skin_id: &str) -> Result<SkinDe
         None => None,
     };
 
+    let effects_css = match manifest.effects_css_path.as_deref() {
+        Some(css_rel) => {
+            let css_rel_norm = validate_custom_css_rel_path(css_rel)?;
+            let css_path = resolve_safe_child_path(&skin_dir, &css_rel_norm)?;
+            if css_path.exists() {
+                let bytes = read_bounded_regular_file(&css_path, MAX_EFFECTS_CSS_BYTES)?;
+                let text = String::from_utf8(bytes).map_err(|_| {
+                    BraidError::new(BraidError::INVALID_PATH, "effects.css must be valid UTF-8.")
+                })?;
+                validate_effects_css(&text, &asset_set)?;
+                Some(text)
+            } else {
+                None
+            }
+        }
+        None => None,
+    };
+
+    let scene_html = match manifest
+        .background
+        .as_ref()
+        .and_then(|bg| bg.scene_sandbox.as_ref())
+        .map(|sb| sb.entry.as_str())
+    {
+        Some(scene_rel) => {
+            let scene_rel_norm = validate_scene_html_rel_path(scene_rel)?;
+            let scene_path = resolve_safe_child_path(&skin_dir, &scene_rel_norm)?;
+            if scene_path.exists() {
+                let bytes = read_bounded_regular_file(&scene_path, MAX_SCENE_HTML_BYTES)?;
+                let text = String::from_utf8(bytes).map_err(|_| {
+                    BraidError::new(
+                        BraidError::INVALID_PATH,
+                        "sceneSandbox HTML must be valid UTF-8.",
+                    )
+                })?;
+                validate_scene_html(&text)?;
+                Some(text)
+            } else {
+                None
+            }
+        }
+        None => None,
+    };
+
     let meta = fs::read(skin_dir.join(INTERNAL_META_FILENAME))
         .ok()
         .and_then(|bytes| serde_json::from_slice::<InstalledSkinMeta>(&bytes).ok());
@@ -744,18 +803,24 @@ fn load_installed_detail_sync(themes_dir: &Path, skin_id: &str) -> Result<SkinDe
     let preview_asset = select_preview_asset(&manifest, &asset_set);
     let summary = build_skin_summary(
         &manifest,
-        false,
-        custom_css.is_some(),
-        &contrast_warnings,
-        meta.as_ref().map(|m| m.installed_at),
-        meta.map(|m| m.sha256),
-        preview_asset,
+        SkinSummaryMeta {
+            builtin: false,
+            has_custom_css: custom_css.is_some(),
+            has_effects_css: effects_css.is_some(),
+            has_scene_sandbox: scene_html.is_some(),
+            warnings: &contrast_warnings,
+            installed_at: meta.as_ref().map(|m| m.installed_at),
+            sha256: meta.map(|m| m.sha256),
+            preview_asset,
+        },
     );
 
     Ok(SkinDetail {
         summary,
         manifest,
         custom_css,
+        effects_css,
+        scene_html,
         contrast_warnings,
         asset_files,
     })
@@ -1162,10 +1227,129 @@ fn save_custom_skin_sync(themes_dir: &Path, input: SaveCustomSkinInput) -> Resul
                 .clone()
                 .unwrap_or_else(|| "custom.css".to_owned());
             let css_rel = validate_custom_css_rel_path(&css_rel)?;
+            total_bytes = total_bytes.saturating_add(css.len());
+            if total_bytes > MAX_TOTAL_UNCOMPRESSED_BYTES {
+                return Err(BraidError::new(
+                    BraidError::CONFLICT,
+                    "Skin package exceeds total uncompressed limit of 25 MiB.",
+                ));
+            }
             manifest.custom_css_path = Some(css_rel.clone());
             files.insert(css_rel, css.into_bytes());
         } else {
             manifest.custom_css_path = None;
+        }
+    } else if input.preserve_existing_assets
+        && let Some(css_rel_raw) = manifest.custom_css_path.clone()
+    {
+        let css_rel = validate_custom_css_rel_path(&css_rel_raw)?;
+        let existing_css = resolve_safe_child_path(&themes_dir.join(&skin_id), &css_rel)?;
+        if existing_css.is_file() {
+            let data = read_bounded_regular_file(&existing_css, MAX_SVG_CSS_BYTES)?;
+            total_bytes = total_bytes.saturating_add(data.len());
+            if total_bytes > MAX_TOTAL_UNCOMPRESSED_BYTES {
+                return Err(BraidError::new(
+                    BraidError::CONFLICT,
+                    "Skin package exceeds total uncompressed limit of 25 MiB.",
+                ));
+            }
+            files.insert(css_rel, data);
+        }
+    }
+    if let Some(effects_css) = input.effects_css {
+        let trimmed = effects_css.trim();
+        if !trimmed.is_empty() {
+            if effects_css.len() > MAX_EFFECTS_CSS_BYTES {
+                return Err(BraidError::new(
+                    BraidError::CONFLICT,
+                    "effects.css exceeds 64 KiB limit.",
+                ));
+            }
+            let css_rel = manifest
+                .effects_css_path
+                .clone()
+                .unwrap_or_else(|| "effects.css".to_owned());
+            let css_rel = validate_custom_css_rel_path(&css_rel)?;
+            total_bytes = total_bytes.saturating_add(effects_css.len());
+            if total_bytes > MAX_TOTAL_UNCOMPRESSED_BYTES {
+                return Err(BraidError::new(
+                    BraidError::CONFLICT,
+                    "Skin package exceeds total uncompressed limit of 25 MiB.",
+                ));
+            }
+            manifest.effects_css_path = Some(css_rel.clone());
+            files.insert(css_rel, effects_css.into_bytes());
+        } else {
+            manifest.effects_css_path = None;
+        }
+    } else if input.preserve_existing_assets
+        && let Some(css_rel_raw) = manifest.effects_css_path.clone()
+    {
+        let css_rel = validate_custom_css_rel_path(&css_rel_raw)?;
+        let existing_css = resolve_safe_child_path(&themes_dir.join(&skin_id), &css_rel)?;
+        if existing_css.is_file() {
+            let data = read_bounded_regular_file(&existing_css, MAX_EFFECTS_CSS_BYTES)?;
+            total_bytes = total_bytes.saturating_add(data.len());
+            if total_bytes > MAX_TOTAL_UNCOMPRESSED_BYTES {
+                return Err(BraidError::new(
+                    BraidError::CONFLICT,
+                    "Skin package exceeds total uncompressed limit of 25 MiB.",
+                ));
+            }
+            files.insert(css_rel, data);
+        }
+    }
+
+    if let Some(scene_html) = input.scene_html {
+        let trimmed = scene_html.trim();
+        if !trimmed.is_empty() {
+            if scene_html.len() > MAX_SCENE_HTML_BYTES {
+                return Err(BraidError::new(
+                    BraidError::CONFLICT,
+                    "sceneSandbox HTML exceeds 256 KiB limit.",
+                ));
+            }
+            let bg = manifest.background.get_or_insert_with(Default::default);
+            let sb = bg.scene_sandbox.get_or_insert_with(|| SkinSceneSandbox {
+                entry: DEFAULT_SCENE_HTML_PATH.to_owned(),
+                fps_cap: None,
+                speed: None,
+                intensity: None,
+                pointer: true,
+                reduced_motion: SkinSceneLayerReducedMotion::Freeze,
+            });
+            let entry = validate_scene_html_rel_path(&sb.entry)?;
+            total_bytes = total_bytes.saturating_add(scene_html.len());
+            if total_bytes > MAX_TOTAL_UNCOMPRESSED_BYTES {
+                return Err(BraidError::new(
+                    BraidError::CONFLICT,
+                    "Skin package exceeds total uncompressed limit of 25 MiB.",
+                ));
+            }
+            sb.entry = entry.clone();
+            files.insert(entry, scene_html.into_bytes());
+        } else if let Some(bg) = manifest.background.as_mut() {
+            bg.scene_sandbox = None;
+        }
+    } else if input.preserve_existing_assets
+        && let Some(entry_raw) = manifest
+            .background
+            .as_ref()
+            .and_then(|bg| bg.scene_sandbox.as_ref())
+            .map(|sb| sb.entry.clone())
+    {
+        let entry = validate_scene_html_rel_path(&entry_raw)?;
+        let existing_scene = resolve_safe_child_path(&themes_dir.join(&skin_id), &entry)?;
+        if existing_scene.is_file() {
+            let data = read_bounded_regular_file(&existing_scene, MAX_SCENE_HTML_BYTES)?;
+            total_bytes = total_bytes.saturating_add(data.len());
+            if total_bytes > MAX_TOTAL_UNCOMPRESSED_BYTES {
+                return Err(BraidError::new(
+                    BraidError::CONFLICT,
+                    "Skin package exceeds total uncompressed limit of 25 MiB.",
+                ));
+            }
+            files.insert(entry, data);
         }
     }
 
@@ -1211,14 +1395,39 @@ fn install_validated_files_sync(
         ));
     }
 
-    // Extract optional custom CSS path before processing asset files.
+    // Extract optional custom CSS and safe effects CSS paths before processing asset files.
     let declared_css_path = match parsed_manifest.custom_css_path.as_deref() {
         Some(raw_css) => Some(validate_custom_css_rel_path(raw_css)?),
         None => None,
     };
+    let declared_effects_css_path = match parsed_manifest.effects_css_path.as_deref() {
+        Some(raw_css) => Some(validate_custom_css_rel_path(raw_css)?),
+        None => None,
+    };
+    let declared_scene_html_path = match parsed_manifest
+        .background
+        .as_ref()
+        .and_then(|bg| bg.scene_sandbox.as_ref())
+        .map(|sb| sb.entry.as_str())
+    {
+        Some(raw_scene) => Some(validate_scene_html_rel_path(raw_scene)?),
+        None => None,
+    };
+    if let (Some(c), Some(e)) = (
+        declared_css_path.as_deref(),
+        declared_effects_css_path.as_deref(),
+    ) && c.eq_ignore_ascii_case(e)
+    {
+        return Err(BraidError::new(
+            BraidError::INVALID_PATH,
+            "customCssPath and effectsCssPath must reference distinct files.",
+        ));
+    }
 
     let mut validated_assets: BTreeMap<String, Vec<u8>> = BTreeMap::new();
     let mut custom_css_text: Option<(String, String)> = None;
+    let mut effects_css_text: Option<(String, String)> = None;
+    let mut scene_html_text: Option<(String, String)> = None;
 
     for (rel_path, bytes) in raw_files {
         if rel_path == INTERNAL_META_FILENAME {
@@ -1241,6 +1450,39 @@ fn install_validated_files_sync(
                 BraidError::new(BraidError::INVALID_PATH, "custom.css must be valid UTF-8.")
             })?;
             custom_css_text = Some((rel_path, text));
+            continue;
+        }
+
+        if declared_effects_css_path.as_deref() == Some(rel_path.as_str())
+            || (declared_effects_css_path.is_none() && rel_path == "effects.css")
+        {
+            if bytes.len() > MAX_EFFECTS_CSS_BYTES {
+                return Err(BraidError::new(
+                    BraidError::CONFLICT,
+                    "effects.css exceeds 64 KiB limit.",
+                ));
+            }
+            let text = String::from_utf8(bytes).map_err(|_| {
+                BraidError::new(BraidError::INVALID_PATH, "effects.css must be valid UTF-8.")
+            })?;
+            effects_css_text = Some((rel_path, text));
+            continue;
+        }
+
+        if declared_scene_html_path.as_deref() == Some(rel_path.as_str()) {
+            if bytes.len() > MAX_SCENE_HTML_BYTES {
+                return Err(BraidError::new(
+                    BraidError::CONFLICT,
+                    "sceneSandbox HTML exceeds 256 KiB limit.",
+                ));
+            }
+            let text = String::from_utf8(bytes).map_err(|_| {
+                BraidError::new(
+                    BraidError::INVALID_PATH,
+                    "sceneSandbox HTML must be valid UTF-8.",
+                )
+            })?;
+            scene_html_text = Some((rel_path, text));
             continue;
         }
 
@@ -1311,17 +1553,49 @@ fn install_validated_files_sync(
         ));
     }
 
+    if effects_css_text.is_some() && normalized_manifest.effects_css_path.is_none() {
+        normalized_manifest.effects_css_path = Some("effects.css".to_owned());
+    } else if let Some(expected_effects) = declared_effects_css_path.as_deref()
+        && effects_css_text
+            .as_ref()
+            .is_none_or(|(p, _)| p != expected_effects)
+    {
+        return Err(BraidError::new(
+            BraidError::INVALID_PATH,
+            format!("Manifest declares effectsCssPath '{expected_effects}', but file is missing."),
+        ));
+    }
+
+    if let Some(expected_scene) = declared_scene_html_path.as_deref()
+        && scene_html_text
+            .as_ref()
+            .is_none_or(|(p, _)| p != expected_scene)
+    {
+        return Err(BraidError::new(
+            BraidError::INVALID_PATH,
+            format!(
+                "Manifest declares background.sceneSandbox.entry '{expected_scene}', but file is missing."
+            ),
+        ));
+    }
+
     let (manifest, contrast_warnings) =
         validate_and_normalize_manifest(normalized_manifest, &asset_set)?;
 
     if let Some((_, ref css)) = custom_css_text {
         validate_custom_css(css, &asset_set)?;
     }
+    if let Some((_, ref css)) = effects_css_text {
+        validate_effects_css(css, &asset_set)?;
+    }
+    if let Some((_, ref html)) = scene_html_text {
+        validate_scene_html(html)?;
+    }
 
     let normalized_manifest_bytes = serde_json::to_vec_pretty(&manifest)
         .map_err(|err| BraidError::new(BraidError::INTERNAL, err.to_string()))?;
 
-    // Compute deterministic package SHA-256 across normalized manifest, CSS, and sanitized assets.
+    // Compute deterministic package SHA-256 across normalized manifest, CSS, sandbox HTML, and sanitized assets.
     let mut hasher = Sha256::new();
     hasher.update(b"manifest.json\0");
     hasher.update(&normalized_manifest_bytes);
@@ -1329,6 +1603,16 @@ fn install_validated_files_sync(
         hasher.update(css_rel.as_bytes());
         hasher.update(b"\0");
         hasher.update(css.as_bytes());
+    }
+    if let Some((ref css_rel, ref css)) = effects_css_text {
+        hasher.update(css_rel.as_bytes());
+        hasher.update(b"\0");
+        hasher.update(css.as_bytes());
+    }
+    if let Some((ref scene_rel, ref html)) = scene_html_text {
+        hasher.update(scene_rel.as_bytes());
+        hasher.update(b"\0");
+        hasher.update(html.as_bytes());
     }
     for (rel, data) in &validated_assets {
         hasher.update(rel.as_bytes());
@@ -1353,6 +1637,20 @@ fn install_validated_files_sync(
             fs::create_dir_all(parent).map_err(io_err)?;
         }
         fs::write(target, css.as_bytes()).map_err(io_err)?;
+    }
+    if let Some((ref css_rel, ref css)) = effects_css_text {
+        let target = staging.path().join(css_rel);
+        if let Some(parent) = target.parent() {
+            fs::create_dir_all(parent).map_err(io_err)?;
+        }
+        fs::write(target, css.as_bytes()).map_err(io_err)?;
+    }
+    if let Some((ref scene_rel, ref html)) = scene_html_text {
+        let target = staging.path().join(scene_rel);
+        if let Some(parent) = target.parent() {
+            fs::create_dir_all(parent).map_err(io_err)?;
+        }
+        fs::write(target, html.as_bytes()).map_err(io_err)?;
     }
     for (rel, data) in &validated_assets {
         let target = staging.path().join(rel);
@@ -1393,12 +1691,16 @@ fn install_validated_files_sync(
     let preview_asset = select_preview_asset(&manifest, &asset_set);
     Ok(build_skin_summary(
         &manifest,
-        false,
-        custom_css_text.is_some(),
-        &contrast_warnings,
-        Some(installed_at),
-        Some(sha256),
-        preview_asset,
+        SkinSummaryMeta {
+            builtin: false,
+            has_custom_css: custom_css_text.is_some(),
+            has_effects_css: effects_css_text.is_some(),
+            has_scene_sandbox: scene_html_text.is_some(),
+            warnings: &contrast_warnings,
+            installed_at: Some(installed_at),
+            sha256: Some(sha256),
+            preview_asset,
+        },
     ))
 }
 
@@ -1445,6 +1747,32 @@ fn export_skin_sync(themes_dir: &Path, skin_id: &str, dest_path: &Path) -> Resul
         zip.start_file(&css_rel, options)
             .map_err(|err| BraidError::new(BraidError::INTERNAL, err.to_string()))?;
         zip.write_all(css.as_bytes()).map_err(io_err)?;
+    }
+
+    if let Some(effects_css) = &detail.effects_css {
+        let css_rel = detail
+            .manifest
+            .effects_css_path
+            .as_deref()
+            .unwrap_or("effects.css");
+        let css_rel = validate_custom_css_rel_path(css_rel)?;
+        zip.start_file(&css_rel, options)
+            .map_err(|err| BraidError::new(BraidError::INTERNAL, err.to_string()))?;
+        zip.write_all(effects_css.as_bytes()).map_err(io_err)?;
+    }
+
+    if let Some(scene_html) = &detail.scene_html {
+        let scene_rel = detail
+            .manifest
+            .background
+            .as_ref()
+            .and_then(|bg| bg.scene_sandbox.as_ref())
+            .map(|sb| sb.entry.as_str())
+            .unwrap_or(DEFAULT_SCENE_HTML_PATH);
+        let scene_rel = validate_scene_html_rel_path(scene_rel)?;
+        zip.start_file(&scene_rel, options)
+            .map_err(|err| BraidError::new(BraidError::INTERNAL, err.to_string()))?;
+        zip.write_all(scene_html.as_bytes()).map_err(io_err)?;
     }
 
     if !detail.summary.builtin {
@@ -1787,6 +2115,21 @@ fn file_extension_lower(path: &str) -> Option<String> {
         .map(|s| s.to_ascii_lowercase())
 }
 
+fn is_allowed_archive_scene_html_path(normalized_rel: &str) -> bool {
+    if validate_scene_html_rel_path(normalized_rel).is_ok() {
+        return true;
+    }
+    // Support single-root wrapped archives (`<root>/scene/<file>.html`) before
+    // `unwrap_optional_single_root_folder` strips `<root>/` (B12).
+    if let Some((first, rest)) = normalized_rel.split_once('/')
+        && !first.is_empty()
+        && validate_scene_html_rel_path(rest).is_ok()
+    {
+        return true;
+    }
+    false
+}
+
 fn per_file_byte_limit(normalized_rel: &str) -> Result<usize> {
     let ext = file_extension_lower(normalized_rel).ok_or_else(|| {
         BraidError::new(
@@ -1796,6 +2139,9 @@ fn per_file_byte_limit(normalized_rel: &str) -> Result<usize> {
     })?;
     if ext == "json" || ext == "css" {
         return Ok(MAX_SVG_CSS_BYTES);
+    }
+    if ext == "html" && is_allowed_archive_scene_html_path(normalized_rel) {
+        return Ok(MAX_SCENE_HTML_BYTES);
     }
     if let Some(kind) = AssetKind::from_ext(&ext) {
         return Ok(kind.max_bytes());
@@ -2096,6 +2442,110 @@ fn downgrade_unknown_future_manifest_enums(value: &mut serde_json::Value) {
                 }
             });
         }
+
+        if let Some(scene_layers) = bg
+            .get_mut("sceneLayers")
+            .and_then(serde_json::Value::as_array_mut)
+        {
+            scene_layers.retain(|item| {
+                let Some(obj) = item.as_object() else {
+                    return true;
+                };
+                if let Some(blend) = obj
+                    .get("blendMode")
+                    .and_then(serde_json::Value::as_str)
+                    .filter(|val| {
+                        serde_json::from_value::<SkinSceneLayerBlendMode>(
+                            serde_json::Value::String((*val).to_owned()),
+                        )
+                        .is_err()
+                    })
+                {
+                    warn!(
+                        skin_id = %skin_id,
+                        blend_mode = %blend,
+                        "Skipping unknown future background.sceneLayers[].blendMode"
+                    );
+                    return false;
+                }
+                if let Some(theme) =
+                    obj.get("theme")
+                        .and_then(serde_json::Value::as_str)
+                        .filter(|val| {
+                            serde_json::from_value::<SkinSceneLayerTheme>(
+                                serde_json::Value::String((*val).to_owned()),
+                            )
+                            .is_err()
+                        })
+                {
+                    warn!(
+                        skin_id = %skin_id,
+                        layer_theme = %theme,
+                        "Skipping unknown future background.sceneLayers[].theme"
+                    );
+                    return false;
+                }
+                if let Some(motion) = obj.get("motion").and_then(serde_json::Value::as_object) {
+                    if let Some(kind) = motion
+                        .get("kind")
+                        .and_then(serde_json::Value::as_str)
+                        .filter(|val| {
+                            serde_json::from_value::<SkinSceneLayerMotionKind>(
+                                serde_json::Value::String((*val).to_owned()),
+                            )
+                            .is_err()
+                        })
+                    {
+                        warn!(
+                            skin_id = %skin_id,
+                            motion_kind = %kind,
+                            "Skipping unknown future background.sceneLayers[].motion.kind"
+                        );
+                        return false;
+                    }
+                    if let Some(reduced) = motion
+                        .get("reducedMotion")
+                        .and_then(serde_json::Value::as_str)
+                        .filter(|val| {
+                            serde_json::from_value::<SkinSceneLayerReducedMotion>(
+                                serde_json::Value::String((*val).to_owned()),
+                            )
+                            .is_err()
+                        })
+                    {
+                        warn!(
+                            skin_id = %skin_id,
+                            reduced_motion = %reduced,
+                            "Skipping unknown future background.sceneLayers[].motion.reducedMotion"
+                        );
+                        return false;
+                    }
+                }
+                true
+            });
+        }
+
+        if let Some(sandbox) = bg
+            .get_mut("sceneSandbox")
+            .and_then(serde_json::Value::as_object_mut)
+            && let Some(reduced) = sandbox
+                .get("reducedMotion")
+                .and_then(serde_json::Value::as_str)
+                .filter(|val| {
+                    serde_json::from_value::<SkinSceneLayerReducedMotion>(
+                        serde_json::Value::String((*val).to_owned()),
+                    )
+                    .is_err()
+                })
+                .map(str::to_owned)
+        {
+            warn!(
+                skin_id = %skin_id,
+                reduced_motion = %reduced,
+                "Downgrading unknown future background.sceneSandbox.reducedMotion to default"
+            );
+            sandbox.remove("reducedMotion");
+        }
     }
 
     if let Some(icons) = root
@@ -2357,13 +2807,42 @@ fn validate_and_normalize_manifest(
             validated_scene_effects.push(validate_scene_effect(effect, idx)?);
         }
         bg.scene_effects = validated_scene_effects;
+        if bg.scene_layers.len() > MAX_SCENE_LAYERS {
+            return Err(BraidError::new(
+                BraidError::CONFLICT,
+                format!(
+                    "background.sceneLayers may declare at most {MAX_SCENE_LAYERS} layers (received {}).",
+                    bg.scene_layers.len()
+                ),
+            ));
+        }
+        let mut validated_scene_layers = Vec::with_capacity(bg.scene_layers.len());
+        for (idx, layer) in bg.scene_layers.drain(..).enumerate() {
+            validated_scene_layers.push(validate_scene_layer(layer, available_assets, idx)?);
+        }
+        bg.scene_layers = validated_scene_layers;
+        if let Some(mut sandbox) = bg.scene_sandbox.take() {
+            sandbox.entry = validate_scene_html_rel_path(&sandbox.entry)?;
+            if let Some(fps_cap) = sandbox.fps_cap
+                && !(10..=60).contains(&fps_cap)
+            {
+                return Err(BraidError::new(
+                    BraidError::INVALID_PATH,
+                    format!(
+                        "background.sceneSandbox.fpsCap must be between 10 and 60 (received {fps_cap})."
+                    ),
+                ));
+            }
+            if let Some(speed) = sandbox.speed {
+                validate_range_f32(speed, 0.25, 2.0, "background.sceneSandbox.speed")?;
+            }
+            if let Some(intensity) = sandbox.intensity {
+                validate_range_f32(intensity, 0.1, 1.0, "background.sceneSandbox.intensity")?;
+            }
+            bg.scene_sandbox = Some(sandbox);
+        }
         if let Some(aspect_ratio) = bg.scene_aspect_ratio {
-            validate_range(
-                f64::from(aspect_ratio),
-                0.25,
-                8.0,
-                "background.sceneAspectRatio",
-            )?;
+            validate_range_f32(aspect_ratio, 0.25, 8.0, "background.sceneAspectRatio")?;
         }
         manifest.background = Some(bg);
     }
@@ -2410,6 +2889,21 @@ fn validate_and_normalize_manifest(
         manifest.custom_css_path = Some(validate_custom_css_rel_path(&css_path)?);
     }
 
+    if let Some(effects_path) = manifest.effects_css_path.take() {
+        let normalized = validate_custom_css_rel_path(&effects_path)?;
+        if manifest
+            .custom_css_path
+            .as_deref()
+            .is_some_and(|c| c.eq_ignore_ascii_case(&normalized))
+        {
+            return Err(BraidError::new(
+                BraidError::INVALID_PATH,
+                "effectsCssPath must not reference the same file as customCssPath.",
+            ));
+        }
+        manifest.effects_css_path = Some(normalized);
+    }
+
     // Validate or auto-derive preview swatches (4..=5 safe hex colors).
     let mut clean_swatches = Vec::new();
     for swatch in manifest.preview_swatches.drain(..) {
@@ -2452,6 +2946,16 @@ fn validate_range(value: f64, min: f64, max: f64, field: &str) -> Result<()> {
     Ok(())
 }
 
+fn validate_range_f32(value: f32, min: f32, max: f32, field: &str) -> Result<()> {
+    if !value.is_finite() || value < min || value > max {
+        return Err(BraidError::new(
+            BraidError::INVALID_PATH,
+            format!("{field} must be between {min} and {max} (received {value})."),
+        ));
+    }
+    Ok(())
+}
+
 fn validate_optional_shiki_theme(raw: Option<String>) -> Result<Option<String>> {
     let Some(raw) = raw else {
         return Ok(None);
@@ -2478,45 +2982,45 @@ fn is_strict_hex_color(raw: &str) -> bool {
 }
 
 fn validate_scene_effect(mut effect: SkinSceneEffect, idx: usize) -> Result<SkinSceneEffect> {
-    validate_range(
-        f64::from(effect.x),
+    validate_range_f32(
+        effect.x,
         0.0,
         1.0,
         &format!("background.sceneEffects[{idx}].x"),
     )?;
-    validate_range(
-        f64::from(effect.y),
+    validate_range_f32(
+        effect.y,
         0.0,
         1.0,
         &format!("background.sceneEffects[{idx}].y"),
     )?;
     if let Some(size) = effect.size {
-        validate_range(
-            f64::from(size),
+        validate_range_f32(
+            size,
             0.01,
             0.5,
             &format!("background.sceneEffects[{idx}].size"),
         )?;
     }
     if let Some(intensity) = effect.intensity {
-        validate_range(
-            f64::from(intensity),
+        validate_range_f32(
+            intensity,
             0.1,
             1.0,
             &format!("background.sceneEffects[{idx}].intensity"),
         )?;
     }
     if let Some(speed) = effect.speed {
-        validate_range(
-            f64::from(speed),
+        validate_range_f32(
+            speed,
             0.25,
             2.0,
             &format!("background.sceneEffects[{idx}].speed"),
         )?;
     }
     if let Some(angle_deg) = effect.angle_deg {
-        validate_range(
-            f64::from(angle_deg),
+        validate_range_f32(
+            angle_deg,
             -180.0,
             180.0,
             &format!("background.sceneEffects[{idx}].angleDeg"),
@@ -2537,6 +3041,296 @@ fn validate_scene_effect(mut effect: SkinSceneEffect, idx: usize) -> Result<Skin
         }
     }
     Ok(effect)
+}
+
+fn validate_scene_layer(
+    mut layer: SkinSceneLayer,
+    available_assets: &HashSet<String>,
+    idx: usize,
+) -> Result<SkinSceneLayer> {
+    if let Some(raw_id) = layer.id.take() {
+        let trimmed = raw_id.trim();
+        if !trimmed.is_empty() {
+            layer.id = Some(sanitize_metadata_text(trimmed, 48)?);
+        }
+    }
+    let rel = validate_asset_relative_path(&layer.asset)?;
+    let ext = file_extension_lower(&rel).unwrap_or_default();
+    if !matches!(
+        AssetKind::from_ext(&ext),
+        Some(AssetKind::Image | AssetKind::Svg)
+    ) {
+        return Err(BraidError::new(
+            BraidError::INVALID_PATH,
+            format!(
+                "background.sceneLayers[{idx}].asset '{rel}' must be a raster image (.png/.jpg/.webp/.avif/.gif) or sanitized .svg."
+            ),
+        ));
+    }
+    if !available_assets.contains(&rel) {
+        return Err(BraidError::new(
+            BraidError::INVALID_PATH,
+            format!("background.sceneLayers[{idx}].asset references missing file '{rel}'."),
+        ));
+    }
+    layer.asset = rel;
+
+    validate_range_f32(
+        layer.x,
+        -0.5,
+        1.5,
+        &format!("background.sceneLayers[{idx}].x"),
+    )?;
+    validate_range_f32(
+        layer.y,
+        -0.5,
+        1.5,
+        &format!("background.sceneLayers[{idx}].y"),
+    )?;
+    validate_range_f32(
+        layer.width,
+        0.005,
+        2.5,
+        &format!("background.sceneLayers[{idx}].width"),
+    )?;
+    if let Some(height) = layer.height {
+        validate_range_f32(
+            height,
+            0.005,
+            2.5,
+            &format!("background.sceneLayers[{idx}].height"),
+        )?;
+    }
+    if let Some(ox) = layer.origin_x {
+        validate_range_f32(
+            ox,
+            0.0,
+            1.0,
+            &format!("background.sceneLayers[{idx}].originX"),
+        )?;
+    }
+    if let Some(oy) = layer.origin_y {
+        validate_range_f32(
+            oy,
+            0.0,
+            1.0,
+            &format!("background.sceneLayers[{idx}].originY"),
+        )?;
+    }
+    if let Some(opacity) = layer.opacity {
+        validate_range_f32(
+            opacity,
+            0.0,
+            1.0,
+            &format!("background.sceneLayers[{idx}].opacity"),
+        )?;
+    }
+    if let Some(blur_px) = layer.blur_px {
+        validate_range_f32(
+            blur_px,
+            0.0,
+            24.0,
+            &format!("background.sceneLayers[{idx}].blurPx"),
+        )?;
+    }
+    if let Some(z_index) = layer.z_index
+        && !(-5..=20).contains(&z_index)
+    {
+        return Err(BraidError::new(
+            BraidError::INVALID_PATH,
+            format!(
+                "background.sceneLayers[{idx}].zIndex must be between -5 and 20 (received {z_index})."
+            ),
+        ));
+    }
+    if !layer.clip_polygon.is_empty() {
+        if layer.clip_polygon.len() < 3 || layer.clip_polygon.len() > MAX_SCENE_LAYER_CLIP_POINTS {
+            return Err(BraidError::new(
+                BraidError::INVALID_PATH,
+                format!(
+                    "background.sceneLayers[{idx}].clipPolygon must contain between 3 and {MAX_SCENE_LAYER_CLIP_POINTS} vertices (received {}).",
+                    layer.clip_polygon.len()
+                ),
+            ));
+        }
+        for (pt_idx, [px, py]) in layer.clip_polygon.iter().enumerate() {
+            validate_range_f32(
+                *px,
+                -0.2,
+                1.2,
+                &format!("background.sceneLayers[{idx}].clipPolygon[{pt_idx}][0]"),
+            )?;
+            validate_range_f32(
+                *py,
+                -0.2,
+                1.2,
+                &format!("background.sceneLayers[{idx}].clipPolygon[{pt_idx}][1]"),
+            )?;
+        }
+    }
+    if let Some(motion) = layer.motion.take() {
+        layer.motion = Some(validate_scene_layer_motion(motion, idx)?);
+    }
+    Ok(layer)
+}
+
+fn validate_scene_layer_motion(
+    mut motion: SkinSceneLayerMotion,
+    idx: usize,
+) -> Result<SkinSceneLayerMotion> {
+    if let Some(period_ms) = motion.period_ms
+        && !(500..=120_000).contains(&period_ms)
+    {
+        return Err(BraidError::new(
+            BraidError::INVALID_PATH,
+            format!(
+                "background.sceneLayers[{idx}].motion.periodMs must be between 500 and 120000 (received {period_ms})."
+            ),
+        ));
+    }
+    if let Some(phase) = motion.phase {
+        validate_range_f32(
+            phase,
+            0.0,
+            1.0,
+            &format!("background.sceneLayers[{idx}].motion.phase"),
+        )?;
+    }
+    if let Some(rest_deg) = motion.rest_deg {
+        validate_range_f32(
+            rest_deg,
+            -360.0,
+            360.0,
+            &format!("background.sceneLayers[{idx}].motion.restDeg"),
+        )?;
+    }
+    if let Some(direction) = motion.direction
+        && direction != 1
+        && direction != -1
+    {
+        return Err(BraidError::new(
+            BraidError::INVALID_PATH,
+            format!(
+                "background.sceneLayers[{idx}].motion.direction must be 1 or -1 (received {direction})."
+            ),
+        ));
+    }
+    if let Some(amp_deg) = motion.amplitude_deg {
+        let max_deg = if motion.kind == SkinSceneLayerMotionKind::Rotate {
+            30.0_f32
+        } else {
+            180.0_f32
+        };
+        validate_range_f32(
+            amp_deg,
+            0.0,
+            max_deg,
+            &format!("background.sceneLayers[{idx}].motion.amplitudeDeg"),
+        )?;
+    }
+    if let Some(ax) = motion.amplitude_x {
+        validate_range_f32(
+            ax,
+            -1.5,
+            1.5,
+            &format!("background.sceneLayers[{idx}].motion.amplitudeX"),
+        )?;
+    }
+    if let Some(ay) = motion.amplitude_y {
+        validate_range_f32(
+            ay,
+            -1.5,
+            1.5,
+            &format!("background.sceneLayers[{idx}].motion.amplitudeY"),
+        )?;
+    }
+    if let Some(scale_min) = motion.scale_min {
+        validate_range_f32(
+            scale_min,
+            0.2,
+            3.0,
+            &format!("background.sceneLayers[{idx}].motion.scaleMin"),
+        )?;
+    }
+    if let Some(scale_max) = motion.scale_max {
+        validate_range_f32(
+            scale_max,
+            0.2,
+            3.0,
+            &format!("background.sceneLayers[{idx}].motion.scaleMax"),
+        )?;
+    }
+    if let (Some(min), Some(max)) = (motion.scale_min, motion.scale_max)
+        && min > max
+    {
+        return Err(BraidError::new(
+            BraidError::INVALID_PATH,
+            format!(
+                "background.sceneLayers[{idx}].motion.scaleMin ({min}) must not exceed scaleMax ({max})."
+            ),
+        ));
+    }
+    if let Some(opacity_min) = motion.opacity_min {
+        validate_range_f32(
+            opacity_min,
+            0.0,
+            1.0,
+            &format!("background.sceneLayers[{idx}].motion.opacityMin"),
+        )?;
+    }
+    if let Some(opacity_max) = motion.opacity_max {
+        validate_range_f32(
+            opacity_max,
+            0.0,
+            1.0,
+            &format!("background.sceneLayers[{idx}].motion.opacityMax"),
+        )?;
+    }
+    if let (Some(min), Some(max)) = (motion.opacity_min, motion.opacity_max)
+        && min > max
+    {
+        return Err(BraidError::new(
+            BraidError::INVALID_PATH,
+            format!(
+                "background.sceneLayers[{idx}].motion.opacityMin ({min}) must not exceed opacityMax ({max})."
+            ),
+        ));
+    }
+    if let Some(mult) = motion.running_speed_multiplier {
+        validate_range_f32(
+            mult,
+            0.25,
+            6.0,
+            &format!("background.sceneLayers[{idx}].motion.runningSpeedMultiplier"),
+        )?;
+    }
+    if let Some(boost) = motion.running_boost_per_task {
+        validate_range_f32(
+            boost,
+            0.0,
+            2.0,
+            &format!("background.sceneLayers[{idx}].motion.runningBoostPerTask"),
+        )?;
+    }
+    if let Some(raw_group) = motion.sync_group.take() {
+        let trimmed = raw_group.trim();
+        if !trimmed.is_empty() {
+            if trimmed.len() > 40
+                || !trimmed
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+            {
+                return Err(BraidError::new(
+                    BraidError::INVALID_PATH,
+                    format!(
+                        "background.sceneLayers[{idx}].motion.syncGroup must be 1..=40 ASCII [a-zA-Z0-9_-] characters."
+                    ),
+                ));
+            }
+            motion.sync_group = Some(trimmed.to_owned());
+        }
+    }
+    Ok(motion)
 }
 
 fn validate_background_layer(
@@ -2938,14 +3732,29 @@ pub fn validate_custom_css(css: &str, available_assets: &HashSet<String>) -> Res
         }
     }
 
-    // Also block CSS `image-set(...)` / `src(...)` external string URLs outside `url(...)`.
+    // Also block CSS `image-set(...)` / `src(...)` / `cross-fade(...)` and external/protocol-relative URLs.
     let lower_unescaped = unescaped.to_ascii_lowercase();
-    for forbidden_proto in ["http://", "https://", "file://", "data:"] {
-        if lower_unescaped.contains(forbidden_proto) {
+    for forbidden_fn in ["image-set(", "-webkit-image-set(", "src(", "cross-fade("] {
+        if lower_unescaped.contains(forbidden_fn) {
             return Err(BraidError::new(
                 BraidError::INVALID_PATH,
                 format!(
-                    "custom.css must not reference external or data protocol '{forbidden_proto}'."
+                    "custom.css must not use forbidden CSS resource function '{forbidden_fn}'."
+                ),
+            ));
+        }
+    }
+    // Strip legitimate `asset://` occurrences before checking for protocol-relative `//` or external protocols.
+    let without_asset_scheme = lower_unescaped.replace("asset://", "asset_local:");
+    for forbidden_proto in [
+        "http://", "https://", "ws://", "wss://", "ftp://", "file://", "tauri://", "ipc://",
+        "data:", "//",
+    ] {
+        if without_asset_scheme.contains(forbidden_proto) {
+            return Err(BraidError::new(
+                BraidError::INVALID_PATH,
+                format!(
+                    "custom.css must not reference external or protocol-relative URL '{forbidden_proto}'."
                 ),
             ));
         }
@@ -2954,12 +3763,41 @@ pub fn validate_custom_css(css: &str, available_assets: &HashSet<String>) -> Res
     Ok(())
 }
 
+pub(crate) fn strip_css_comments_pub(input: &str) -> String {
+    strip_css_comments(input)
+}
+
 fn strip_css_comments(input: &str) -> String {
-    let mut out = String::with_capacity(input.len());
-    let bytes = input.as_bytes();
+    let normalized = input.replace("\r\n", "\n").replace('\r', "\n");
+    let mut out = String::with_capacity(normalized.len());
+    let bytes = normalized.as_bytes();
     let mut i = 0;
+    let mut quote: Option<u8> = None;
     while i < bytes.len() {
-        if i + 1 < bytes.len() && bytes[i] == b'/' && bytes[i + 1] == b'*' {
+        let b = bytes[i];
+        if let Some(q) = quote {
+            if b == b'\\' && i + 1 < bytes.len() {
+                out.push('\\');
+                let next_ch = normalized[i + 1..].chars().next().unwrap();
+                out.push(next_ch);
+                i += 1 + next_ch.len_utf8();
+                continue;
+            }
+            if b == q {
+                quote = None;
+            }
+            let ch = normalized[i..].chars().next().unwrap();
+            out.push(ch);
+            i += ch.len_utf8();
+            continue;
+        }
+        if b == b'"' || b == b'\'' {
+            quote = Some(b);
+            out.push(b as char);
+            i += 1;
+            continue;
+        }
+        if i + 1 < bytes.len() && b == b'/' && bytes[i + 1] == b'*' {
             i += 2;
             while i + 1 < bytes.len() && !(bytes[i] == b'*' && bytes[i + 1] == b'/') {
                 i += 1;
@@ -2971,7 +3809,7 @@ fn strip_css_comments(input: &str) -> String {
             }
             out.push(' ');
         } else {
-            let ch = input[i..].chars().next().unwrap();
+            let ch = normalized[i..].chars().next().unwrap();
             out.push(ch);
             i += ch.len_utf8();
         }
@@ -2980,11 +3818,18 @@ fn strip_css_comments(input: &str) -> String {
 }
 
 fn decode_css_escapes(input: &str) -> String {
-    let mut out = String::with_capacity(input.len());
-    let mut chars = input.chars().peekable();
+    // Normalize CRLF/CR to LF first per CSS Syntax Level 3 so `u\72\r\nl` and `\\\r\n` decode accurately.
+    let normalized = input.replace("\r\n", "\n").replace('\r', "\n");
+    let mut out = String::with_capacity(normalized.len());
+    let mut chars = normalized.chars().peekable();
     while let Some(ch) = chars.next() {
         if ch != '\\' {
             out.push(ch);
+            continue;
+        }
+        // CSS string line continuation (`\` immediately followed by `\n`) collapses to nothing.
+        if chars.peek() == Some(&'\n') {
+            let _ = chars.next();
             continue;
         }
         let mut hex = String::new();
@@ -2992,8 +3837,11 @@ fn decode_css_escapes(input: &str) -> String {
             hex.push(chars.next().unwrap());
         }
         if !hex.is_empty() {
-            // CSS allows one optional trailing whitespace after a hex escape.
-            if chars.peek().is_some_and(|next| next.is_ascii_whitespace()) {
+            // CSS consumes one optional trailing whitespace (space, tab, or normalized LF) after a hex escape.
+            if chars
+                .peek()
+                .is_some_and(|next| matches!(next, ' ' | '\t' | '\n'))
+            {
                 let _ = chars.next();
             }
             if let Ok(code) = u32::from_str_radix(&hex, 16)
@@ -3077,6 +3925,8 @@ fn strip_prefix_ascii_ci<'a>(text: &'a str, prefix: &str) -> Option<&'a str> {
 // Strong SVG Sanitizer
 // -----------------------------------------------------------------------------
 
+const SVG_XMLNS: &str = "http://www.w3.org/2000/svg";
+
 const FORBIDDEN_SVG_TAGS: &[&str] = &[
     "script",
     "foreignobject",
@@ -3096,10 +3946,8 @@ const FORBIDDEN_SVG_TAGS: &[&str] = &[
     "input",
     "button",
     "textarea",
-    "animate",
-    "animatemotion",
-    "animatetransform",
     "set",
+    "animatecolor",
     "handler",
     "discard",
 ];
@@ -3127,7 +3975,6 @@ pub fn sanitize_svg(raw: &str) -> Result<String> {
     let mut skip_stack: Vec<String> = Vec::new();
     let mut in_style = false;
     let mut style_buf = String::new();
-    let empty_assets: HashSet<String> = HashSet::new();
 
     while i < bytes.len() {
         if bytes[i] != b'<' {
@@ -3189,12 +4036,9 @@ pub fn sanitize_svg(raw: &str) -> Result<String> {
         }
 
         if let Some(close_raw) = tag_body.strip_prefix('/') {
-            let close_name = close_raw
-                .split_whitespace()
-                .next()
-                .unwrap_or("")
-                .to_ascii_lowercase();
-            let local = local_xml_name(&close_name);
+            let close_name = close_raw.split_whitespace().next().unwrap_or("");
+            let close_lower = close_name.to_ascii_lowercase();
+            let local = local_xml_name(&close_lower);
             if !skip_stack.is_empty() {
                 if skip_stack.last().map(String::as_str) == Some(local) {
                     skip_stack.pop();
@@ -3204,19 +4048,19 @@ pub fn sanitize_svg(raw: &str) -> Result<String> {
             if in_style && local == "style" {
                 in_style = false;
                 if !style_buf.trim().is_empty()
-                    && !style_buf.to_ascii_lowercase().contains("url(")
-                    && validate_custom_css(&style_buf, &empty_assets).is_ok()
+                    && let Ok(reconstructed) = sanitize_svg_inline_style(&style_buf)
+                    && !reconstructed.trim().is_empty()
                 {
                     out.push_str("<style>");
-                    out.push_str(&style_buf);
+                    out.push_str(&reconstructed);
                     out.push_str("</style>");
                 }
                 style_buf.clear();
                 continue;
             }
-            if !FORBIDDEN_SVG_TAGS.contains(&local) && is_valid_xml_name(&close_name) {
+            if !FORBIDDEN_SVG_TAGS.contains(&local) && is_valid_xml_name(close_name) {
                 out.push_str("</");
-                out.push_str(&close_name);
+                out.push_str(close_name);
                 out.push('>');
             }
             continue;
@@ -3263,7 +4107,16 @@ pub fn sanitize_svg(raw: &str) -> Result<String> {
         }
 
         let attrs_raw = inner[name_end..].trim();
-        let cleaned_attrs = sanitize_svg_attributes(attrs_raw);
+        let cleaned_attrs = sanitize_svg_attributes(tag_name, attrs_raw);
+        let cleaned_attrs = match sanitize_svg_animation_tag(local, cleaned_attrs) {
+            Some(attrs) => attrs,
+            None => {
+                if !self_closing {
+                    skip_stack.push(local.to_owned());
+                }
+                continue;
+            }
+        };
 
         out.push('<');
         out.push_str(tag_name);
@@ -3345,8 +4198,46 @@ fn is_valid_xml_name(name: &str) -> bool {
     chars.all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | ':' | '.'))
 }
 
-fn sanitize_svg_attributes(attrs_raw: &str) -> Vec<(String, String)> {
+fn sanitize_svg_animation_tag(
+    local_tag: &str,
+    attrs: Vec<(String, String)>,
+) -> Option<Vec<(String, String)>> {
+    if !matches!(local_tag, "animate" | "animatetransform" | "animatemotion") {
+        return Some(attrs);
+    }
+
+    if matches!(local_tag, "animate" | "animatetransform") {
+        let attr_name = attrs
+            .iter()
+            .find(|(k, _)| k.eq_ignore_ascii_case("attributeName"))
+            .map(|(_, v)| v.trim().to_ascii_lowercase())?;
+        if !ALLOWED_SVG_ANIMATE_ATTRS.contains(&attr_name.as_str()) {
+            return None;
+        }
+    }
+
+    let filtered = attrs
+        .into_iter()
+        .filter(|(k, v)| {
+            let local = local_xml_name(&k.to_ascii_lowercase()).to_owned();
+            // Disallow cross-element targeting on animation nodes (only `<mpath>` uses `#id`).
+            if local == "href" {
+                return false;
+            }
+            if matches!(local.as_str(), "values" | "from" | "to" | "by")
+                && v.to_ascii_lowercase().contains("url(")
+            {
+                return false;
+            }
+            true
+        })
+        .collect();
+    Some(filtered)
+}
+
+fn sanitize_svg_attributes(tag_name: &str, attrs_raw: &str) -> Vec<(String, String)> {
     let mut attrs = Vec::new();
+    let mut saw_svg_xmlns = false;
     let bytes = attrs_raw.as_bytes();
     let mut i = 0;
     while i < bytes.len() {
@@ -3416,6 +4307,18 @@ fn sanitize_svg_attributes(attrs_raw: &str) -> Vec<(String, String)> {
         }
 
         let decoded = decode_xml_entities(&attr_val);
+
+        // Allow exact SVG default namespace declaration on `<svg>` so standalone
+        // `image/svg+xml` blobs render cleanly inside `<img src="blob:...">`.
+        // Every other `http://` / `https://` attribute value remains rejected below.
+        if tag_name == "svg" && attr_name == "xmlns" && decoded == SVG_XMLNS {
+            if !saw_svg_xmlns {
+                saw_svg_xmlns = true;
+                attrs.push((attr_name.to_owned(), SVG_XMLNS.to_owned()));
+            }
+            continue;
+        }
+
         let compact_lower: String = decoded
             .chars()
             .filter(|c| !c.is_control() && !c.is_ascii_whitespace())
@@ -3447,14 +4350,11 @@ fn sanitize_svg_attributes(attrs_raw: &str) -> Vec<(String, String)> {
             }
         }
 
-        // Inline style attributes must never load external URLs or expressions.
-        if local == "style"
-            && (compact_lower.contains("url(")
-                || compact_lower.contains("expression(")
-                || compact_lower.contains("@import")
-                || compact_lower.contains("behavior:")
-                || compact_lower.contains("-moz-binding"))
-        {
+        // Inline style attributes are strictly validated & reconstructed against SVG paint/motion allowlist.
+        if local == "style" {
+            if let Some(reconstructed_style) = sanitize_svg_inline_style_attr(&decoded) {
+                attrs.push((attr_name.to_owned(), reconstructed_style));
+            }
             continue;
         }
 
@@ -3651,18 +4551,23 @@ fn has_background_config(bg: Option<&SkinBackgroundConfig>) -> bool {
                 !matches!(motion.kind, braid_protocol::SkinBackgroundMotionKind::None)
             })
             || !cfg.scene_effects.is_empty()
+            || !cfg.scene_layers.is_empty()
+            || cfg.scene_sandbox.is_some()
     })
 }
 
-fn build_skin_summary(
-    manifest: &SkinManifest,
+struct SkinSummaryMeta<'a> {
     builtin: bool,
     has_custom_css: bool,
-    warnings: &[SkinContrastWarning],
+    has_effects_css: bool,
+    has_scene_sandbox: bool,
+    warnings: &'a [SkinContrastWarning],
     installed_at: Option<i64>,
     sha256: Option<String>,
     preview_asset: Option<String>,
-) -> SkinSummary {
+}
+
+fn build_skin_summary(manifest: &SkinManifest, meta: SkinSummaryMeta<'_>) -> SkinSummary {
     SkinSummary {
         id: manifest.id.clone(),
         name: manifest.name.clone(),
@@ -3671,16 +4576,18 @@ fn build_skin_summary(
         description: manifest.description.clone(),
         tags: manifest.tags.clone(),
         preview_swatches: manifest.preview_swatches.clone(),
-        builtin,
+        builtin: meta.builtin,
         polarity: polarity_of(&manifest.variants),
         has_background: has_background_config(manifest.background.as_ref()),
         has_fonts: !manifest.fonts.is_empty(),
         has_icons: !manifest.icons.is_empty() || manifest.icon_stroke_width.is_some(),
-        has_custom_css,
-        contrast_warning_count: warnings.len() as u32,
-        installed_at,
-        sha256,
-        preview_asset,
+        has_custom_css: meta.has_custom_css,
+        has_effects_css: meta.has_effects_css,
+        has_scene_sandbox: meta.has_scene_sandbox,
+        contrast_warning_count: meta.warnings.len() as u32,
+        installed_at: meta.installed_at,
+        sha256: meta.sha256,
+        preview_asset: meta.preview_asset,
     }
 }
 
@@ -3797,6 +4704,7 @@ fn build_builtin_detail(id: &str) -> Option<SkinDetail> {
             icons: BTreeMap::new(),
             icon_stroke_width: None,
             custom_css_path: None,
+            effects_css_path: None,
             effects: None,
         },
         "catppuccin" => SkinManifest {
@@ -3889,6 +4797,7 @@ fn build_builtin_detail(id: &str) -> Option<SkinDetail> {
             icons: BTreeMap::new(),
             icon_stroke_width: None,
             custom_css_path: None,
+            effects_css_path: None,
             effects: None,
         },
         "tokyo-night" => SkinManifest {
@@ -3981,6 +4890,7 @@ fn build_builtin_detail(id: &str) -> Option<SkinDetail> {
             icons: BTreeMap::new(),
             icon_stroke_width: None,
             custom_css_path: None,
+            effects_css_path: None,
             effects: None,
         },
         "nord" => SkinManifest {
@@ -4073,6 +4983,7 @@ fn build_builtin_detail(id: &str) -> Option<SkinDetail> {
             icons: BTreeMap::new(),
             icon_stroke_width: None,
             custom_css_path: None,
+            effects_css_path: None,
             effects: None,
         },
         "rose-pine" => SkinManifest {
@@ -4166,17 +5077,32 @@ fn build_builtin_detail(id: &str) -> Option<SkinDetail> {
             icons: BTreeMap::new(),
             icon_stroke_width: None,
             custom_css_path: None,
+            effects_css_path: None,
             effects: None,
         },
         _ => return None,
     };
 
     let contrast_warnings = compute_manifest_contrast_warnings(&manifest.variants);
-    let summary = build_skin_summary(&manifest, true, false, &contrast_warnings, None, None, None);
+    let summary = build_skin_summary(
+        &manifest,
+        SkinSummaryMeta {
+            builtin: true,
+            has_custom_css: false,
+            has_effects_css: false,
+            has_scene_sandbox: false,
+            warnings: &contrast_warnings,
+            installed_at: None,
+            sha256: None,
+            preview_asset: None,
+        },
+    );
     Some(SkinDetail {
         summary,
         manifest,
         custom_css: None,
+        effects_css: None,
+        scene_html: None,
         contrast_warnings,
         asset_files: Vec::new(),
     })
@@ -4628,6 +5554,8 @@ mod tests {
                         composer_blur_px: Some(12.0),
                         motion: None,
                         scene_effects: vec![],
+                        scene_layers: vec![],
+                        scene_sandbox: None,
                         scene_aspect_ratio: None,
                     }),
                     fonts: vec![],
@@ -4637,9 +5565,12 @@ mod tests {
                     )]),
                     icon_stroke_width: Some(1.8),
                     custom_css_path: None,
+                    effects_css_path: None,
                     effects: None,
                 },
                 custom_css: Some(".app-shell { letter-spacing: 0.01em; }".into()),
+                effects_css: None,
+                scene_html: None,
                 assets: vec![
                     SkinAssetInput {
                         relative_path: "assets/bg/bg.png".into(),
@@ -4870,6 +5801,8 @@ mod tests {
             SaveCustomSkinInput {
                 manifest: updated_manifest,
                 custom_css: None,
+                effects_css: None,
+                scene_html: None,
                 assets: vec![],
                 preserve_existing_assets: true,
             },
@@ -4987,6 +5920,8 @@ mod tests {
             SaveCustomSkinInput {
                 manifest: manifest.clone(),
                 custom_css: None,
+                effects_css: None,
+                scene_html: None,
                 assets,
                 preserve_existing_assets: false,
             },
@@ -5072,6 +6007,8 @@ mod tests {
             SaveCustomSkinInput {
                 manifest: conv_manifest_val,
                 custom_css: None,
+                effects_css: None,
+                scene_html: None,
                 assets: conv_assets,
                 preserve_existing_assets: false,
             },
@@ -5098,6 +6035,8 @@ mod tests {
             SaveCustomSkinInput {
                 manifest: side_manifest,
                 custom_css: None,
+                effects_css: None,
+                scene_html: None,
                 assets: vec![SkinAssetInput {
                     relative_path: "assets/bg/side.png".into(),
                     data_base64: BASE64_STANDARD.encode(&png),
@@ -5192,6 +6131,8 @@ mod tests {
                 SaveCustomSkinInput {
                     manifest,
                     custom_css: None,
+                    effects_css: None,
+                    scene_html: None,
                     assets: vec![],
                     preserve_existing_assets: false,
                 },
@@ -5213,6 +6154,8 @@ mod tests {
             SaveCustomSkinInput {
                 manifest: gif_manifest,
                 custom_css: None,
+                effects_css: None,
+                scene_html: None,
                 assets: vec![SkinAssetInput {
                     relative_path: "assets/bg/ok.gif".into(),
                     data_base64: BASE64_STANDARD.encode(&gif),
@@ -5231,6 +6174,8 @@ mod tests {
             SaveCustomSkinInput {
                 manifest: fake_manifest,
                 custom_css: None,
+                effects_css: None,
+                scene_html: None,
                 assets: vec![SkinAssetInput {
                     relative_path: "assets/bg/fake.gif".into(),
                     data_base64: BASE64_STANDARD.encode(b"GIF89x-not-a-gif"),
@@ -5253,6 +6198,8 @@ mod tests {
             SaveCustomSkinInput {
                 manifest: icon_manifest,
                 custom_css: None,
+                effects_css: None,
+                scene_html: None,
                 assets: vec![SkinAssetInput {
                     relative_path: "assets/icons/run.avif".into(),
                     data_base64: BASE64_STANDARD.encode(&avif_bytes),
@@ -5968,6 +6915,634 @@ mod tests {
                 .expect_err("out-of-range composerBlurPx must be rejected");
             assert_eq!(err.code, BraidError::INVALID_PATH);
             assert!(err.message.contains("composerBlurPx"), "{}", err.message);
+        }
+    }
+
+    #[tokio::test]
+    async fn v163_effects_css_animated_svg_and_status_slots_install_export_and_block_unsafe() {
+        // 1. SVG sanitizer preserves safe declarative animations & paint/motion styles,
+        //    while stripping event handlers, unsafe animate targets, and layout-hijacking CSS.
+        let svg_in = r##"
+<svg viewBox="0 0 16 16">
+  <style>
+    .tail { transform-origin: right center; animation: wag 400ms ease-in-out infinite alternate; }
+    @keyframes wag { from { transform: rotate(-18deg); } to { transform: rotate(18deg); } }
+  </style>
+  <path id="swim" d="M2 8 Q8 4 14 8" fill="none"/>
+  <g class="tail">
+    <circle cx="8" cy="8" r="4" fill="currentColor">
+      <animateTransform attributeName="transform" type="rotate" from="0 8 8" to="360 8 8" dur="2s" repeatCount="indefinite" onbegin="alert(1)"/>
+      <animate attributeName="href" to="javascript:alert(1)" dur="1s"/>
+    </circle>
+    <circle cx="0" cy="0" r="1">
+      <animateMotion dur="2s" repeatCount="indefinite"><mpath href="#swim"/></animateMotion>
+    </circle>
+  </g>
+</svg>"##;
+        let svg_out = sanitize_svg(svg_in).expect("animated svg should sanitize");
+        assert!(svg_out.contains("<animateTransform"));
+        assert!(svg_out.contains("<animateMotion"));
+        assert!(svg_out.contains("href=\"#swim\""));
+        assert!(svg_out.contains("@keyframes wag"));
+        assert!(!svg_out.contains("onbegin"));
+        assert!(!svg_out.contains("javascript:"));
+        assert!(!svg_out.contains("attributeName=\"href\""));
+
+        // Inline SVG style trying to hide DOM elements is dropped.
+        let evil_style_svg = r#"<svg viewBox="0 0 16 16"><style>.x { display: none; }</style><circle cx="8" cy="8" r="4"/></svg>"#;
+        let cleaned_evil = sanitize_svg(evil_style_svg).unwrap();
+        assert!(!cleaned_evil.contains("<style>"));
+
+        // 2. Full ZIP install -> get_skin -> export_skin roundtrip with effects.css + all status slots.
+        let tmp = tempfile::tempdir().unwrap();
+        let store = Store::open_in(tmp.path().join("store")).await.unwrap();
+        let manifest_json = serde_json::json!({
+            "schemaVersion": 1,
+            "id": "decoupled-reef",
+            "name": "Decoupled Reef",
+            "version": "1.0.0",
+            "variants": { "dark": { "--bg-app": "#0c1420", "--accent": "#38bdf8" } },
+            "icons": {
+                "statusRunning": "assets/icons/fish.svg",
+                "statusIdle": "assets/icons/fish.svg",
+                "statusStarting": "assets/icons/fish.svg",
+                "statusApproval": "assets/icons/fish.svg",
+                "statusFailed": "assets/icons/fish.svg",
+                "statusUnread": "assets/icons/fish.svg"
+            },
+            "effectsCssPath": "effects.css"
+        })
+        .to_string();
+        let effects_css = br#"
+.task-row-status-dot[data-kind="running"] > span {
+  position: relative;
+  animation: fish-bob 1.5s ease-in-out infinite;
+}
+@keyframes fish-bob {
+  0%, 100% { transform: translateY(0); }
+  50% { transform: translateY(-2px); }
+}
+"#;
+        let zip = build_zip_bytes(&[
+            ("manifest.json", manifest_json.as_bytes()),
+            ("effects.css", effects_css),
+            ("assets/icons/fish.svg", svg_in.as_bytes()),
+        ]);
+
+        let summary = install_skin_archive_bytes(&store, zip)
+            .await
+            .expect("install decoupled skin");
+        assert!(summary.has_effects_css);
+        assert!(!summary.has_custom_css);
+
+        let detail = get_skin(&store, "decoupled-reef").await.unwrap();
+        assert!(detail.summary.has_effects_css);
+        assert!(
+            detail
+                .effects_css
+                .as_deref()
+                .unwrap()
+                .contains("@keyframes fish-bob")
+        );
+        assert_eq!(
+            detail
+                .manifest
+                .icons
+                .get(&SkinIconSlot::StatusApproval)
+                .map(String::as_str),
+            Some("assets/icons/fish.svg")
+        );
+
+        let exported_path = tmp.path().join("decoupled-reef.braid-skin");
+        let written = export_skin(&store, "decoupled-reef", &exported_path.to_string_lossy())
+            .await
+            .unwrap();
+        let mut archive = ZipArchive::new(Cursor::new(fs::read(written).unwrap())).unwrap();
+        let mut exported_effects = String::new();
+        archive
+            .by_name("effects.css")
+            .expect("effects.css exported")
+            .read_to_string(&mut exported_effects)
+            .unwrap();
+        assert!(exported_effects.contains("@keyframes fish-bob"));
+
+        // 3. Unsafe effects.css inside a ZIP package is rejected at install time.
+        let bad_zip = build_zip_bytes(&[
+            ("manifest.json", manifest_json.as_bytes()),
+            ("effects.css", b"body { display: none; }"),
+            ("assets/icons/fish.svg", svg_in.as_bytes()),
+        ]);
+        let err = install_skin_archive_bytes(&store, bad_zip)
+            .await
+            .expect_err("unsafe effects.css must be rejected");
+        assert_eq!(err.code, BraidError::INVALID_PATH);
+    }
+
+    #[tokio::test]
+    async fn v164_scene_layers_validate_assets_bounds_clip_polygon_and_forward_compat() {
+        let tmp = tempfile::tempdir().unwrap();
+        let store = Store::open_in(tmp.path().join("store")).await.unwrap();
+        let png = minimal_png();
+        let svg = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32"><circle cx="16" cy="16" r="10"/></svg>"##;
+
+        // 1. Valid multi-layer Windmill-style declarative sceneLayers package installs & exports cleanly.
+        let manifest_json = serde_json::json!({
+            "schemaVersion": 1,
+            "id": "declarative-mill",
+            "name": "Declarative Windmill",
+            "variants": {
+                "dark": {
+                    "--bg-app": "#0d1321",
+                    "--bg-panel": "#162033",
+                    "--text-primary": "#eef2ff",
+                    "--accent": "#38bdf8"
+                }
+            },
+            "background": {
+                "sceneAspectRatio": 1.7768,
+                "sceneLayers": [
+                    {
+                        "id": "wall-shadow",
+                        "asset": "assets/scene/sails.png",
+                        "x": 0.809,
+                        "y": 0.394,
+                        "width": 0.442,
+                        "opacity": 0.42,
+                        "blendMode": "multiply",
+                        "blurPx": 3.0,
+                        "zIndex": 1,
+                        "clipPolygon": [[0.675, 0.382], [0.783, 0.227], [0.891, 0.377], [0.911, 0.726], [0.661, 0.734]],
+                        "motion": {
+                            "kind": "rotate",
+                            "periodMs": 20000,
+                            "restDeg": 35.0,
+                            "direction": 1,
+                            "amplitudeDeg": 1.2,
+                            "runningSpeedMultiplier": 2.0,
+                            "runningBoostPerTask": 0.4,
+                            "syncGroup": "sails-group"
+                        }
+                    },
+                    {
+                        "id": "sails",
+                        "asset": "assets/scene/sails.png",
+                        "x": 0.7835,
+                        "y": 0.3666,
+                        "width": 0.4187,
+                        "zIndex": 2,
+                        "motion": {
+                            "kind": "rotate",
+                            "periodMs": 20000,
+                            "restDeg": 35.0,
+                            "amplitudeDeg": 1.2,
+                            "runningSpeedMultiplier": 2.0,
+                            "runningBoostPerTask": 0.4,
+                            "syncGroup": "sails-group"
+                        }
+                    },
+                    {
+                        "id": "lantern",
+                        "asset": "assets/scene/lantern.svg",
+                        "x": 0.22,
+                        "y": 0.15,
+                        "width": 0.08,
+                        "originX": 0.5,
+                        "originY": 0.0,
+                        "theme": "dark",
+                        "motion": {
+                            "kind": "sway",
+                            "periodMs": 4200,
+                            "amplitudeDeg": 7.5,
+                            "reducedMotion": "hide"
+                        }
+                    }
+                ]
+            }
+        })
+        .to_string();
+
+        let zip = build_zip_bytes(&[
+            ("manifest.json", manifest_json.as_bytes()),
+            ("assets/scene/sails.png", &png),
+            ("assets/scene/lantern.svg", svg),
+        ]);
+        let summary = install_skin_archive_bytes(&store, zip)
+            .await
+            .expect("valid sceneLayers skin installs");
+        assert!(summary.has_background);
+
+        let detail = get_skin(&store, "declarative-mill").await.unwrap();
+        let layers = &detail.manifest.background.as_ref().unwrap().scene_layers;
+        assert_eq!(layers.len(), 3);
+        assert_eq!(layers[0].blend_mode, SkinSceneLayerBlendMode::Multiply);
+        assert_eq!(layers[0].clip_polygon.len(), 5);
+        assert_eq!(
+            layers[0].motion.as_ref().unwrap().sync_group.as_deref(),
+            Some("sails-group")
+        );
+        assert_eq!(layers[2].theme, Some(SkinSceneLayerTheme::Dark));
+        assert_eq!(
+            layers[2].motion.as_ref().unwrap().reduced_motion,
+            SkinSceneLayerReducedMotion::Hide
+        );
+
+        // 2. Missing asset referenced by sceneLayers is rejected.
+        let missing_zip = build_zip_bytes(&[("manifest.json", manifest_json.as_bytes())]);
+        let err = install_skin_archive_bytes(&store, missing_zip)
+            .await
+            .expect_err("missing sceneLayers asset must fail");
+        assert_eq!(err.code, BraidError::INVALID_PATH);
+
+        // 3. Invalid clipPolygon (< 3 points) & invalid direction / scaleMin > scaleMax are rejected.
+        for bad_layer in [
+            serde_json::json!({
+                "asset": "assets/scene/sails.png", "x": 0.5, "y": 0.5, "width": 0.2,
+                "clipPolygon": [[0.1, 0.1], [0.9, 0.9]]
+            }),
+            serde_json::json!({
+                "asset": "assets/scene/sails.png", "x": 0.5, "y": 0.5, "width": 0.2,
+                "motion": { "kind": "rotate", "direction": 0 }
+            }),
+            serde_json::json!({
+                "asset": "assets/scene/sails.png", "x": 0.5, "y": 0.5, "width": 0.2,
+                "motion": { "kind": "pulse", "scaleMin": 1.4, "scaleMax": 0.8 }
+            }),
+            serde_json::json!({
+                "asset": "assets/scene/sails.png", "x": 0.5, "y": 0.5, "width": 0.2,
+                "motion": { "kind": "rotate", "syncGroup": "bad group!" }
+            }),
+        ] {
+            let bad_manifest = serde_json::json!({
+                "schemaVersion": 1,
+                "id": "bad-layer-skin",
+                "name": "Bad Layer",
+                "variants": { "dark": { "--bg-app": "#111316" } },
+                "background": { "sceneLayers": [bad_layer] }
+            })
+            .to_string();
+            let bad_zip = build_zip_bytes(&[
+                ("manifest.json", bad_manifest.as_bytes()),
+                ("assets/scene/sails.png", &png),
+            ]);
+            assert!(
+                install_skin_archive_bytes(&store, bad_zip).await.is_err(),
+                "expected invalid sceneLayer to be rejected"
+            );
+        }
+
+        // 4. Forward compatibility: unknown future motion.kind is skipped cleanly while keeping valid layers.
+        let future_manifest = serde_json::json!({
+            "schemaVersion": 1,
+            "id": "future-layer-skin",
+            "name": "Future Layer",
+            "variants": { "dark": { "--bg-app": "#111316" } },
+            "background": {
+                "sceneLayers": [
+                    {
+                        "asset": "assets/scene/sails.png", "x": 0.5, "y": 0.5, "width": 0.2,
+                        "motion": { "kind": "quantumWarp", "periodMs": 3000 }
+                    },
+                    {
+                        "id": "kept",
+                        "asset": "assets/scene/sails.png", "x": 0.5, "y": 0.5, "width": 0.2,
+                        "motion": { "kind": "bob", "amplitudeY": 0.02 }
+                    }
+                ]
+            }
+        })
+        .to_string();
+        let future_zip = build_zip_bytes(&[
+            ("manifest.json", future_manifest.as_bytes()),
+            ("assets/scene/sails.png", &png),
+        ]);
+        install_skin_archive_bytes(&store, future_zip)
+            .await
+            .expect("unknown future sceneLayer motion kind should downgrade gracefully");
+        let kept_detail = get_skin(&store, "future-layer-skin").await.unwrap();
+        let kept = &kept_detail
+            .manifest
+            .background
+            .as_ref()
+            .unwrap()
+            .scene_layers;
+        assert_eq!(kept.len(), 1);
+        assert_eq!(kept[0].id.as_deref(), Some("kept"));
+        assert_eq!(
+            kept[0].motion.as_ref().unwrap().kind,
+            SkinSceneLayerMotionKind::Bob
+        );
+    }
+
+    #[tokio::test]
+    async fn v165_scene_sandbox_install_export_preserve_and_block_unsafe() {
+        let tmp = tempfile::tempdir().unwrap();
+        let store = Store::open_in(tmp.path().join("store")).await.unwrap();
+        let valid_html = r#"<!doctype html><html><body><canvas id="reef"></canvas><script>
+window.addEventListener('message', (e) => { if (e.data && e.data.type === 'braid:scene:state') void e.data.runningCount; });
+</script></body></html>"#;
+        let manifest_json = serde_json::json!({
+            "schemaVersion": 1,
+            "id": "sandbox-reef",
+            "name": "Sandbox Reef",
+            "variants": {
+                "dark": {
+                    "--bg-app": "#0b1522",
+                    "--bg-panel": "#132236",
+                    "--text-primary": "#eaf6ff",
+                    "--accent": "#38bdf8"
+                }
+            },
+            "background": {
+                "sceneSandbox": {
+                    "entry": "scene/index.html",
+                    "fpsCap": 30,
+                    "speed": 1.2,
+                    "intensity": 0.85,
+                    "pointer": true,
+                    "reducedMotion": "freeze"
+                }
+            }
+        })
+        .to_string();
+
+        // 1. Valid ZIP with declared scene/index.html installs, loads, and exports cleanly.
+        let zip = build_zip_bytes(&[
+            ("manifest.json", manifest_json.as_bytes()),
+            ("scene/index.html", valid_html.as_bytes()),
+        ]);
+        let summary = install_skin_archive_bytes(&store, zip)
+            .await
+            .expect("valid sceneSandbox skin installs");
+        assert!(summary.has_scene_sandbox);
+        assert!(summary.has_background);
+
+        let detail = get_skin(&store, "sandbox-reef").await.unwrap();
+        assert!(detail.summary.has_scene_sandbox);
+        assert_eq!(detail.scene_html.as_deref(), Some(valid_html));
+
+        let exported_path = tmp.path().join("sandbox-reef.braid-skin");
+        let written = export_skin(&store, "sandbox-reef", &exported_path.to_string_lossy())
+            .await
+            .unwrap();
+        let mut archive = ZipArchive::new(Cursor::new(fs::read(written).unwrap())).unwrap();
+        let mut exported_html = String::new();
+        archive
+            .by_name("scene/index.html")
+            .expect("scene/index.html exported")
+            .read_to_string(&mut exported_html)
+            .unwrap();
+        assert_eq!(exported_html, valid_html);
+
+        // 2. save_custom_skin with preserve_existing_assets and scene_html: None preserves installed scene/index.html.
+        let preserved = save_custom_skin(
+            &store,
+            SaveCustomSkinInput {
+                manifest: detail.manifest.clone(),
+                custom_css: None,
+                effects_css: None,
+                scene_html: None,
+                assets: vec![],
+                preserve_existing_assets: true,
+            },
+        )
+        .await
+        .expect("preserve existing sceneSandbox HTML on studio edit");
+        assert!(preserved.has_scene_sandbox);
+        let after_preserve = get_skin(&store, "sandbox-reef").await.unwrap();
+        assert_eq!(after_preserve.scene_html.as_deref(), Some(valid_html));
+
+        // 3. Undeclared scene/index.html (without background.sceneSandbox) is STILL rejected!
+        let undeclared_manifest = serde_json::json!({
+            "schemaVersion": 1,
+            "id": "sneaky-html",
+            "name": "Sneaky",
+            "variants": { "dark": { "--bg-app": "#111316" } }
+        })
+        .to_string();
+        let sneaky_zip = build_zip_bytes(&[
+            ("manifest.json", undeclared_manifest.as_bytes()),
+            ("scene/index.html", valid_html.as_bytes()),
+        ]);
+        assert!(
+            install_skin_archive_bytes(&store, sneaky_zip)
+                .await
+                .is_err()
+        );
+
+        // 4. Unsafe HTML (external script, iframe, or Tauri probe) is rejected at install time.
+        for bad_html in [
+            r#"<script src="https://evil.invalid/pwn.js"></script>"#,
+            r#"<iframe srcdoc="<script>1</script>"></iframe>"#,
+            r#"<script>window.__TAURI_INTERNALS__.invoke('x')</script>"#,
+        ] {
+            let bad_zip = build_zip_bytes(&[
+                ("manifest.json", manifest_json.as_bytes()),
+                ("scene/index.html", bad_html.as_bytes()),
+            ]);
+            assert!(
+                install_skin_archive_bytes(&store, bad_zip).await.is_err(),
+                "expected rejection for unsafe scene HTML: {bad_html}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn regression_wrapped_zip_scene_html_f32_bounds_preserve_effects_css_and_svg_hardening() {
+        let tmp = tempfile::tempdir().unwrap();
+        let store = Store::open_in(tmp.path()).await.unwrap();
+
+        // 1. B12 + I12: Single-root wrapped ZIP with `scene/index.html`, `effects.css`, and exact f32 boundary values.
+        let tiny_png = [
+            0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00, 0x00, 0x0D, 0x49, 0x48,
+            0x44, 0x52, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x06, 0x00, 0x00,
+            0x00, 0x1F, 0x15, 0xC4, 0x89, 0x00, 0x00, 0x00, 0x0A, 0x49, 0x44, 0x41, 0x54, 0x78,
+            0x9C, 0x63, 0x00, 0x01, 0x00, 0x00, 0x05, 0x00, 0x01, 0x0D, 0x0A, 0x2D, 0xB4, 0x00,
+            0x00, 0x00, 0x00, 0x49, 0x45, 0x4E, 0x44, 0xAE, 0x42, 0x60, 0x82,
+        ];
+        let manifest_json = serde_json::json!({
+            "schemaVersion": 1,
+            "id": "wrapped-bounds-skin",
+            "name": "Wrapped Bounds",
+            "variants": {
+                "dark": {
+                    "--bg-app": "#111316",
+                    "--bg-panel": "#1a1c20",
+                    "--text-primary": "#eceef1",
+                    "--accent": "#38bdf8"
+                }
+            },
+            "effectsCssPath": "effects.css",
+            "background": {
+                "sceneAspectRatio": 0.25,
+                "sceneEffects": [{ "kind": "glow", "x": 0.5, "y": 0.5, "size": 0.01, "intensity": 0.1 }],
+                "sceneLayers": [{
+                    "id": "tiny",
+                    "asset": "assets/layer.png",
+                    "x": -0.5,
+                    "y": 1.5,
+                    "width": 0.005,
+                    "height": 0.005,
+                    "clipPolygon": [[-0.2, 1.2], [0.5, 0.5], [1.2, -0.2]],
+                    "motion": { "kind": "pulse", "scaleMin": 0.2, "scaleMax": 3.0 }
+                }],
+                "sceneSandbox": {
+                    "entry": "scene/index.html",
+                    "fpsCap": 30,
+                    "speed": 0.25,
+                    "intensity": 0.1
+                }
+            }
+        })
+        .to_string();
+        let valid_fx = ".ui-status { opacity: 0.9; }";
+        let valid_html = "<canvas id='c'></canvas>";
+        let wrapped_zip = build_zip_bytes(&[
+            ("my-skin-root/manifest.json", manifest_json.as_bytes()),
+            ("my-skin-root/assets/layer.png", &tiny_png),
+            ("my-skin-root/effects.css", valid_fx.as_bytes()),
+            ("my-skin-root/scene/index.html", valid_html.as_bytes()),
+        ]);
+        let summary = install_skin_archive_bytes(&store, wrapped_zip)
+            .await
+            .expect("wrapped ZIP with scene/index.html and exact f32 boundary values installs");
+        assert!(summary.has_scene_sandbox);
+        assert!(summary.has_effects_css);
+
+        // 2. I9: save_custom_skin with preserve_existing_assets: true & effects_css: None preserves effects.css!
+        let detail = get_skin(&store, "wrapped-bounds-skin").await.unwrap();
+        let preserved = save_custom_skin(
+            &store,
+            SaveCustomSkinInput {
+                manifest: detail.manifest.clone(),
+                custom_css: None,
+                effects_css: None,
+                scene_html: None,
+                assets: vec![],
+                preserve_existing_assets: true,
+            },
+        )
+        .await
+        .expect("preserve_existing_assets keeps effects.css and scene_html");
+        assert!(preserved.has_effects_css);
+        let reloaded = get_skin(&store, "wrapped-bounds-skin").await.unwrap();
+        assert_eq!(reloaded.effects_css.as_deref(), Some(valid_fx));
+
+        // 3. B7 + B8 + I11: sanitize_svg strips <animateColor>, inline layout styles, and quoted /*...*/ style breakout.
+        let dirty_svg = r#"<svg viewBox="0 0 16 16" style="position:fixed;z-index:99999"><style>.a{--x:"/*";} body{opacity:0;} .b{--y:"*/";}</style><circle cx="8" cy="8" r="4"><animateColor attributeName="fill" from="red" to="blue" dur="1s"/></circle></svg>"#;
+        let clean_svg = sanitize_svg(dirty_svg).expect("svg sanitizes cleanly");
+        assert!(!clean_svg.contains("position:fixed"));
+        assert!(!clean_svg.contains("animateColor"));
+        assert!(!clean_svg.contains("<style"));
+
+        // 4. B7: validate_custom_css rejects CRLF hex escape, string continuation, and image-set().
+        let empty_assets = HashSet::new();
+        for bad_css in [
+            ".a { background-image: u\\72\r\nl(\"h\\74\r\ntps://evil.invalid/a\"); }",
+            ".a { background-image: url(\"https:\\\n//evil.invalid/a\"); }",
+            ".a { background-image: image-set(\"//evil.invalid/a.png\" 1x); }",
+        ] {
+            assert!(
+                validate_custom_css(bad_css, &empty_assets).is_err(),
+                "expected custom.css rejection for: {bad_css}"
+            );
+        }
+    }
+
+    #[test]
+    fn svg_sanitizer_preserves_camelcase_closing_tags_and_exact_svg_xmlns() {
+        // Helper verifying strict case-sensitive XML element tag matching.
+        fn assert_case_sensitive_xml_tags_balanced(xml: &str) {
+            let mut stack: Vec<String> = Vec::new();
+            let bytes = xml.as_bytes();
+            let mut i = 0;
+            while i < bytes.len() {
+                if bytes[i] != b'<' {
+                    i += 1;
+                    continue;
+                }
+                let tag_end = find_tag_end(xml, i).expect("every '<' must have matching '>'");
+                let body = xml[i + 1..tag_end].trim();
+                i = tag_end + 1;
+                if let Some(close_raw) = body.strip_prefix('/') {
+                    let close_name = close_raw.split_whitespace().next().unwrap_or("");
+                    let open_name = stack
+                        .pop()
+                        .unwrap_or_else(|| panic!("unexpected closing tag </{close_name}>"));
+                    assert_eq!(
+                        open_name, close_name,
+                        "XML tag case mismatch: <{open_name}> closed by </{close_name}>"
+                    );
+                } else if !body.ends_with('/') {
+                    let name_end = body
+                        .find(|c: char| c.is_ascii_whitespace())
+                        .unwrap_or(body.len());
+                    stack.push(body[..name_end].to_owned());
+                }
+            }
+            assert!(stack.is_empty(), "unclosed XML tags remaining: {stack:?}");
+        }
+
+        let input = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+  <defs>
+    <linearGradient id="g" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#ffffff"/>
+      <stop offset="100%" stop-color="#112233"/>
+    </linearGradient>
+    <radialGradient id="rg">
+      <stop offset="0%" stop-color="#ffcc00"/>
+    </radialGradient>
+    <clipPath id="cp">
+      <rect x="0" y="0" width="64" height="64"/>
+    </clipPath>
+    <filter id="blur">
+      <feGaussianBlur stdDeviation="1.5"></feGaussianBlur>
+    </filter>
+  </defs>
+  <foreignObject width="10" height="10"><div>blocked</div></foreignObject>
+  <path id="track" d="M4 32 L60 32" fill="none"/>
+  <g clip-path="url(#cp)" filter="url(#blur)">
+    <rect width="64" height="64" fill="url(#g)"/>
+    <circle cx="32" cy="32" r="8" fill="url(#rg)">
+      <animateMotion dur="2s"><mpath href="#track"/></animateMotion>
+    </circle>
+  </g>
+</svg>"##;
+
+        let cleaned = sanitize_svg(input).expect("camelCase SVG should sanitize cleanly");
+        assert_case_sensitive_xml_tags_balanced(&cleaned);
+        assert!(cleaned.contains(r#"xmlns="http://www.w3.org/2000/svg""#));
+        assert!(cleaned.contains("<linearGradient"));
+        assert!(cleaned.contains("</linearGradient>"));
+        assert!(!cleaned.contains("</lineargradient>"));
+        assert!(cleaned.contains("<radialGradient"));
+        assert!(cleaned.contains("</radialGradient>"));
+        assert!(!cleaned.contains("</radialgradient>"));
+        assert!(cleaned.contains("<clipPath"));
+        assert!(cleaned.contains("</clipPath>"));
+        assert!(!cleaned.contains("</clippath>"));
+        assert!(cleaned.contains("<feGaussianBlur"));
+        assert!(cleaned.contains("</feGaussianBlur>"));
+        assert!(!cleaned.contains("</fegaussianblur>"));
+        assert!(cleaned.contains("<animateMotion"));
+        assert!(cleaned.contains("</animateMotion>"));
+        assert!(!cleaned.contains("</animatemotion>"));
+        assert!(!cleaned.to_ascii_lowercase().contains("foreignobject"));
+
+        // Strict xmlns allowlist: ONLY exact `xmlns="http://www.w3.org/2000/svg"` on `<svg>` is allowed;
+        // every other http://, https://, xmlns:xlink, or non-<svg> xmlns attribute is still stripped.
+        for bad_xmlns_svg in [
+            r#"<svg xmlns="http://www.w3.org/1999/xhtml" viewBox="0 0 10 10"><rect width="5" height="5"/></svg>"#,
+            r#"<svg xmlns="https://www.w3.org/2000/svg" viewBox="0 0 10 10"><rect width="5" height="5"/></svg>"#,
+            r#"<svg xmlns="http://www.w3.org/2000/svg/extra" viewBox="0 0 10 10"><rect width="5" height="5"/></svg>"#,
+            r#"<svg xmlns:xlink="http://www.w3.org/1999/xlink" href="http://www.w3.org/2000/svg" viewBox="0 0 10 10"><g xmlns="http://www.w3.org/2000/svg"><rect width="5" height="5"/></g></svg>"#,
+        ] {
+            let out = sanitize_svg(bad_xmlns_svg).expect("bad xmlns attributes strip cleanly");
+            assert_case_sensitive_xml_tags_balanced(&out);
+            assert!(
+                !out.to_ascii_lowercase().contains("http://")
+                    && !out.to_ascii_lowercase().contains("https://"),
+                "unexpected URL attribute survived in: {out}"
+            );
         }
     }
 }

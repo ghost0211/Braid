@@ -1,0 +1,27 @@
+<svg viewBox="0 0 16 16" fill="none">
+  <style>
+    .aura {
+      transform-origin: 8px 8.2px;
+      animation: pearl-aura 2.6s ease-in-out infinite;
+    }
+    .glint {
+      transform-origin: 11.6px 4.3px;
+      animation: pearl-glint 2.6s ease-in-out infinite;
+    }
+    @keyframes pearl-aura {
+      0%, 100% { opacity: 0.22; transform: scale(0.9); }
+      50% { opacity: 0.56; transform: scale(1.08); }
+    }
+    @keyframes pearl-glint {
+      0%, 100% { opacity: 0.4; transform: scale(0.72) rotate(0deg); }
+      50% { opacity: 1; transform: scale(1.12) rotate(22deg); }
+    }
+    @media (prefers-reduced-motion: reduce) {
+      .aura, .glint { animation: none; }
+    }
+  </style>
+  <circle class="aura" cx="8" cy="8.2" r="5.5" fill="currentColor" fill-opacity="0.28"/>
+  <circle cx="8" cy="8.2" r="3.6" fill="currentColor"/>
+  <path d="M6.2 7.1Q7.2 5.6 9.1 5.9" stroke="#ffffff" stroke-opacity="0.78" stroke-width="1.05" stroke-linecap="round"/>
+  <path class="glint" d="M11.6 2.5L12 3.9L13.4 4.3L12 4.7L11.6 6.1L11.2 4.7L9.8 4.3L11.2 3.9Z" fill="currentColor"/>
+</svg>

@@ -1,0 +1,13 @@
+<svg viewBox="0 0 16 16" fill="none">
+  <style>
+    .crystal { transform-origin: 8px 8px; animation: frost-gather 1.8s ease-in-out infinite; }
+    .f1 { animation: fleck-rise 1.8s ease-in-out infinite; }
+    .f2 { animation: fleck-rise 1.8s ease-in-out 0.6s infinite; }
+    @keyframes frost-gather { 0%, 100% { transform: scale(0.82); opacity: 0.65; } 50% { transform: scale(1.04); opacity: 1; } }
+    @keyframes fleck-rise { 0%, 100% { opacity: 0.25; transform: translateY(1.2px); } 50% { opacity: 1; transform: translateY(-1px); } }
+    @media (prefers-reduced-motion: reduce) { .crystal, .f1, .f2 { animation: none; } }
+  </style>
+  <path class="crystal" d="M8 2.4L12.6 8 8 13.6 3.4 8 8 2.4z" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round" fill="currentColor" fill-opacity="0.16"/>
+  <circle class="f1" cx="3.2" cy="4" r="1" fill="currentColor"/>
+  <circle class="f2" cx="12.8" cy="12" r="1" fill="currentColor"/>
+</svg>

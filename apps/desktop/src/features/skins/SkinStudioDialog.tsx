@@ -18,6 +18,8 @@ import type {
   SkinProjectRunningEffect,
   SkinRunningEffect,
   SkinSceneEffect,
+  SkinSceneLayer,
+  SkinSceneSandbox,
   SkinSettings,
   SkinSummary,
 } from "@braid/protocol-ts";
@@ -62,13 +64,16 @@ import {
   computeSkinContrastWarnings,
   DEFAULT_DARK_TOKENS,
   DEFAULT_LIGHT_TOKENS,
+  extractAssetUrlsFromCss,
   hasMp4Signature,
   hasWebmSignature,
   inspectCustomCssIssues,
+  inspectEffectsCssIssues,
   isValidSkinId,
   isVideoAssetPath,
   MAX_FONT_BYTES,
   MAX_IMAGE_BYTES,
+  MAX_SCENE_LAYERS,
   MAX_SVG_CSS_BYTES,
   MAX_TOTAL_SKIN_BYTES,
   MAX_VIDEO_BYTES,
@@ -76,6 +81,13 @@ import {
 } from "./contrast";
 import { buildSkinSummary, isBuiltinSkinId } from "./presets";
 import { applySkinPreview, applySkinRuntime } from "./runtime";
+import { validateSceneLayersJson } from "./scene-layers";
+import {
+  DEFAULT_SCENE_HTML_PATH,
+  inspectSceneHtmlIssues,
+  MAX_SCENE_HTML_BYTES,
+  normalizeSafeSceneHtmlPath,
+} from "./scene-sandbox";
 
 export type SkinStudioMode = "create" | "duplicate" | "edit";
 
@@ -225,6 +237,11 @@ export const ALL_SKIN_ICON_SLOTS: readonly SkinIconSlot[] = [
   "composerSend",
   "emptyStateEmblem",
   "statusRunning",
+  "statusIdle",
+  "statusStarting",
+  "statusApproval",
+  "statusFailed",
+  "statusUnread",
   "navThemeToggle",
   "navQuota",
   "folderClosed",
@@ -276,7 +293,12 @@ interface StudioDraft {
   motionIntensity: number;
   motionSpeed: number;
   sceneEffects: SkinSceneEffect[];
+  sceneLayers: SkinSceneLayer[];
+  sceneLayersJson: string;
+  sceneSandbox: SkinSceneSandbox | null;
+  sceneHtml: string;
   sceneAspectRatio: number | null;
+  effectsCss: string;
   customCss: string;
 }
 
@@ -359,7 +381,12 @@ function createInitialDraft(
       motionIntensity: 0.5,
       motionSpeed: 1,
       sceneEffects: [],
+      sceneLayers: [],
+      sceneLayersJson: "",
+      sceneSandbox: null,
+      sceneHtml: "",
       sceneAspectRatio: null,
+      effectsCss: "",
       customCss: "",
     };
   }
@@ -418,7 +445,23 @@ function createInitialDraft(
     sceneEffects: (m.background?.sceneEffects ?? []).map((item) => ({
       ...item,
     })),
+    sceneLayers: (m.background?.sceneLayers ?? []).map((item) => ({
+      ...item,
+      clipPolygon: item.clipPolygon
+        ? item.clipPolygon.map((pt) => [pt[0], pt[1]] as [number, number])
+        : undefined,
+      motion: item.motion ? { ...item.motion } : item.motion,
+    })),
+    sceneLayersJson:
+      m.background?.sceneLayers && m.background.sceneLayers.length > 0
+        ? JSON.stringify(m.background.sceneLayers, null, 2)
+        : "",
+    sceneSandbox: m.background?.sceneSandbox
+      ? { ...m.background.sceneSandbox }
+      : null,
+    sceneHtml: baseDetail.sceneHtml ?? "",
     sceneAspectRatio: m.background?.sceneAspectRatio ?? null,
+    effectsCss: baseDetail.effectsCss ?? "",
     customCss: baseDetail.customCss ?? "",
   };
 }
@@ -473,6 +516,20 @@ function buildManifestFromDraft(draft: StudioDraft): SkinManifest {
         }
       : null;
   const hasSceneEffects = draft.sceneEffects.length > 0;
+  const hasSceneLayers = draft.sceneLayers.length > 0;
+  const hasSceneSandbox = draft.sceneHtml.trim().length > 0;
+  const sceneSandbox: SkinSceneSandbox | null = hasSceneSandbox
+    ? {
+        entry:
+          normalizeSafeSceneHtmlPath(draft.sceneSandbox?.entry) ??
+          DEFAULT_SCENE_HTML_PATH,
+        fpsCap: draft.sceneSandbox?.fpsCap ?? 30,
+        speed: draft.sceneSandbox?.speed ?? 1,
+        intensity: draft.sceneSandbox?.intensity ?? 1,
+        pointer: draft.sceneSandbox?.pointer ?? true,
+        reducedMotion: draft.sceneSandbox?.reducedMotion ?? "freeze",
+      }
+    : null;
   const background: SkinBackgroundConfig | null =
     draft.bgApp ||
     draft.bgSidebar ||
@@ -480,7 +537,9 @@ function buildManifestFromDraft(draft: StudioDraft): SkinManifest {
     hasGlass ||
     hasComposerGlass ||
     motion ||
-    hasSceneEffects
+    hasSceneEffects ||
+    hasSceneLayers ||
+    hasSceneSandbox
       ? {
           app: draft.bgApp,
           sidebar: draft.bgSidebar,
@@ -491,8 +550,11 @@ function buildManifestFromDraft(draft: StudioDraft): SkinManifest {
           composerBlurPx: hasComposerGlass ? draft.composerBlurPx : null,
           motion,
           sceneEffects: hasSceneEffects ? draft.sceneEffects : undefined,
+          sceneLayers: hasSceneLayers ? draft.sceneLayers : undefined,
+          sceneSandbox,
           sceneAspectRatio:
-            hasSceneEffects && draft.sceneAspectRatio !== null
+            (hasSceneEffects || hasSceneLayers) &&
+            draft.sceneAspectRatio !== null
               ? draft.sceneAspectRatio
               : null,
         }
@@ -551,6 +613,7 @@ function buildManifestFromDraft(draft: StudioDraft): SkinManifest {
     icons: cleanIcons,
     iconStrokeWidth: draft.iconStrokeWidth,
     customCssPath: draft.customCss.trim() ? "custom.css" : null,
+    effectsCssPath: draft.effectsCss.trim() ? "effects.css" : null,
     effects,
   };
 }
@@ -677,6 +740,12 @@ export function SkinStudioDialog({
   const [uploadError, setUploadError] = useState<string | null>(null);
   const [formError, setFormError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
+  const [fpsInputText, setFpsInputText] = useState<string>(() =>
+    String(createInitialDraft(mode, baseDetail).sceneSandbox?.fpsCap ?? 30),
+  );
+  const [debouncedSceneHtml, setDebouncedSceneHtml] = useState<string>(
+    () => createInitialDraft(mode, baseDetail).sceneHtml,
+  );
 
   const snapshotRef = useRef<{
     detail: SkinDetail | null;
@@ -710,6 +779,8 @@ export function SkinStudioDialog({
 
       const initial = createInitialDraft(mode, baseDetail);
       setDraft(initial);
+      setFpsInputText(String(initial.sceneSandbox?.fpsCap ?? 30));
+      setDebouncedSceneHtml(initial.sceneHtml);
       setEditingVariant(initial.polarity === "light" ? "light" : "dark");
       setTab("basic");
       setLivePreview(true);
@@ -778,13 +849,42 @@ export function SkinStudioDialog({
     }
   }, [draft.polarity, editingVariant]);
 
-  const manifest = useMemo(() => buildManifestFromDraft(draft), [draft]);
+  // Debounce live sandbox HTML preview edits (~300ms) so typing does not reload the iframe on every keystroke (I17).
+  useEffect(() => {
+    if (!draft.sceneHtml.trim()) {
+      setDebouncedSceneHtml("");
+      return undefined;
+    }
+    const timer = window.setTimeout(() => {
+      setDebouncedSceneHtml(draft.sceneHtml);
+    }, 300);
+    return () => window.clearTimeout(timer);
+  }, [draft.sceneHtml]);
 
   const availableAssets = useMemo(() => {
     const all = new Set<string>(preservedAssetPaths);
     for (const rel of inlineAssets.keys()) all.add(rel);
     return all;
   }, [preservedAssetPaths, inlineAssets]);
+
+  const sceneLayersValidation = useMemo(
+    () => validateSceneLayersJson(draft.sceneLayersJson, availableAssets),
+    [draft.sceneLayersJson, availableAssets],
+  );
+
+  const effectiveSceneLayers =
+    sceneLayersValidation.error === null
+      ? sceneLayersValidation.layers
+      : draft.sceneLayers;
+
+  const manifest = useMemo(
+    () =>
+      buildManifestFromDraft({
+        ...draft,
+        sceneLayers: effectiveSceneLayers,
+      }),
+    [draft, effectiveSceneLayers],
+  );
 
   const contrastWarnings = useMemo(
     () => computeSkinContrastWarnings(manifest.variants),
@@ -796,27 +896,58 @@ export function SkinStudioDialog({
     [draft.customCss, availableAssets],
   );
 
+  const effectsCssIssues = useMemo(
+    () => inspectEffectsCssIssues(draft.effectsCss, availableAssets),
+    [draft.effectsCss, availableAssets],
+  );
+
+  const sceneHtmlIssues = useMemo(
+    () => inspectSceneHtmlIssues(draft.sceneHtml),
+    [draft.sceneHtml],
+  );
+
+  const previewSceneHtmlIssues = useMemo(
+    () => inspectSceneHtmlIssues(debouncedSceneHtml),
+    [debouncedSceneHtml],
+  );
+
   const previewDetail = useMemo<SkinDetail>(() => {
     const previewId =
       manifest.id && manifest.id !== "default" ? manifest.id : "studio-preview";
     const previewManifest: SkinManifest = { ...manifest, id: previewId };
     const safeCss =
       draft.customCss.trim() && cssIssues.length === 0 ? draft.customCss : null;
+    const safeEffectsCss =
+      draft.effectsCss.trim() && effectsCssIssues.length === 0
+        ? draft.effectsCss
+        : null;
+    const safeSceneHtml =
+      debouncedSceneHtml.trim() && previewSceneHtmlIssues.length === 0
+        ? debouncedSceneHtml
+        : null;
     return {
       summary: buildSkinSummary(previewManifest, {
         builtin: false,
         hasCustomCss: Boolean(safeCss),
+        hasEffectsCss: Boolean(safeEffectsCss),
+        hasSceneSandbox: Boolean(safeSceneHtml),
         assetFiles: [...availableAssets],
       }),
       manifest: previewManifest,
       customCss: safeCss,
+      effectsCss: safeEffectsCss,
+      sceneHtml: safeSceneHtml,
       contrastWarnings,
       assetFiles: [...availableAssets],
     };
   }, [
     manifest,
     draft.customCss,
+    draft.effectsCss,
+    debouncedSceneHtml,
     cssIssues.length,
+    effectsCssIssues.length,
+    previewSceneHtmlIssues.length,
     contrastWarnings,
     availableAssets,
   ]);
@@ -833,10 +964,12 @@ export function SkinStudioDialog({
       mode === "edit" && baseDetail && !baseDetail.summary.builtin
         ? baseDetail.summary.id
         : null;
+    const inSafeMode = useSkinsStore.getState().settings.safeMode;
     void applySkinPreview(previewDetail, {
       inlineAssets,
       fallbackSkinId,
       allowCustomCss: Boolean(previewDetail.customCss),
+      safeMode: inSafeMode,
       forceTheme: draft.polarity === "dual" ? editingVariant : draft.polarity,
     }).then((applied) => {
       if (!cancelled && applied) {
@@ -1230,6 +1363,160 @@ export function SkinStudioDialog({
     });
   };
 
+  const handleSceneLayerAssetUpload = async (
+    event: ChangeEvent<HTMLInputElement>,
+  ) => {
+    const file = event.target.files?.[0];
+    event.target.value = "";
+    if (!file) return;
+    setUploadError(null);
+
+    if (effectiveSceneLayers.length >= MAX_SCENE_LAYERS) {
+      setUploadError(
+        t("skins.studio.error.tooManySceneLayers", {
+          limit: MAX_SCENE_LAYERS,
+        }),
+      );
+      return;
+    }
+
+    const ext = fileExtLower(file.name);
+    if (!["png", "jpg", "jpeg", "webp", "avif", "gif", "svg"].includes(ext)) {
+      setUploadError(
+        t("skins.studio.error.unsupportedFile", { name: file.name }),
+      );
+      return;
+    }
+    const maxBytes = ext === "svg" ? MAX_SVG_CSS_BYTES : MAX_IMAGE_BYTES;
+    if (file.size > maxBytes) {
+      setUploadError(
+        t("skins.studio.error.fileTooLarge", {
+          name: file.name,
+          limit: ext === "svg" ? "512 KiB" : "8 MiB",
+        }),
+      );
+      return;
+    }
+
+    try {
+      const bytes = await readFileBytes(file);
+      if (ext === "gif" && !hasGifSignature(bytes)) {
+        setUploadError(t("skins.studio.error.invalidGif", { name: file.name }));
+        return;
+      }
+      const dataBase64 = bytesToBase64(bytes);
+      const rawSlug = slugifyId(
+        file.name.replace(/\.[^.]+$/, ""),
+        "scene-layer",
+      );
+      const existingLayerIds = new Set(
+        effectiveSceneLayers.map((l) => l.id).filter(Boolean),
+      );
+      let uniqueSlug = rawSlug;
+      let relativePath = `assets/scene/${uniqueSlug}.${ext}`;
+      let suffix = 2;
+      while (
+        availableAssets.has(relativePath) ||
+        existingLayerIds.has(uniqueSlug)
+      ) {
+        uniqueSlug = `${rawSlug}-${suffix}`;
+        relativePath = `assets/scene/${uniqueSlug}.${ext}`;
+        suffix += 1;
+      }
+      const assetData: SkinAssetData = {
+        relativePath,
+        mimeType: mimeFromExt(ext),
+        dataBase64,
+        size: file.size,
+      };
+      setInlineAssets((prev) => {
+        const next = new Map(prev);
+        next.set(relativePath, assetData);
+        return next;
+      });
+      setDraft((prev) => {
+        const baseLayers =
+          sceneLayersValidation.error === null
+            ? sceneLayersValidation.layers
+            : prev.sceneLayers;
+        if (baseLayers.length >= MAX_SCENE_LAYERS) return prev;
+        const newLayer: SkinSceneLayer = {
+          id: uniqueSlug,
+          asset: relativePath,
+          x: 0.5,
+          y: 0.5,
+          width: 0.25,
+          originX: 0.5,
+          originY: 0.5,
+          motion: {
+            kind: "rotate",
+            periodMs: 20_000,
+            runningSpeedMultiplier: 1.5,
+          },
+        };
+        const nextLayers = [...baseLayers, newLayer];
+        return {
+          ...prev,
+          sceneLayers: nextLayers,
+          sceneLayersJson: JSON.stringify(nextLayers, null, 2),
+        };
+      });
+    } catch (error) {
+      reportError(error);
+    }
+  };
+
+  const handleSceneLayersJsonChange = (raw: string) => {
+    const check = validateSceneLayersJson(raw, availableAssets);
+    setDraft((prev) => ({
+      ...prev,
+      sceneLayersJson: raw,
+      sceneLayers: check.error === null ? check.layers : prev.sceneLayers,
+    }));
+  };
+
+  const handleSceneHtmlUpload = async (
+    event: ChangeEvent<HTMLInputElement>,
+  ) => {
+    const file = event.target.files?.[0];
+    event.target.value = "";
+    if (!file) return;
+    setUploadError(null);
+    if (fileExtLower(file.name) !== "html") {
+      setUploadError(
+        t("skins.studio.error.unsupportedFile", { name: file.name }),
+      );
+      return;
+    }
+    if (file.size > MAX_SCENE_HTML_BYTES) {
+      setUploadError(
+        t("skins.studio.error.fileTooLarge", {
+          name: file.name,
+          limit: "256 KiB",
+        }),
+      );
+      return;
+    }
+    try {
+      const text = await file.text();
+      setDebouncedSceneHtml(text);
+      setDraft((prev) => ({
+        ...prev,
+        sceneHtml: text,
+        sceneSandbox: prev.sceneSandbox ?? {
+          entry: DEFAULT_SCENE_HTML_PATH,
+          fpsCap: 30,
+          speed: 1,
+          intensity: 1,
+          pointer: true,
+          reducedMotion: "freeze",
+        },
+      }));
+    } catch (error) {
+      reportError(error);
+    }
+  };
+
   const validateAndBuildSaveInput = (): SaveCustomSkinInput | null => {
     const id = draft.id.trim();
     if (!isValidSkinId(id)) {
@@ -1247,15 +1534,54 @@ export function SkinStudioDialog({
       setTab("basic");
       return null;
     }
-    if (cssIssues.length > 0) {
+    if (cssIssues.length > 0 || effectsCssIssues.length > 0) {
       setFormError(t("skins.studio.error.cssUnsafe"));
       setTab("css");
       return null;
     }
+    if (sceneLayersValidation.error) {
+      setFormError(sceneLayersValidation.error);
+      setTab("effects");
+      return null;
+    }
+    if (sceneHtmlIssues.length > 0) {
+      setFormError(sceneHtmlIssues[0]);
+      setTab("effects");
+      return null;
+    }
+
+    // Prune unreferenced newly uploaded assets (e.g. deleted scene layers before save; I15).
+    const referencedAssets = new Set<string>();
+    const bg = manifest.background;
+    if (bg?.app?.asset) referencedAssets.add(bg.app.asset);
+    if (bg?.app?.posterAsset) referencedAssets.add(bg.app.posterAsset);
+    if (bg?.sidebar?.asset) referencedAssets.add(bg.sidebar.asset);
+    if (bg?.sidebar?.posterAsset) referencedAssets.add(bg.sidebar.posterAsset);
+    if (bg?.conversation?.asset) referencedAssets.add(bg.conversation.asset);
+    if (bg?.conversation?.posterAsset)
+      referencedAssets.add(bg.conversation.posterAsset);
+    for (const layer of sceneLayersValidation.layers) {
+      if (layer.asset) referencedAssets.add(layer.asset);
+    }
+    for (const font of manifest.fonts) {
+      if (font.src) referencedAssets.add(font.src);
+    }
+    for (const iconPath of Object.values(manifest.icons)) {
+      if (iconPath) referencedAssets.add(iconPath);
+    }
+    for (const rel of extractAssetUrlsFromCss(draft.customCss)) {
+      referencedAssets.add(rel);
+    }
+    for (const rel of extractAssetUrlsFromCss(draft.effectsCss)) {
+      referencedAssets.add(rel);
+    }
 
     let inlineTotalBytes = 0;
-    for (const data of inlineAssets.values()) {
+    const assets: SkinAssetInput[] = [];
+    for (const [relativePath, data] of inlineAssets.entries()) {
+      if (!referencedAssets.has(relativePath)) continue;
       inlineTotalBytes += data.size;
+      assets.push({ relativePath, dataBase64: data.dataBase64 });
     }
     if (inlineTotalBytes > MAX_TOTAL_SKIN_BYTES) {
       setFormError(t("skins.studio.error.packageTooLarge"));
@@ -1263,10 +1589,26 @@ export function SkinStudioDialog({
       return null;
     }
 
-    const assets: SkinAssetInput[] = [];
-    for (const [relativePath, data] of inlineAssets.entries()) {
-      assets.push({ relativePath, dataBase64: data.dataBase64 });
-    }
+    const parsedFps = Number(fpsInputText);
+    const clampedFps = Number.isFinite(parsedFps)
+      ? Math.min(60, Math.max(10, Math.round(parsedFps)))
+      : (draft.sceneSandbox?.fpsCap ?? 30);
+    const finalManifest: SkinManifest = {
+      ...manifest,
+      id,
+      background: manifest.background
+        ? {
+            ...manifest.background,
+            sceneLayers:
+              sceneLayersValidation.layers.length > 0
+                ? sceneLayersValidation.layers
+                : undefined,
+            sceneSandbox: manifest.background.sceneSandbox
+              ? { ...manifest.background.sceneSandbox, fpsCap: clampedFps }
+              : null,
+          }
+        : null,
+    };
 
     const preserveExistingAssets =
       mode === "edit" &&
@@ -1277,8 +1619,10 @@ export function SkinStudioDialog({
       );
 
     return {
-      manifest: { ...manifest, id },
-      customCss: draft.customCss.trim() ? draft.customCss : null,
+      manifest: finalManifest,
+      customCss: draft.customCss.trim() ? draft.customCss : "",
+      effectsCss: draft.effectsCss.trim() ? draft.effectsCss : "",
+      sceneHtml: draft.sceneHtml.trim() ? draft.sceneHtml : "",
       assets,
       preserveExistingAssets,
     };
@@ -2449,6 +2793,276 @@ export function SkinStudioDialog({
                     </label>
                   </div>
                 </section>
+
+                <section className="skin-studio-surface-box">
+                  <div className="skin-studio-group-head">
+                    <h4 className="skin-studio-group-title">
+                      {t("skins.studio.sceneLayers.title")}
+                    </h4>
+                    <div className="skin-studio-inline-actions">
+                      <input
+                        id="skin-scene-layer-upload"
+                        type="file"
+                        accept=".png,.jpg,.jpeg,.webp,.avif,.gif,.svg"
+                        className="skin-hidden-file-input"
+                        data-testid="scene-layer-upload-input"
+                        onChange={(event) =>
+                          void handleSceneLayerAssetUpload(event)
+                        }
+                      />
+                      <Button
+                        onClick={() =>
+                          document
+                            .getElementById("skin-scene-layer-upload")
+                            ?.click()
+                        }
+                      >
+                        <Upload size={13} aria-hidden="true" />
+                        {t("skins.studio.sceneLayers.uploadAsset")}
+                      </Button>
+                    </div>
+                  </div>
+                  <p className="skin-studio-hint">
+                    {t("skins.studio.sceneLayers.hint")}
+                  </p>
+                  <div className="skin-studio-form-grid">
+                    <div className="skin-studio-field">
+                      <label
+                        htmlFor="skin-studio-scene-aspect"
+                        className="skin-studio-label"
+                      >
+                        {t("skins.studio.sceneLayers.aspectRatioLabel")}
+                      </label>
+                      <Input
+                        id="skin-studio-scene-aspect"
+                        type="number"
+                        step="0.0001"
+                        min="0.25"
+                        max="8"
+                        placeholder="1.7778"
+                        value={
+                          draft.sceneAspectRatio === null
+                            ? ""
+                            : String(draft.sceneAspectRatio)
+                        }
+                        onChange={(event) => {
+                          const raw = event.target.value.trim();
+                          const num = raw ? Number(raw) : Number.NaN;
+                          setDraft((prev) => ({
+                            ...prev,
+                            sceneAspectRatio:
+                              Number.isFinite(num) && num >= 0.25 && num <= 8
+                                ? num
+                                : null,
+                          }));
+                        }}
+                      />
+                    </div>
+                  </div>
+                  <div className="skin-studio-field skin-studio-field--full">
+                    <label
+                      htmlFor="skin-studio-scene-layers-json"
+                      className="skin-studio-label"
+                    >
+                      {t("skins.studio.sceneLayers.label")}
+                    </label>
+                    <textarea
+                      id="skin-studio-scene-layers-json"
+                      className="skin-json-textarea"
+                      aria-label={t("skins.studio.sceneLayers.label")}
+                      placeholder={t("skins.studio.sceneLayers.placeholder")}
+                      value={draft.sceneLayersJson}
+                      onChange={(event) =>
+                        handleSceneLayersJsonChange(event.target.value)
+                      }
+                    />
+                  </div>
+                  {sceneLayersValidation.error ? (
+                    <div
+                      className="skin-studio-css-alerts"
+                      role="alert"
+                      data-testid="studio-scene-layers-alert"
+                    >
+                      <div className="skin-studio-css-alert-item">
+                        <AlertTriangle size={13} aria-hidden="true" />
+                        <span>{sceneLayersValidation.error}</span>
+                      </div>
+                    </div>
+                  ) : (
+                    draft.sceneLayers.length > 0 && (
+                      <div
+                        className="skin-studio-css-valid"
+                        data-testid="studio-scene-layers-valid"
+                      >
+                        <CheckCircle2 size={13} aria-hidden="true" />
+                        <span>
+                          {t("skins.studio.sceneLayers.valid", {
+                            count: draft.sceneLayers.length,
+                          })}
+                        </span>
+                      </div>
+                    )
+                  )}
+                </section>
+
+                <section className="skin-studio-surface-box">
+                  <div className="skin-studio-group-head">
+                    <h4 className="skin-studio-group-title">
+                      {t("skins.studio.sceneSandbox.title")}
+                    </h4>
+                    <div className="skin-studio-inline-actions">
+                      <input
+                        id="skin-scene-sandbox-upload"
+                        type="file"
+                        accept=".html"
+                        className="skin-hidden-file-input"
+                        data-testid="scene-sandbox-upload-input"
+                        onChange={(event) => void handleSceneHtmlUpload(event)}
+                      />
+                      <Button
+                        onClick={() =>
+                          document
+                            .getElementById("skin-scene-sandbox-upload")
+                            ?.click()
+                        }
+                      >
+                        <Upload size={13} aria-hidden="true" />
+                        {t("skins.studio.sceneSandbox.uploadHtml")}
+                      </Button>
+                    </div>
+                  </div>
+                  <p className="skin-studio-hint">
+                    {t("skins.studio.sceneSandbox.hint")}
+                  </p>
+                  <div className="skin-studio-form-grid">
+                    <div className="skin-studio-field">
+                      <label
+                        htmlFor="skin-studio-sandbox-fps"
+                        className="skin-studio-label"
+                      >
+                        {t("skins.studio.sceneSandbox.fpsCapLabel")}
+                      </label>
+                      <Input
+                        id="skin-studio-sandbox-fps"
+                        type="number"
+                        min={10}
+                        max={60}
+                        step={5}
+                        value={fpsInputText}
+                        onChange={(event) => {
+                          const raw = event.target.value;
+                          setFpsInputText(raw);
+                          if (!raw.trim()) return;
+                          const num = Number(raw);
+                          if (Number.isFinite(num) && num >= 10 && num <= 60) {
+                            setDraft((prev) => ({
+                              ...prev,
+                              sceneSandbox: {
+                                entry:
+                                  prev.sceneSandbox?.entry ??
+                                  DEFAULT_SCENE_HTML_PATH,
+                                ...(prev.sceneSandbox ?? {}),
+                                fpsCap: Math.round(num),
+                              },
+                            }));
+                          }
+                        }}
+                        onBlur={() => {
+                          const num = Number(fpsInputText);
+                          const clamped =
+                            fpsInputText.trim() && Number.isFinite(num)
+                              ? Math.min(60, Math.max(10, Math.round(num)))
+                              : (draft.sceneSandbox?.fpsCap ?? 30);
+                          setFpsInputText(String(clamped));
+                          setDraft((prev) => ({
+                            ...prev,
+                            sceneSandbox: {
+                              entry:
+                                prev.sceneSandbox?.entry ??
+                                DEFAULT_SCENE_HTML_PATH,
+                              ...(prev.sceneSandbox ?? {}),
+                              fpsCap: clamped,
+                            },
+                          }));
+                        }}
+                      />
+                    </div>
+                    <div className="skin-studio-field">
+                      <div className="skin-studio-preview-toggle">
+                        <label
+                          htmlFor="skin-studio-sandbox-pointer"
+                          className="skin-studio-label"
+                        >
+                          {t("skins.studio.sceneSandbox.pointerLabel")}
+                        </label>
+                        <Switch
+                          id="skin-studio-sandbox-pointer"
+                          aria-label={t(
+                            "skins.studio.sceneSandbox.pointerLabel",
+                          )}
+                          checked={draft.sceneSandbox?.pointer ?? true}
+                          onCheckedChange={(checked) =>
+                            setDraft((prev) => ({
+                              ...prev,
+                              sceneSandbox: {
+                                entry:
+                                  prev.sceneSandbox?.entry ??
+                                  DEFAULT_SCENE_HTML_PATH,
+                                ...(prev.sceneSandbox ?? {}),
+                                pointer: checked,
+                              },
+                            }))
+                          }
+                        />
+                      </div>
+                    </div>
+                  </div>
+                  <div className="skin-studio-field skin-studio-field--full">
+                    <label
+                      htmlFor="skin-studio-scene-sandbox-html"
+                      className="skin-studio-label"
+                    >
+                      {t("skins.studio.sceneSandbox.htmlLabel")}
+                    </label>
+                    <textarea
+                      id="skin-studio-scene-sandbox-html"
+                      className="skin-json-textarea"
+                      aria-label={t("skins.studio.sceneSandbox.htmlLabel")}
+                      placeholder={t("skins.studio.sceneSandbox.placeholder")}
+                      value={draft.sceneHtml}
+                      onChange={(event) =>
+                        setDraft((prev) => ({
+                          ...prev,
+                          sceneHtml: event.target.value,
+                        }))
+                      }
+                    />
+                  </div>
+                  {sceneHtmlIssues.length > 0 ? (
+                    <div
+                      className="skin-studio-css-alerts"
+                      role="alert"
+                      data-testid="studio-scene-sandbox-alerts"
+                    >
+                      {sceneHtmlIssues.map((issue) => (
+                        <div key={issue} className="skin-studio-css-alert-item">
+                          <AlertTriangle size={13} aria-hidden="true" />
+                          <span>{issue}</span>
+                        </div>
+                      ))}
+                    </div>
+                  ) : (
+                    draft.sceneHtml.trim().length > 0 && (
+                      <div
+                        className="skin-studio-css-valid"
+                        data-testid="studio-scene-sandbox-valid"
+                      >
+                        <CheckCircle2 size={13} aria-hidden="true" />
+                        <span>{t("skins.studio.sceneSandbox.valid")}</span>
+                      </div>
+                    )
+                  )}
+                </section>
               </div>
             )}
 
@@ -2716,9 +3330,71 @@ export function SkinStudioDialog({
               </div>
             )}
 
-            {/* Tab 6: Advanced CSS */}
+            {/* Tab 6: Effects CSS & Advanced CSS */}
             {tab === "css" && (
               <div className="skin-studio-panel">
+                <div className="skin-studio-field skin-studio-field--full">
+                  <label
+                    htmlFor="skin-studio-effects-css-input"
+                    className="skin-studio-label"
+                  >
+                    {t("skins.studio.effectsCss.label")}
+                  </label>
+                  <span
+                    id="skin-studio-effects-css-hint"
+                    className="skin-studio-hint"
+                  >
+                    {t("skins.studio.effectsCss.hint")}
+                  </span>
+                  <textarea
+                    id="skin-studio-effects-css-input"
+                    aria-describedby="skin-studio-effects-css-hint"
+                    className="skin-json-textarea"
+                    aria-label={t("skins.studio.effectsCss.label")}
+                    placeholder={t("skins.studio.effectsCss.placeholder")}
+                    value={draft.effectsCss}
+                    onChange={(event) =>
+                      setDraft((prev) => ({
+                        ...prev,
+                        effectsCss: event.target.value,
+                      }))
+                    }
+                  />
+                </div>
+
+                {effectsCssIssues.length > 0 ? (
+                  <div
+                    className="skin-studio-css-alerts"
+                    role="alert"
+                    data-testid="studio-effects-css-alerts"
+                  >
+                    {effectsCssIssues.map((issue) => (
+                      <div
+                        key={`fx:${issue.code}:${issue.detail}`}
+                        className="skin-studio-css-alert-item"
+                      >
+                        <AlertTriangle size={13} aria-hidden="true" />
+                        <span>
+                          {t(
+                            `skins.studio.css.issue.${issue.code}` as MessageKey,
+                            { detail: issue.detail },
+                          )}
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                ) : (
+                  draft.effectsCss.trim().length > 0 && (
+                    <div
+                      className="skin-studio-css-valid"
+                      data-testid="studio-effects-css-valid"
+                    >
+                      <CheckCircle2 size={13} aria-hidden="true" />
+                      <span>{t("skins.studio.effectsCss.valid")}</span>
+                    </div>
+                  )
+                )}
+
                 <div className="skin-studio-field skin-studio-field--full">
                   <label
                     htmlFor="skin-studio-css-input"
@@ -2793,7 +3469,9 @@ export function SkinStudioDialog({
             {t("skins.studio.action.cancel")}
           </Button>
           <Button
-            disabled={saving || cssIssues.length > 0}
+            disabled={
+              saving || cssIssues.length > 0 || effectsCssIssues.length > 0
+            }
             onClick={() => void handleExportFromStudio()}
           >
             <Download size={14} aria-hidden="true" />
@@ -2801,7 +3479,9 @@ export function SkinStudioDialog({
           </Button>
           <Button
             variant="primary"
-            disabled={saving || cssIssues.length > 0}
+            disabled={
+              saving || cssIssues.length > 0 || effectsCssIssues.length > 0
+            }
             onClick={() => void handleSaveAndApply()}
           >
             <Save size={14} aria-hidden="true" />

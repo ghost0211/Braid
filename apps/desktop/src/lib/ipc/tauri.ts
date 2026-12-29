@@ -51,6 +51,29 @@ export const tauriApi: BraidApi = {
   providerCheckUpdate: (providerId) =>
     invoke("provider_check_update", { providerId }),
   providerUpdate: (providerId) => invoke("provider_update", { providerId }),
+  providerAuthInfo: (providerId) =>
+    invoke("provider_auth_info", { providerId }),
+  providerAuthLoginStart: (providerId, options, onEvent) =>
+    invoke("provider_auth_login_start", {
+      providerId,
+      method: options.method ?? "default",
+      target: options.target ?? null,
+      cols: options.cols ?? 96,
+      rows: options.rows ?? 24,
+      onEvent: new Channel(onEvent),
+    }),
+  providerAuthLoginCancel: (sessionId) =>
+    invoke("provider_auth_login_cancel", { sessionId }),
+  providerAuthLogout: (providerId, target) =>
+    invoke("provider_auth_logout", {
+      providerId,
+      target: target ?? null,
+    }),
+  providerAuthOpenExternalTerminal: (providerId, target) =>
+    invoke("provider_auth_open_external_terminal", {
+      providerId,
+      target: target ?? null,
+    }),
   providerModels: (providerId, refresh) =>
     invoke("provider_models", { providerId, refresh }),
   providerUsage: (providerId) => invoke("provider_usage", { providerId }),
@@ -68,6 +91,17 @@ export const tauriApi: BraidApi = {
     invoke("provider_config_get", { providerId }),
   providerConfigSet: (providerId, config) =>
     invoke("provider_config_set", { providerId, config }),
+  providerEndpointSecretSet: (providerId, endpointId, secret) =>
+    invoke("provider_endpoint_secret_set", { providerId, endpointId, secret }),
+  providerEndpointSecretDelete: (providerId, endpointId) =>
+    invoke("provider_endpoint_secret_delete", { providerId, endpointId }),
+  providerEndpointSecretStatus: (providerId, endpointIds) =>
+    invoke("provider_endpoint_secret_status", {
+      providerId,
+      endpointIds: endpointIds ?? null,
+    }),
+  providerEndpointTest: (request) =>
+    invoke("provider_endpoint_test", { request }),
 
   sshHostList: () => invoke("ssh_host_list"),
   sshHostSave: (host) => invoke("ssh_host_save", { host }),

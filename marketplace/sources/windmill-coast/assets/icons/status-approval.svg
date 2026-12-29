@@ -1,0 +1,26 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" fill="none">
+  <style>
+    .wc-beacon-ring {
+      transform-origin: 8px 8.5px;
+      animation: wc-beacon-pulse 1.8s ease-in-out infinite;
+    }
+    .wc-beacon-dot {
+      animation: wc-beacon-blink 1.8s ease-in-out infinite;
+    }
+    @keyframes wc-beacon-pulse {
+      0%, 100% { transform: scale(0.9); opacity: 0.28; }
+      50% { transform: scale(1.08); opacity: 0.78; }
+    }
+    @keyframes wc-beacon-blink {
+      0%, 100% { opacity: 0.7; }
+      50% { opacity: 1; }
+    }
+    @media (prefers-reduced-motion: reduce) {
+      .wc-beacon-ring, .wc-beacon-dot { animation: none; }
+    }
+  </style>
+  <circle class="wc-beacon-ring" cx="8" cy="8.5" r="6.4" stroke="currentColor" stroke-width="0.95" stroke-dasharray="2.5 3.2" stroke-opacity="0.65"/>
+  <path d="M8 2.4L13.4 12.4H2.6Z" stroke="currentColor" stroke-width="1.45" stroke-linejoin="round"/>
+  <line class="wc-beacon-dot" x1="8" y1="6" x2="8" y2="9.1" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/>
+  <circle class="wc-beacon-dot" cx="8" cy="10.9" r="0.85" fill="currentColor"/>
+</svg>

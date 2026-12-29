@@ -28,11 +28,39 @@ const BASE_URL = (
   "https://raw.githubusercontent.com/ghost0211/Braid/main/marketplace"
 ).replace(/\/+$/, "");
 const MIN_APP_VERSION = "0.6.0";
+const DECOUPLING_MIN_APP_VERSION = "0.8.8";
 const SKIN_MIN_APP_VERSIONS = {
   "winter-snow": "0.7.5",
-  "windmill-coast": "0.8.7",
-  "coral-aquarium": "0.8.6",
+  "windmill-coast": "0.8.8",
+  "coral-aquarium": "0.8.8",
 };
+
+function compareSemver(a, b) {
+  const pa = a.split(".").map((n) => Number.parseInt(n, 10) || 0);
+  const pb = b.split(".").map((n) => Number.parseInt(n, 10) || 0);
+  for (let i = 0; i < Math.max(pa.length, pb.length); i += 1) {
+    const diff = (pa[i] ?? 0) - (pb[i] ?? 0);
+    if (diff !== 0) return diff;
+  }
+  return 0;
+}
+
+function resolveMinAppVersion(skinId, manifest) {
+  let minVer = SKIN_MIN_APP_VERSIONS[skinId] ?? MIN_APP_VERSION;
+  const usesDecoupledSkinApi = Boolean(
+    manifest.effectsCssPath ||
+      (Array.isArray(manifest.background?.sceneLayers) &&
+        manifest.background.sceneLayers.length > 0) ||
+      manifest.background?.sceneSandbox,
+  );
+  if (
+    usesDecoupledSkinApi &&
+    compareSemver(minVer, DECOUPLING_MIN_APP_VERSION) < 0
+  ) {
+    minVer = DECOUPLING_MIN_APP_VERSION;
+  }
+  return minVer;
+}
 
 const SKIN_ORDER = [
   "midnight-sakura",
@@ -5444,6 +5472,449 @@ function contrastRatio(fg, bg) {
   return (Math.max(l1, l2) + 0.05) / (Math.min(l1, l2) + 0.05);
 }
 
+const MAX_EFFECTS_CSS_BYTES = 64 * 1024;
+const MAX_SCENE_HTML_BYTES = 256 * 1024;
+const MAX_SCENE_LAYERS = 24;
+const MAX_SCENE_LAYER_CLIP_POINTS = 24;
+const SCENE_LAYER_BLEND_MODES = new Set([
+  "normal",
+  "screen",
+  "multiply",
+  "overlay",
+  "softLight",
+  "lighten",
+  "darken",
+]);
+const SCENE_LAYER_THEMES = new Set(["dark", "light"]);
+const SCENE_LAYER_MOTION_KINDS = new Set([
+  "none",
+  "rotate",
+  "sway",
+  "bob",
+  "drift",
+  "orbit",
+  "pulse",
+]);
+const SCENE_LAYER_REDUCED_MODES = new Set(["freeze", "hide"]);
+const SYNC_GROUP_RE = /^[a-zA-Z0-9_-]{1,40}$/;
+const SCENE_HTML_PATH_RE = /^scene\/[a-zA-Z0-9][a-zA-Z0-9._-]{0,58}\.html$/i;
+const WINDOWS_RESERVED_FILENAMES = new Set([
+  "con",
+  "prn",
+  "aux",
+  "nul",
+  "com1",
+  "com2",
+  "com3",
+  "com4",
+  "com5",
+  "com6",
+  "com7",
+  "com8",
+  "com9",
+  "lpt1",
+  "lpt2",
+  "lpt3",
+  "lpt4",
+  "lpt5",
+  "lpt6",
+  "lpt7",
+  "lpt8",
+  "lpt9",
+]);
+const ALLOWED_ASSET_EXT_RE =
+  /\.(png|jpe?g|webp|avif|gif|webm|mp4|svg|woff2|ttf|otf)$/i;
+const ROOT_PREVIEW_RE = /^preview\.(webp|png|jpe?g|gif|svg)$/i;
+
+function isSafeRelativePath(raw) {
+  if (typeof raw !== "string") return false;
+  const trimmed = raw.trim();
+  if (
+    !trimmed ||
+    trimmed.includes("\0") ||
+    trimmed.includes("\\") ||
+    trimmed.startsWith("/") ||
+    trimmed.includes(":")
+  ) {
+    return false;
+  }
+  return !trimmed.split("/").some((seg) => !seg || seg === "." || seg === "..");
+}
+
+function validateSafeCssRelPath(raw, fieldName, fail) {
+  if (!isSafeRelativePath(raw)) {
+    fail(`${fieldName} '${raw}' must be a safe relative .css path`);
+  }
+  const trimmed = raw.trim();
+  if (!trimmed.toLowerCase().endsWith(".css")) {
+    fail(`${fieldName} '${raw}' must end with .css`);
+  }
+  return trimmed;
+}
+
+function validateSafeSceneHtmlRelPath(raw, fail) {
+  if (typeof raw !== "string") {
+    fail("background.sceneSandbox.entry must be a string path under scene/");
+  }
+  const trimmed = raw.trim();
+  if (
+    !isSafeRelativePath(trimmed) ||
+    !SCENE_HTML_PATH_RE.test(trimmed) ||
+    trimmed.includes("..")
+  ) {
+    fail(
+      `background.sceneSandbox.entry '${raw}' must be a direct .html file under scene/ (e.g. 'scene/index.html')`,
+    );
+  }
+  const filename = trimmed.slice("scene/".length);
+  const stem = filename.split(".")[0]?.toLowerCase() ?? "";
+  if (WINDOWS_RESERVED_FILENAMES.has(stem)) {
+    fail(
+      `background.sceneSandbox.entry '${raw}' uses a reserved Windows filename`,
+    );
+  }
+  return trimmed;
+}
+
+function validateSceneLayers(sceneLayers, referenced, fail) {
+  if (!Array.isArray(sceneLayers)) {
+    fail(
+      "background.sceneLayers must be an array (omit instead of null or non-array)",
+    );
+  }
+  if (sceneLayers.length > MAX_SCENE_LAYERS) {
+    fail(
+      `background.sceneLayers may declare at most ${MAX_SCENE_LAYERS} layers`,
+    );
+  }
+  const checkRange = (val, min, max, label) => {
+    if (
+      typeof val !== "number" ||
+      !Number.isFinite(val) ||
+      val < min ||
+      val > max
+    ) {
+      fail(`${label} must be a finite number in [${min}, ${max}]`);
+    }
+  };
+  for (const [idx, layer] of sceneLayers.entries()) {
+    if (!layer || typeof layer !== "object" || Array.isArray(layer)) {
+      fail(`background.sceneLayers[${idx}] must be an object`);
+    }
+    if (
+      typeof layer.asset !== "string" ||
+      !isSafeRelativePath(layer.asset) ||
+      !layer.asset.trim().startsWith("assets/") ||
+      !/\.(png|jpe?g|webp|avif|gif|svg)$/i.test(layer.asset.trim())
+    ) {
+      fail(
+        `background.sceneLayers[${idx}].asset '${layer.asset}' must be a raster image or .svg under assets/`,
+      );
+    }
+    referenced.add(layer.asset.trim());
+    if (layer.id !== undefined && layer.id !== null) {
+      if (
+        typeof layer.id !== "string" ||
+        layer.id.includes("\0") ||
+        layer.id.trim().length > 48
+      ) {
+        fail(
+          `background.sceneLayers[${idx}].id must be a string up to 48 characters`,
+        );
+      }
+    }
+    checkRange(layer.x, -0.5, 1.5, `background.sceneLayers[${idx}].x`);
+    checkRange(layer.y, -0.5, 1.5, `background.sceneLayers[${idx}].y`);
+    checkRange(layer.width, 0.005, 2.5, `background.sceneLayers[${idx}].width`);
+    if (layer.height !== undefined && layer.height !== null) {
+      checkRange(
+        layer.height,
+        0.005,
+        2.5,
+        `background.sceneLayers[${idx}].height`,
+      );
+    }
+    if (layer.originX !== undefined && layer.originX !== null) {
+      checkRange(layer.originX, 0, 1, `background.sceneLayers[${idx}].originX`);
+    }
+    if (layer.originY !== undefined && layer.originY !== null) {
+      checkRange(layer.originY, 0, 1, `background.sceneLayers[${idx}].originY`);
+    }
+    if (layer.opacity !== undefined && layer.opacity !== null) {
+      checkRange(layer.opacity, 0, 1, `background.sceneLayers[${idx}].opacity`);
+    }
+    if (layer.blurPx !== undefined && layer.blurPx !== null) {
+      checkRange(layer.blurPx, 0, 24, `background.sceneLayers[${idx}].blurPx`);
+    }
+    if (layer.zIndex !== undefined && layer.zIndex !== null) {
+      if (
+        typeof layer.zIndex !== "number" ||
+        !Number.isInteger(layer.zIndex) ||
+        layer.zIndex < -5 ||
+        layer.zIndex > 20
+      ) {
+        fail(
+          `background.sceneLayers[${idx}].zIndex must be an integer in [-5, 20]`,
+        );
+      }
+    }
+    if (layer.clipPolygon !== undefined) {
+      if (!Array.isArray(layer.clipPolygon)) {
+        fail(
+          `background.sceneLayers[${idx}].clipPolygon must be an array (omit instead of null)`,
+        );
+      }
+      if (
+        layer.clipPolygon.length > 0 &&
+        (layer.clipPolygon.length < 3 ||
+          layer.clipPolygon.length > MAX_SCENE_LAYER_CLIP_POINTS)
+      ) {
+        fail(
+          `background.sceneLayers[${idx}].clipPolygon must contain 3..=${MAX_SCENE_LAYER_CLIP_POINTS} points`,
+        );
+      }
+      for (const [ptIdx, pt] of layer.clipPolygon.entries()) {
+        if (!Array.isArray(pt) || pt.length !== 2) {
+          fail(
+            `background.sceneLayers[${idx}].clipPolygon[${ptIdx}] must be [x, y]`,
+          );
+        }
+        checkRange(
+          pt[0],
+          -0.2,
+          1.2,
+          `background.sceneLayers[${idx}].clipPolygon[${ptIdx}][0]`,
+        );
+        checkRange(
+          pt[1],
+          -0.2,
+          1.2,
+          `background.sceneLayers[${idx}].clipPolygon[${ptIdx}][1]`,
+        );
+      }
+    }
+    if (layer.blendMode !== undefined) {
+      if (
+        typeof layer.blendMode !== "string" ||
+        !SCENE_LAYER_BLEND_MODES.has(layer.blendMode)
+      ) {
+        fail(
+          `background.sceneLayers[${idx}].blendMode '${layer.blendMode}' is unsupported (omit instead of null)`,
+        );
+      }
+    }
+    if (layer.theme !== undefined && layer.theme !== null) {
+      if (
+        typeof layer.theme !== "string" ||
+        !SCENE_LAYER_THEMES.has(layer.theme)
+      ) {
+        fail(
+          `background.sceneLayers[${idx}].theme '${layer.theme}' must be 'dark' or 'light'`,
+        );
+      }
+    }
+    if (layer.motion !== undefined && layer.motion !== null) {
+      const m = layer.motion;
+      if (typeof m !== "object" || Array.isArray(m)) {
+        fail(`background.sceneLayers[${idx}].motion must be an object`);
+      }
+      let motionKind = "none";
+      if (m.kind !== undefined) {
+        if (
+          typeof m.kind !== "string" ||
+          !SCENE_LAYER_MOTION_KINDS.has(m.kind)
+        ) {
+          fail(
+            `background.sceneLayers[${idx}].motion.kind '${m.kind}' is unsupported (omit instead of null)`,
+          );
+        }
+        motionKind = m.kind;
+      }
+      if (m.periodMs !== undefined && m.periodMs !== null) {
+        if (
+          typeof m.periodMs !== "number" ||
+          !Number.isInteger(m.periodMs) ||
+          m.periodMs < 500 ||
+          m.periodMs > 120_000
+        ) {
+          fail(
+            `background.sceneLayers[${idx}].motion.periodMs must be an integer in [500, 120000]`,
+          );
+        }
+      }
+      if (
+        m.direction !== undefined &&
+        m.direction !== null &&
+        m.direction !== 1 &&
+        m.direction !== -1
+      ) {
+        fail(`background.sceneLayers[${idx}].motion.direction must be 1 or -1`);
+      }
+      const maxAmpDeg = motionKind === "rotate" ? 30 : 180;
+      for (const [key, min, max] of [
+        ["phase", 0, 1],
+        ["restDeg", -360, 360],
+        ["amplitudeDeg", 0, maxAmpDeg],
+        ["amplitudeX", -1.5, 1.5],
+        ["amplitudeY", -1.5, 1.5],
+        ["scaleMin", 0.2, 3.0],
+        ["scaleMax", 0.2, 3.0],
+        ["opacityMin", 0, 1],
+        ["opacityMax", 0, 1],
+        ["runningSpeedMultiplier", 0.25, 6.0],
+        ["runningBoostPerTask", 0, 2.0],
+      ]) {
+        if (m[key] !== undefined && m[key] !== null) {
+          checkRange(
+            m[key],
+            min,
+            max,
+            `background.sceneLayers[${idx}].motion.${key}`,
+          );
+        }
+      }
+      if (
+        typeof m.scaleMin === "number" &&
+        typeof m.scaleMax === "number" &&
+        m.scaleMin > m.scaleMax
+      ) {
+        fail(
+          `background.sceneLayers[${idx}].motion.scaleMin must not exceed scaleMax`,
+        );
+      }
+      if (
+        typeof m.opacityMin === "number" &&
+        typeof m.opacityMax === "number" &&
+        m.opacityMin > m.opacityMax
+      ) {
+        fail(
+          `background.sceneLayers[${idx}].motion.opacityMin must not exceed opacityMax`,
+        );
+      }
+      if (m.syncGroup !== undefined && m.syncGroup !== null) {
+        if (typeof m.syncGroup !== "string") {
+          fail(
+            `background.sceneLayers[${idx}].motion.syncGroup must be a string`,
+          );
+        }
+        const trimmedGroup = m.syncGroup.trim();
+        if (trimmedGroup && !SYNC_GROUP_RE.test(trimmedGroup)) {
+          fail(
+            `background.sceneLayers[${idx}].motion.syncGroup '${m.syncGroup}' must match [a-zA-Z0-9_-]{1,40}`,
+          );
+        }
+      }
+      if (m.reducedMotion !== undefined) {
+        if (
+          typeof m.reducedMotion !== "string" ||
+          !SCENE_LAYER_REDUCED_MODES.has(m.reducedMotion)
+        ) {
+          fail(
+            `background.sceneLayers[${idx}].motion.reducedMotion must be 'freeze' or 'hide' (omit instead of null)`,
+          );
+        }
+      }
+    }
+  }
+}
+
+function validateSceneSandbox(sandbox, sourceDir, fail) {
+  if (typeof sandbox !== "object" || Array.isArray(sandbox)) {
+    fail("background.sceneSandbox must be an object");
+  }
+  const entry = validateSafeSceneHtmlRelPath(sandbox.entry, fail);
+  if (sandbox.fpsCap !== undefined && sandbox.fpsCap !== null) {
+    if (
+      typeof sandbox.fpsCap !== "number" ||
+      !Number.isInteger(sandbox.fpsCap) ||
+      sandbox.fpsCap < 10 ||
+      sandbox.fpsCap > 60
+    ) {
+      fail("background.sceneSandbox.fpsCap must be an integer in [10, 60]");
+    }
+  }
+  if (
+    sandbox.speed !== undefined &&
+    sandbox.speed !== null &&
+    (typeof sandbox.speed !== "number" ||
+      !Number.isFinite(sandbox.speed) ||
+      sandbox.speed < 0.25 ||
+      sandbox.speed > 2.0)
+  ) {
+    fail("background.sceneSandbox.speed must be between 0.25 and 2.0");
+  }
+  if (
+    sandbox.intensity !== undefined &&
+    sandbox.intensity !== null &&
+    (typeof sandbox.intensity !== "number" ||
+      !Number.isFinite(sandbox.intensity) ||
+      sandbox.intensity < 0.1 ||
+      sandbox.intensity > 1.0)
+  ) {
+    fail("background.sceneSandbox.intensity must be between 0.1 and 1.0");
+  }
+  if (sandbox.pointer !== undefined && typeof sandbox.pointer !== "boolean") {
+    fail(
+      "background.sceneSandbox.pointer must be a boolean (omit instead of null)",
+    );
+  }
+  if (sandbox.reducedMotion !== undefined) {
+    if (
+      typeof sandbox.reducedMotion !== "string" ||
+      !SCENE_LAYER_REDUCED_MODES.has(sandbox.reducedMotion)
+    ) {
+      fail(
+        "background.sceneSandbox.reducedMotion must be 'freeze' or 'hide' (omit instead of null)",
+      );
+    }
+  }
+  const fullPath = path.join(sourceDir, entry);
+  if (!fs.existsSync(fullPath)) {
+    fail(`missing sceneSandbox entry '${entry}'`);
+  }
+  const stat = fs.statSync(fullPath);
+  if (stat.size > MAX_SCENE_HTML_BYTES) {
+    fail(
+      `sceneSandbox HTML '${entry}' exceeds 256 KiB (${stat.size} > ${MAX_SCENE_HTML_BYTES})`,
+    );
+  }
+  const html = fs.readFileSync(fullPath, "utf8");
+  if (!html.trim()) {
+    fail(`sceneSandbox HTML '${entry}' must not be empty`);
+  }
+  if (html.includes("\0")) {
+    fail(`sceneSandbox HTML '${entry}' must not contain NUL bytes`);
+  }
+  const lower = html.toLowerCase();
+  for (const probe of [
+    "__tauri__",
+    "__tauri_internals__",
+    "parent.document",
+    "top.document",
+    "parent.location",
+    "top.location",
+  ]) {
+    if (lower.includes(probe)) {
+      fail(`sceneSandbox HTML '${entry}' contains forbidden probe '${probe}'`);
+    }
+  }
+  const markupOnly = html
+    .replace(/<!--[\s\S]*?-->/g, " ")
+    .replace(/<script\b[^>]*>[\s\S]*?<\/script\s*>/gi, "<script></script>")
+    .replace(/<style\b[^>]*>[\s\S]*?<\/style\s*>/gi, "<style></style>");
+  if (
+    /<(?:base|iframe|frame|frameset|object|embed|applet|portal|form)(?:[\s/>]|$)/i.test(
+      markupOnly,
+    )
+  ) {
+    fail(`sceneSandbox HTML '${entry}' contains a forbidden HTML element`);
+  }
+  if (/<meta\b[^>]*\bhttp-equiv\b/i.test(markupOnly)) {
+    fail(`sceneSandbox HTML '${entry}' must not declare <meta http-equiv>`);
+  }
+  return entry;
+}
+
 function validateManifest(skinId, manifest, sourceDir) {
   const fail = (message) => {
     throw new Error(`[${skinId}] ${message}`);
@@ -5713,6 +6184,31 @@ function validateManifest(skinId, manifest, sourceDir) {
         referenced.add(layer.posterAsset);
       }
     }
+    if (manifest.background.sceneLayers !== undefined) {
+      validateSceneLayers(manifest.background.sceneLayers, referenced, fail);
+    }
+  }
+  let sceneHtmlEntry = null;
+  if (
+    manifest.background?.sceneSandbox !== undefined &&
+    manifest.background?.sceneSandbox !== null
+  ) {
+    sceneHtmlEntry = validateSceneSandbox(
+      manifest.background.sceneSandbox,
+      sourceDir,
+      fail,
+    );
+  }
+  for (const font of manifest.fonts ?? []) {
+    if (font?.asset) {
+      if (
+        !/\.(woff2|ttf|otf)$/i.test(font.asset) ||
+        !font.asset.startsWith("assets/")
+      ) {
+        fail(`font asset has invalid path '${font.asset}'`);
+      }
+      referenced.add(font.asset);
+    }
   }
   for (const [slot, iconPath] of Object.entries(manifest.icons ?? {})) {
     if (
@@ -5729,15 +6225,25 @@ function validateManifest(skinId, manifest, sourceDir) {
     const stat = fs.statSync(filePath);
     const maxBytes = /\.(webm|mp4)$/i.test(rel)
       ? 15 * 1024 * 1024
-      : 8 * 1024 * 1024;
+      : /\.(woff2|ttf|otf)$/i.test(rel)
+        ? 10 * 1024 * 1024
+        : /\.svg$/i.test(rel)
+          ? 512 * 1024
+          : 8 * 1024 * 1024;
     if (stat.size > maxBytes) fail(`asset '${rel}' is too large`);
   }
+  let customCssPath = null;
   if (manifest.customCssPath) {
-    const cssPath = path.join(sourceDir, manifest.customCssPath);
-    if (!fs.existsSync(cssPath))
-      fail(`missing custom CSS '${manifest.customCssPath}'`);
+    customCssPath = validateSafeCssRelPath(
+      manifest.customCssPath,
+      "customCssPath",
+      fail,
+    );
+    const cssPath = path.join(sourceDir, customCssPath);
+    if (!fs.existsSync(cssPath)) fail(`missing custom CSS '${customCssPath}'`);
+    const stat = fs.statSync(cssPath);
+    if (stat.size > 512 * 1024) fail("custom.css exceeds 512 KiB");
     const css = fs.readFileSync(cssPath, "utf8");
-    if (css.length > 512 * 1024) fail("custom.css exceeds 512 KiB");
     for (const forbidden of [
       "@import",
       "http://",
@@ -5749,9 +6255,71 @@ function validateManifest(skinId, manifest, sourceDir) {
         fail(`custom.css contains forbidden '${forbidden}'`);
     }
   }
-  // Ensure no unreferenced stray files sneak into the archive.
+  let effectsCssPath = null;
+  if (manifest.effectsCssPath) {
+    effectsCssPath = validateSafeCssRelPath(
+      manifest.effectsCssPath,
+      "effectsCssPath",
+      fail,
+    );
+    if (
+      customCssPath &&
+      customCssPath.toLowerCase() === effectsCssPath.toLowerCase()
+    ) {
+      fail(
+        "effectsCssPath must reference a distinct file from customCssPath (case-insensitive)",
+      );
+    }
+    const cssPath = path.join(sourceDir, effectsCssPath);
+    if (!fs.existsSync(cssPath))
+      fail(`missing effects CSS '${effectsCssPath}'`);
+    const stat = fs.statSync(cssPath);
+    if (stat.size > MAX_EFFECTS_CSS_BYTES) {
+      fail(
+        `effects CSS '${effectsCssPath}' exceeds 64 KiB (${stat.size} > ${MAX_EFFECTS_CSS_BYTES})`,
+      );
+    }
+    const css = fs.readFileSync(cssPath, "utf8");
+    if (css.includes("\0")) {
+      fail(`effects CSS '${effectsCssPath}' must not contain NUL bytes`);
+    }
+    if (css.includes("\\")) {
+      fail(`effects CSS '${effectsCssPath}' must not contain backslashes`);
+    }
+    for (const forbidden of [
+      "@import",
+      "http://",
+      "https://",
+      "expression(",
+      "</style",
+      "javascript:",
+      "vbscript:",
+    ]) {
+      if (css.toLowerCase().includes(forbidden)) {
+        fail(
+          `effects CSS '${effectsCssPath}' contains forbidden '${forbidden}'`,
+        );
+      }
+    }
+  }
+  // Ensure no unreferenced stray or disallowed files sneak into the archive.
   const files = listFiles(sourceDir);
-  if (files.length > 120) fail("too many files in package");
+  if (files.length > 128) fail("too many files in package");
+  for (const rel of files) {
+    if (
+      rel === "manifest.json" ||
+      rel === customCssPath ||
+      rel === effectsCssPath ||
+      rel === sceneHtmlEntry ||
+      ROOT_PREVIEW_RE.test(rel)
+    ) {
+      continue;
+    }
+    if (rel.startsWith("assets/") && ALLOWED_ASSET_EXT_RE.test(rel)) {
+      continue;
+    }
+    fail(`disallowed or undeclared file '${rel}' in skin source directory`);
+  }
   return files;
 }
 
@@ -5853,6 +6421,7 @@ function mimeForPath(relPath) {
     ttf: "font/ttf",
     otf: "font/otf",
     css: "text/css",
+    html: "text/html",
     json: "application/json",
   };
   return table[ext] ?? "application/octet-stream";
@@ -6049,15 +6618,27 @@ function main() {
       downloadUrl: `${BASE_URL}/packages/${archiveName}`,
       sha256,
       sizeBytes: archive.length,
-      minAppVersion: SKIN_MIN_APP_VERSIONS[skinId] ?? MIN_APP_VERSION,
+      minAppVersion: resolveMinAppVersion(skinId, manifest),
     };
     registryEntries.push(entry);
 
-    const customCssPath = manifest.customCssPath;
+    const customCssPath = manifest.customCssPath?.trim() || null;
+    const effectsCssPath = manifest.effectsCssPath?.trim() || null;
+    const sceneHtmlPath =
+      manifest.background?.sceneSandbox?.entry?.trim() || null;
     let customCss = null;
+    let effectsCss = null;
+    let sceneHtml = null;
     const rawAssets = [];
     for (const rel of files) {
-      if (rel === "manifest.json" || rel === customCssPath) continue;
+      if (
+        rel === "manifest.json" ||
+        rel === customCssPath ||
+        rel === effectsCssPath ||
+        rel === sceneHtmlPath
+      ) {
+        continue;
+      }
       const fullPath = path.join(sourceDir, rel);
       // Use a small local clip for mock playback without inlining the HD video.
       const mockClip = path.join(PREVIEWS_DIR, `${skinId}${path.extname(rel)}`);
@@ -6067,7 +6648,10 @@ function main() {
         fs.existsSync(mockClip);
       const data = fs.readFileSync(useClip ? mockClip : fullPath);
       const thumbKey = `${skinId}:${rel}`;
+      // Only downscale large opaque backdrop wallpapers; keep transparent sceneLayers
+      // sprites and SVGs lossless in mock-catalog.json.
       if (
+        rel.startsWith("assets/backgrounds/") &&
         isRasterImagePath(rel) &&
         data.length > MOCK_INLINE_ASSET_THRESHOLD_BYTES
       ) {
@@ -6086,6 +6670,15 @@ function main() {
     if (customCssPath) {
       customCss = fs.readFileSync(path.join(sourceDir, customCssPath), "utf8");
     }
+    if (effectsCssPath) {
+      effectsCss = fs.readFileSync(
+        path.join(sourceDir, effectsCssPath),
+        "utf8",
+      );
+    }
+    if (sceneHtmlPath) {
+      sceneHtml = fs.readFileSync(path.join(sourceDir, sceneHtmlPath), "utf8");
+    }
     preparedMockSkins.push({
       entry: {
         ...entry,
@@ -6094,6 +6687,8 @@ function main() {
       },
       manifest,
       customCss,
+      effectsCss,
+      sceneHtml,
       rawAssets,
     });
     console.log(
@@ -6103,7 +6698,7 @@ function main() {
 
   const generatedThumbs = buildMockThumbnailsWithPython(thumbnailRequests);
   const mockSkins = preparedMockSkins.map(
-    ({ entry, manifest, customCss, rawAssets }) => {
+    ({ entry, manifest, customCss, effectsCss, sceneHtml, rawAssets }) => {
       const assets = rawAssets.map(({ rel, thumbKey, data }) => {
         if (thumbKey) {
           const thumb =
@@ -6123,7 +6718,14 @@ function main() {
           size: data.length,
         };
       });
-      return { entry, manifest, customCss, assets };
+      return {
+        entry,
+        manifest,
+        customCss,
+        ...(effectsCss !== null ? { effectsCss } : {}),
+        ...(sceneHtml !== null ? { sceneHtml } : {}),
+        assets,
+      };
     },
   );
 
@@ -6147,9 +6749,15 @@ function main() {
     0,
   );
   const mockCatalogBytes = Buffer.byteLength(mockCatalogJson, "utf8");
+  const MAX_MOCK_CATALOG_BYTES = 2 * 1024 * 1024;
   console.log(
     `\nMarketplace ready: ${registryEntries.length} skins, ${(totalBytes / 1024).toFixed(1)} KiB packages, ${(mockCatalogBytes / 1024).toFixed(1)} KiB mock-catalog.json (${thumbnailRequests.length} downscaled thumbnails).`,
   );
+  if (mockCatalogBytes > MAX_MOCK_CATALOG_BYTES) {
+    throw new Error(
+      `marketplace/mock-catalog.json exceeds 2 MiB ceiling (${mockCatalogBytes} > ${MAX_MOCK_CATALOG_BYTES} bytes)`,
+    );
+  }
 }
 
 main();

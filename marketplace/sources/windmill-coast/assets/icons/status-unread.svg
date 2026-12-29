@@ -1,0 +1,25 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" fill="none">
+  <style>
+    .wc-glint-star {
+      transform-origin: 8px 8px;
+      animation: wc-glint-twinkle 2.2s ease-in-out infinite;
+    }
+    .wc-glint-halo {
+      transform-origin: 8px 8px;
+      animation: wc-glint-ring 2.2s ease-in-out infinite;
+    }
+    @keyframes wc-glint-twinkle {
+      0%, 100% { transform: scale(0.88) rotate(0deg); opacity: 0.84; }
+      50% { transform: scale(1.06) rotate(8deg); opacity: 1; }
+    }
+    @keyframes wc-glint-ring {
+      0%, 100% { transform: scale(0.82); opacity: 0.2; }
+      50% { transform: scale(1.08); opacity: 0.56; }
+    }
+    @media (prefers-reduced-motion: reduce) {
+      .wc-glint-star, .wc-glint-halo { animation: none; }
+    }
+  </style>
+  <circle class="wc-glint-halo" cx="8" cy="8" r="5.9" stroke="currentColor" stroke-width="1" stroke-opacity="0.5"/>
+  <path class="wc-glint-star" d="M8 2.1L9.55 6.45L13.9 8L9.55 9.55L8 13.9L6.45 9.55L2.1 8L6.45 6.45Z" fill="currentColor"/>
+</svg>

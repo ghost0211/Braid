@@ -412,12 +412,12 @@ describe("WP-122 Visual Theme Studio & Online Community Skin Store", () => {
         .textContent,
     ).toContain("SHA-256");
 
-    // Cyber Glyphs shows one-click Update button (1.0.0 -> 2.0.0)!
+    // Cyber Glyphs shows one-click Update button (1.0.0 -> 2.1.0)!
     const cyberCard = discoverPanel.querySelector(
       '[data-remote-skin-id="cyber-glyphs"]',
     ) as HTMLElement;
     expect(
-      within(cyberCard).getByRole("button", { name: "更新至 v2.0.0" }),
+      within(cyberCard).getByRole("button", { name: "更新至 v2.1.0" }),
     ).toBeTruthy();
 
     // Tag filter: Light shows only Solar Paper & Cyber Glyphs (hides Midnight Sakura)
@@ -454,7 +454,7 @@ describe("WP-122 Visual Theme Studio & Online Community Skin Store", () => {
       expect(within(sakuraCard).getByText("已安装")).toBeTruthy();
     });
 
-    // Clear search and one-click update Cyber Glyphs to v2.0.0
+    // Clear search and one-click update Cyber Glyphs to v2.1.0
     fireEvent.change(within(discoverPanel).getByLabelText("搜索社区皮肤"), {
       target: { value: "" },
     });
@@ -462,7 +462,7 @@ describe("WP-122 Visual Theme Studio & Online Community Skin Store", () => {
       '[data-remote-skin-id="cyber-glyphs"]',
     ) as HTMLElement;
     fireEvent.click(
-      within(refreshedCyberCard).getByRole("button", { name: "更新至 v2.0.0" }),
+      within(refreshedCyberCard).getByRole("button", { name: "更新至 v2.1.0" }),
     );
     await waitFor(() => {
       expect(installSpy).toHaveBeenCalledWith("official", "cyber-glyphs");
@@ -716,21 +716,22 @@ describe("WP-122 Visual Theme Studio & Online Community Skin Store", () => {
       "gruvbox-dark-medium",
     );
 
-    // WP-135 + WP-142 + composer glass upgrade: winter-snow installs as v2.4.0 with
-    // HD WebP artwork, native `snow` motion kind, pixel-locked sceneEffects, composer glass, and folderRunning slot.
+    // Layer 1 decoupled upgrade: winter-snow installs as v2.5.0 with
+    // HD WebP artwork, native `snow` motion kind, pixel-locked sceneEffects, composer glass,
+    // bespoke effects.css, and 6 animated status icon slots.
     const winterEntry = catalog.entries.find(
       (entry) => entry.id === "winter-snow",
     );
-    expect(winterEntry?.version).toBe("2.4.0");
-    expect(winterEntry?.minAppVersion).toBe("0.7.5");
+    expect(winterEntry?.version).toBe("2.5.0");
+    expect(winterEntry?.minAppVersion).toBe("0.8.8");
     expect(winterEntry?.tags).toContain("hd");
 
     for (const [livingId, expectedVer] of [
-      ["winter-snow", "2.4.0"],
-      ["midnight-sakura", "2.4.0"],
-      ["old-town-water", "2.3.0"],
-      ["harbor-dusk", "2.3.0"],
-      ["cosmic-nebula", "2.3.0"],
+      ["winter-snow", "2.5.0"],
+      ["midnight-sakura", "2.5.0"],
+      ["old-town-water", "2.4.0"],
+      ["harbor-dusk", "2.4.0"],
+      ["cosmic-nebula", "2.4.0"],
     ] as const) {
       const livingEntry = catalog.entries.find((e) => e.id === livingId);
       expect(livingEntry?.version).toBe(expectedVer);
@@ -763,7 +764,7 @@ describe("WP-122 Visual Theme Studio & Online Community Skin Store", () => {
     ]) {
       const upgraded = catalog.entries.find((e) => e.id === expectedHdId);
       expect(upgraded?.version).toBe(
-        expectedHdId === "blueprint-draft" ? "2.1.0" : "2.0.0",
+        expectedHdId === "blueprint-draft" ? "2.2.0" : "2.1.0",
       );
       expect(upgraded?.tags).toContain("hd");
     }
@@ -774,9 +775,10 @@ describe("WP-122 Visual Theme Studio & Online Community Skin Store", () => {
         "winter-snow",
       );
       expect(installed.id).toBe("winter-snow");
-      expect(installed.version).toBe("2.4.0");
+      expect(installed.version).toBe("2.5.0");
       expect(installed.hasBackground).toBe(true);
       expect(installed.hasIcons).toBe(true);
+      expect(installed.hasEffectsCss).toBe(true);
       await useSkinsStore.getState().load();
       await useSkinsStore.getState().selectSkin("winter-snow");
     });
@@ -804,12 +806,13 @@ describe("WP-122 Visual Theme Studio & Online Community Skin Store", () => {
     });
   });
 
-  test("Windmill Coast activates a looping wallpaper with live sails, a static preview, sea shimmer, and frosted composer", async () => {
+  test("Windmill Coast v3.0.0 activates looping video, declarative Layer 2 sceneLayers sails, static preview, sea shimmer, effects.css, and frosted composer", async () => {
     const installed = await api.skinRegistryInstall(
       "official",
       "windmill-coast",
     );
-    expect(installed.version).toBe("2.0.0");
+    expect(installed.version).toBe("3.0.0");
+    expect(installed.hasEffectsCss).toBe(true);
     expect(installed.previewAsset).toBe("assets/backgrounds/coast.webp");
     expect(installed.contrastWarningCount).toBe(0);
     await act(async () => {
@@ -824,8 +827,29 @@ describe("WP-122 Visual Theme Studio & Online Community Skin Store", () => {
       composerEffect,
     } = useSkinsStore.getState();
     expect(videoBackdrop?.mimeType).toBe("video/webm");
-    expect(backgroundMotion?.kind).toBe("windmill");
+    expect(backgroundMotion).toBeNull();
     expect(videoBackdrop?.posterUrl).toMatch(/^blob:/);
+    expect(sceneBackdrop?.layers).toHaveLength(3);
+    expect(sceneBackdrop?.layers).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          id: "windmill-shadow",
+          assetUrl: expect.stringMatching(/^blob:/),
+          motion: expect.objectContaining({
+            kind: "rotate",
+            syncGroup: "windmill-main",
+          }),
+        }),
+        expect.objectContaining({
+          id: "windmill-sails",
+          assetUrl: expect.stringMatching(/^blob:/),
+          motion: expect.objectContaining({
+            kind: "rotate",
+            syncGroup: "windmill-main",
+          }),
+        }),
+      ]),
+    );
     expect(sceneBackdrop?.effects).toContainEqual(
       expect.objectContaining({ kind: "shimmer" }),
     );
@@ -838,6 +862,20 @@ describe("WP-122 Visual Theme Studio & Online Community Skin Store", () => {
       document.getElementById(ACTIVE_SKIN_STYLE_ID)?.textContent ?? "";
     expect(windmillCss).toContain("--skin-composer-opacity: 0.56;");
     expect(windmillCss).toContain("--skin-composer-blur: 12px;");
+
+    // Verify Coral Aquarium v3.0.0 hydrates Layer 3 sceneSandbox + Layer 1 effects.css in mock catalog.
+    const coral = await api.skinRegistryInstall("official", "coral-aquarium");
+    expect(coral.version).toBe("3.0.0");
+    expect(coral.hasEffectsCss).toBe(true);
+    expect(coral.hasSceneSandbox).toBe(true);
+    await act(async () => {
+      await useSkinsStore.getState().load();
+      await useSkinsStore.getState().selectSkin(coral.id);
+    });
+    const coralState = useSkinsStore.getState();
+    expect(coralState.backgroundMotion).toBeNull();
+    expect(coralState.sceneSandbox?.entry).toBe("scene/index.html");
+    expect(coralState.sceneSandbox?.html).toContain("<canvas");
   });
 
   test("Theme Studio configures composer glass, style, and dynamic effect with live preview and persistence", async () => {

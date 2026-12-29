@@ -1,0 +1,13 @@
+<svg viewBox="0 0 16 16" fill="none">
+  <style>
+    .comet { animation: comet-streak 1.6s ease-in-out infinite; }
+    .tail { animation: tail-fade 1.6s ease-in-out infinite; }
+    @keyframes comet-streak { 0%, 100% { transform: translate(-1.2px, 1.2px); opacity: 0.75; } 50% { transform: translate(1px, -1px); opacity: 1; } }
+    @keyframes tail-fade { 0%, 100% { opacity: 0.35; } 50% { opacity: 0.95; } }
+    @media (prefers-reduced-motion: reduce) { .comet, .tail { animation: none; } }
+  </style>
+  <g class="comet">
+    <path class="tail" d="M8.8 7.2L2.8 13.2M7.6 5.6L3.6 9.6M10.4 8.4L6.4 12.4" stroke="#a78bfa" stroke-width="1.2" stroke-linecap="round"/>
+    <circle cx="11" cy="5" r="2.2" fill="currentColor"/>
+  </g>
+</svg>

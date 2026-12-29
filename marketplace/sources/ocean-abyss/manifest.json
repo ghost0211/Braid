@@ -3,7 +3,7 @@
   "id": "ocean-abyss",
   "name": "Ocean Abyss",
   "author": "Tidal Studio",
-  "version": "2.1.0",
+  "version": "2.2.0",
   "description": "Deep-sea teal workspace with caustic light rays, glass panels, and calm high-contrast code colors.",
   "tags": [
     "dark",
@@ -141,9 +141,17 @@
     }
   },
   "fonts": [],
-  "icons": {},
+  "icons": {
+    "statusRunning": "assets/icons/status-running.svg",
+    "statusStarting": "assets/icons/status-starting.svg",
+    "statusApproval": "assets/icons/status-approval.svg",
+    "statusUnread": "assets/icons/status-unread.svg",
+    "statusIdle": "assets/icons/status-idle.svg",
+    "statusFailed": "assets/icons/status-failed.svg"
+  },
   "iconStrokeWidth": 1.6,
   "customCssPath": null,
+  "effectsCssPath": "effects.css",
   "effects": {
     "runningEffect": "pulse",
     "dockStyle": "pill",

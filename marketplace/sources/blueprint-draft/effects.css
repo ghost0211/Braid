@@ -1,0 +1,100 @@
+/* Blueprint Draft — technical cyanotype drafting lines & precision caliper motion */
+.ui-status[data-status="running"],
+.task-row-status-dot[data-kind="running"],
+.ui-status[data-status="starting"],
+.task-row-status-dot[data-kind="starting"] {
+  color: var(--status-running);
+}
+
+.ui-status[data-status="awaitingApproval"],
+.task-row-status-dot[data-kind="awaitingApproval"] {
+  color: var(--status-approval);
+}
+
+.ui-status[data-status="unread"],
+.task-row-status-dot[data-kind="unread"] {
+  color: var(--status-done);
+}
+
+.ui-status[data-status="failed"],
+.task-row-status-dot[data-kind="failed"] {
+  color: var(--status-error);
+}
+
+.ui-status[data-status="idle"] {
+  color: var(--text-tertiary);
+}
+
+.ui-status[data-status="running"] .skin-icon-svg,
+.task-row-status-dot[data-kind="running"] .skin-icon-svg {
+  filter: drop-shadow(0 0 3px color-mix(in srgb, var(--status-running) 55%, transparent));
+}
+
+.task-row[data-status="running"] {
+  position: relative;
+  border-left: 2px solid var(--status-running);
+  background: linear-gradient(
+    90deg,
+    color-mix(in srgb, var(--status-running) 10%, transparent) 0%,
+    transparent 70%
+  );
+}
+
+.sidebar-project-row[data-running="true"] {
+  position: relative;
+  overflow: hidden;
+  border-left: 2px solid var(--accent);
+}
+
+.sidebar-project-row[data-running="true"]::after {
+  content: "";
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  height: 1.5px;
+  background: linear-gradient(
+    90deg,
+    transparent 0%,
+    var(--status-running) 35%,
+    var(--accent) 55%,
+    transparent 100%
+  );
+  background-size: 200% 100%;
+  pointer-events: none;
+  z-index: 1;
+  animation: bp-caliper-scan 2.4s linear infinite;
+}
+
+.prompt-editor-fx::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  border: 1px dashed color-mix(in srgb, var(--status-running) 42%, transparent);
+  pointer-events: none;
+  z-index: 0;
+  animation: bp-draft-pulse 3.8s ease-in-out infinite;
+}
+
+.app-rail-item[aria-current="page"],
+.app-rail-item[data-active="true"] {
+  box-shadow: inset 2px 0 0 var(--accent);
+}
+
+@keyframes bp-caliper-scan {
+  0% { background-position: 200% 0; }
+  100% { background-position: -100% 0; }
+}
+
+@keyframes bp-draft-pulse {
+  0%, 100% { opacity: 0.45; }
+  50% { opacity: 0.85; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .sidebar-project-row[data-running="true"]::after,
+  .prompt-editor-fx::before {
+    animation: none;
+  }
+}

@@ -1,0 +1,10 @@
+<svg viewBox="0 0 16 16" fill="none">
+  <style>
+    .g1 { animation: breeze-curl 1.8s ease-in-out infinite; }
+    .g2 { animation: breeze-curl 1.8s ease-in-out 0.45s infinite; }
+    @keyframes breeze-curl { 0%, 100% { transform: translateX(-1.1px); opacity: 0.4; } 50% { transform: translateX(1.1px); opacity: 1; } }
+    @media (prefers-reduced-motion: reduce) { .g1, .g2 { animation: none; } }
+  </style>
+  <path class="g1" d="M2.2 6.2h7.6a1.8 1.8 0 1 0-1.6-2.6" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/>
+  <path class="g2" d="M3.2 10.2h8.6a1.7 1.7 0 1 1-1.5 2.5" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-opacity="0.8"/>
+</svg>

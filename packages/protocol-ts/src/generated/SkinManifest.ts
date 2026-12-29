@@ -71,6 +71,10 @@ iconStrokeWidth?: number | null,
  */
 customCssPath?: string | null, 
 /**
+ * Optional relative path to a safe allowlist-validated effects stylesheet (e.g. `"effects.css"`, contract v1.63).
+ */
+effectsCssPath?: string | null, 
+/**
  * Optional expressive effects for running indicators, folders, and the left dock.
  */
 effects?: SkinEffectsConfig | null, };

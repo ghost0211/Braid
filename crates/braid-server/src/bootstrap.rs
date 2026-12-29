@@ -11,6 +11,10 @@ use braid_acp::{
 };
 use braid_core::BraidCore;
 use braid_core::provider::Provider;
+use braid_core::provider_endpoints::{
+    EndpointSecretStore, OsKeyringSecretStore, active_endpoint, synthesize_claude_endpoint,
+    synthesize_codex_endpoint,
+};
 use braid_core::ssh::Ssh;
 use braid_git::Git;
 use braid_protocol::{
@@ -133,8 +137,11 @@ impl HeadlessRuntime {
             },
         ));
 
+        let secret_store: Arc<dyn EndpointSecretStore> = Arc::new(OsKeyringSecretStore::new());
+
         let codex_cfg = load_provider_config(&store, CODEX_PROVIDER_ID).await?;
-        let (codex_settings, codex_mode) = to_codex_settings(&codex_cfg);
+        let (codex_settings, codex_mode) =
+            resolve_codex_settings(CODEX_PROVIDER_ID, &codex_cfg, None, &secret_store).await;
         let codex_provider = Arc::new(codex_provider_with_config(
             codex_settings,
             CodexPoolConfig {
@@ -144,8 +151,9 @@ impl HeadlessRuntime {
         ));
 
         let claude_cfg = load_provider_config(&store, CLAUDE_PROVIDER_ID).await?;
-        let claude_provider =
-            Arc::new(claude_provider_with_config(to_claude_settings(&claude_cfg)));
+        let claude_settings =
+            resolve_claude_settings(CLAUDE_PROVIDER_ID, &claude_cfg, None, &secret_store).await;
+        let claude_provider = Arc::new(claude_provider_with_config(claude_settings));
 
         let opencode_cfg = load_provider_config(&store, OPENCODE_PROVIDER_ID).await?;
         let (opencode_settings, opencode_mode) = to_opencode_settings(&opencode_cfg);
@@ -203,7 +211,10 @@ impl HeadlessRuntime {
                 &remote_codex,
                 &remote_opencode,
                 &remote_pi,
-            ) {
+                &secret_store,
+            )
+            .await
+            {
                 Ok(registered) => {
                     ssh_providers.insert(host_id, registered);
                 }
@@ -332,13 +343,14 @@ impl HeadlessRuntime {
     }
 }
 
-fn register_remote_host(
+async fn register_remote_host(
     core: &BraidCore,
     host: &SshHostConfig,
     agy_cfg: &ProviderConfig,
     codex_cfg: &ProviderConfig,
     opencode_cfg: &ProviderConfig,
     pi_cfg: &ProviderConfig,
+    secret_store: &Arc<dyn EndpointSecretStore>,
 ) -> Result<RemoteHostProviders, String> {
     let base_ssh = Ssh::new(host.clone()).map_err(|e| e.to_string())?;
     let agy_ssh = override_host_command(host, agy_cfg, |h, cmd| h.agy_command = Some(cmd))
@@ -359,9 +371,11 @@ fn register_remote_host(
             ..AcpPoolConfig::default()
         },
     ));
-    let (codex_settings, codex_mode) = to_codex_settings(codex_cfg);
+    let remote_codex_id = format!("ssh:{}:codex", host.id);
+    let (codex_settings, codex_mode) =
+        resolve_codex_settings(&remote_codex_id, codex_cfg, Some(codex_ssh), secret_store).await;
     let codex = Arc::new(codex_provider_with_config(
-        codex_settings.with_ssh(codex_ssh),
+        codex_settings,
         CodexPoolConfig {
             process_mode: codex_mode,
             ..CodexPoolConfig::default()
@@ -480,6 +494,12 @@ fn sanitize_provider_config(config: ProviderConfig) -> ProviderConfig {
         .filter(|s| !s.is_empty() && seen.insert(s.clone()))
         .collect();
 
+    let (active_endpoint_id, endpoints) =
+        braid_core::provider_endpoints::sanitize_provider_endpoints(
+            config.active_endpoint_id,
+            config.endpoints,
+        );
+
     ProviderConfig {
         process_mode: config.process_mode,
         executable,
@@ -487,6 +507,8 @@ fn sanitize_provider_config(config: ProviderConfig) -> ProviderConfig {
         env,
         enabled: config.enabled,
         disabled_models,
+        active_endpoint_id,
+        endpoints,
     }
 }
 
@@ -536,6 +558,73 @@ fn to_codex_settings(config: &ProviderConfig) -> (CodexConfig, CodexProcessMode)
         ProviderProcessMode::PerTask => CodexProcessMode::PerTask,
     };
     (codex, mode)
+}
+
+fn merge_env_entries(
+    base: &[(String, String)],
+    overrides: &[(String, String)],
+) -> Vec<(String, String)> {
+    let mut out = base.to_vec();
+    for (k, v) in overrides {
+        if let Some(existing) = out.iter_mut().find(|(ek, _)| ek == k) {
+            existing.1 = v.clone();
+        } else {
+            out.push((k.clone(), v.clone()));
+        }
+    }
+    out
+}
+
+async fn resolve_codex_settings(
+    provider_id: &str,
+    config: &ProviderConfig,
+    ssh: Option<Ssh>,
+    secret_store: &Arc<dyn EndpointSecretStore>,
+) -> (CodexConfig, CodexProcessMode) {
+    let (mut codex, mode) = to_codex_settings(config);
+    if let Some(ep) = active_endpoint(config) {
+        let synth = synthesize_codex_endpoint(provider_id, ep, ssh.is_some(), secret_store).await;
+        let mut combined_args = synth.extra_args;
+        combined_args.extend(codex.extra_args);
+        codex.extra_args = combined_args;
+        codex.env = merge_env_entries(&codex.env, &synth.env);
+        codex.custom_models = synth.custom_models;
+        codex.endpoint_label = Some(synth.endpoint_label);
+    }
+    if let Some(ssh) = ssh {
+        codex = codex.with_ssh(ssh);
+    }
+    (codex, mode)
+}
+
+async fn resolve_claude_settings(
+    provider_id: &str,
+    config: &ProviderConfig,
+    ssh: Option<Ssh>,
+    secret_store: &Arc<dyn EndpointSecretStore>,
+) -> ClaudeConfig {
+    let mut claude = to_claude_settings(config);
+    if let Some(ep) = active_endpoint(config) {
+        let synth =
+            synthesize_claude_endpoint(provider_id, ep, ssh.is_some(), &claude.env, secret_store)
+                .await;
+        let remove_set: HashSet<&str> = synth.env_remove.iter().map(String::as_str).collect();
+        let filtered_base: Vec<(String, String)> = claude
+            .env
+            .into_iter()
+            .filter(|(k, _)| !remove_set.contains(k.as_str()))
+            .collect();
+        claude.env = merge_env_entries(&filtered_base, &synth.env);
+        claude.env_remove = synth.env_remove;
+        claude.remote_env_aliases = synth.remote_env_aliases;
+        claude.custom_models = synth.custom_models;
+        claude.endpoint_label = Some(synth.endpoint_label);
+        claude.endpoint_missing_secret = synth.missing_secret;
+    }
+    if let Some(ssh) = ssh {
+        claude = claude.with_ssh(ssh);
+    }
+    claude
 }
 
 fn to_opencode_settings(config: &ProviderConfig) -> (OpenCodeConfig, ProcessMode) {

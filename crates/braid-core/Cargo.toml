@@ -12,6 +12,7 @@ braid-protocol = { path = "../braid-protocol" }
 braid-store = { path = "../braid-store" }
 futures.workspace = true
 ignore.workspace = true
+keyring.workspace = true
 parking_lot.workspace = true
 reqwest.workspace = true
 rustls = { version = "=0.23.48", default-features = false, features = ["ring"] }

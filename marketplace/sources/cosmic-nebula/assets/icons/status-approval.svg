@@ -1,0 +1,11 @@
+<svg viewBox="0 0 16 16" fill="none">
+  <style>
+    .pulse { transform-origin: 8px 8px; animation: pulsar-ring 1.8s ease-out infinite; }
+    .nova { transform-origin: 8px 8px; animation: pulsar-core 1.8s ease-in-out infinite; }
+    @keyframes pulsar-ring { 0% { transform: scale(0.6); opacity: 0.85; } 100% { transform: scale(1.24); opacity: 0; } }
+    @keyframes pulsar-core { 0%, 100% { transform: scale(0.88); } 50% { transform: scale(1.1); } }
+    @media (prefers-reduced-motion: reduce) { .pulse, .nova { animation: none; } }
+  </style>
+  <circle class="pulse" cx="8" cy="8" r="5.5" stroke="currentColor" stroke-width="1.15"/>
+  <path class="nova" d="M8 2.2l1.6 4.2L13.8 8l-4.2 1.6L8 13.8l-1.6-4.2L2.2 8l4.2-1.6L8 2.2z" fill="currentColor"/>
+</svg>

@@ -1,0 +1,10 @@
+<svg viewBox="0 0 16 16" fill="none">
+  <style>
+    .w1 { animation: wave-glide 1.8s ease-in-out infinite; }
+    .w2 { animation: wave-glide 1.8s ease-in-out 0.45s infinite; }
+    @keyframes wave-glide { 0%, 100% { transform: translateX(-1px); opacity: 0.55; } 50% { transform: translateX(1px); opacity: 1; } }
+    @media (prefers-reduced-motion: reduce) { .w1, .w2 { animation: none; } }
+  </style>
+  <path class="w1" d="M2.2 6.4c1.6-1.5 3.1-1.5 4.7 0s3.1 1.5 4.7 0c.8-.7 1.5-1 2.2-.9" stroke="currentColor" stroke-width="1.45" stroke-linecap="round"/>
+  <path class="w2" d="M2.2 10.4c1.6-1.5 3.1-1.5 4.7 0s3.1 1.5 4.7 0c.8-.7 1.5-1 2.2-.9" stroke="currentColor" stroke-width="1.45" stroke-linecap="round" stroke-opacity="0.72"/>
+</svg>

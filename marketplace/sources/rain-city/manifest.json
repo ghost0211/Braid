@@ -3,7 +3,7 @@
   "id": "rain-city",
   "name": "Rain City",
   "author": "Midnight Block",
-  "version": "2.0.0",
+  "version": "2.1.0",
   "description": "Rain-slicked metropolis at night with glowing windows, neon storefront reflections, and amber streetlight warmth.",
   "tags": [
     "dark",
@@ -98,10 +98,16 @@
     "navNewChat": "assets/icons/rain-drop.svg",
     "composerSend": "assets/icons/city-send.svg",
     "emptyStateEmblem": "assets/icons/umbrella.svg",
-    "statusRunning": "assets/icons/rain-drop.svg"
+    "statusRunning": "assets/icons/status-running.svg",
+    "statusStarting": "assets/icons/status-starting.svg",
+    "statusApproval": "assets/icons/status-approval.svg",
+    "statusUnread": "assets/icons/status-unread.svg",
+    "statusIdle": "assets/icons/status-idle.svg",
+    "statusFailed": "assets/icons/status-failed.svg"
   },
   "iconStrokeWidth": 1.8,
   "customCssPath": null,
+  "effectsCssPath": "effects.css",
   "effects": {
     "runningEffect": "beam",
     "dockStyle": "glow",

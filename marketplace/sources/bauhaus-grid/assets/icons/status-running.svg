@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" fill="none">
+  <g>
+    <circle cx="8" cy="3.6" r="2.1" fill="currentColor"/>
+    <rect x="10.4" y="9.4" width="3.8" height="3.8" fill="#e0a81c"/>
+    <polygon points="3.7,9.4 5.8,13.2 1.6,13.2" fill="#c8301c"/>
+    <animateTransform attributeName="transform" type="rotate" values="0 8 8;120 8 8;240 8 8;360 8 8" dur="2.4s" repeatCount="indefinite"/>
+  </g>
+</svg>

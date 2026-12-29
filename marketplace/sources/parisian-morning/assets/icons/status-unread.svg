@@ -1,0 +1,12 @@
+<svg viewBox="0 0 16 16" fill="none">
+  <style>
+    .ring { transform-origin: 8px 8px; animation: seal-ring 2.6s ease-out infinite; }
+    .seal { transform-origin: 8px 8px; animation: seal-gleam 2.6s ease-in-out infinite; }
+    @keyframes seal-ring { 0% { transform: scale(0.68); opacity: 0.74; } 85%, 100% { transform: scale(1.22); opacity: 0; } }
+    @keyframes seal-gleam { 0%, 100% { transform: scale(0.94); } 50% { transform: scale(1.06); } }
+    @media (prefers-reduced-motion: reduce) { .ring, .seal { animation: none; } }
+  </style>
+  <circle class="ring" cx="8" cy="8" r="5.4" stroke="currentColor" stroke-width="1.1" stroke-opacity="0.5"/>
+  <circle class="seal" cx="8" cy="8" r="3.9" fill="currentColor"/>
+  <path d="M8 5.4l.7 1.9 1.9.7-1.9.7L8 10.6l-.7-1.9L5.4 8l1.9-.7.7-1.9z" fill="#ffffff" fill-opacity="0.72"/>
+</svg>

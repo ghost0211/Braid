@@ -1,0 +1,12 @@
+<svg viewBox="0 0 16 16" fill="none">
+  <style>
+    .star { transform-origin: 8px 8px; animation: nova-twinkle 2.4s ease-in-out infinite; }
+    .halo { transform-origin: 8px 8px; animation: nova-halo 2.4s ease-out infinite; }
+    @keyframes nova-twinkle { 0%, 100% { transform: scale(0.88) rotate(0deg); opacity: 0.85; } 50% { transform: scale(1.1) rotate(12deg); opacity: 1; } }
+    @keyframes nova-halo { 0% { transform: scale(0.65); opacity: 0.72; } 85%, 100% { transform: scale(1.22); opacity: 0; } }
+    @media (prefers-reduced-motion: reduce) { .star, .halo { animation: none; } }
+  </style>
+  <circle class="halo" cx="8" cy="8" r="5.3" stroke="currentColor" stroke-width="1.1" stroke-opacity="0.55"/>
+  <path class="star" d="M8 2.5l1.3 4.2 4.2 1.3-4.2 1.3L8 13.5l-1.3-4.2L2.5 8l4.2-1.3L8 2.5z" fill="currentColor"/>
+  <circle cx="12.6" cy="3.6" r="0.9" fill="#a78bfa"/>
+</svg>

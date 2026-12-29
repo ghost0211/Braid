@@ -1,4 +1,9 @@
-import type { ProviderInfo, Task, TaskCliResumeInfo } from "@braid/protocol-ts";
+import type {
+  ProviderInfo,
+  SkinIconSlot,
+  Task,
+  TaskCliResumeInfo,
+} from "@braid/protocol-ts";
 import {
   Archive,
   ArchiveRestore,
@@ -31,6 +36,7 @@ import {
 import { t, useT } from "../../i18n";
 import { useCompareStore } from "../../stores/compare";
 import { useProvidersStore } from "../../stores/providers";
+import { useSkinsStore } from "../../stores/skins";
 import { useTasksStore } from "../../stores/tasks";
 import { useUiStore } from "../../stores/ui";
 import { useWorkflowsStore } from "../../stores/workflows";
@@ -38,6 +44,7 @@ import {
   isScratchWorkspace,
   useWorkspacesStore,
 } from "../../stores/workspaces";
+import { SkinIcon } from "../skins/SkinIcon";
 import {
   continueInBuiltinTerminal,
   continueInExternalTerminal,
@@ -314,6 +321,23 @@ export function TaskRow({
     }
   }
 
+  const indicatorSlot: SkinIconSlot | undefined =
+    indicator?.kind === "running"
+      ? "statusRunning"
+      : indicator?.kind === "starting"
+        ? "statusStarting"
+        : indicator?.kind === "awaitingApproval"
+          ? "statusApproval"
+          : indicator?.kind === "failed"
+            ? "statusFailed"
+            : indicator?.kind === "unread"
+              ? "statusUnread"
+              : undefined;
+  const customIndicatorAsset = useSkinsStore((state) =>
+    indicatorSlot ? state.iconAssets[indicatorSlot] : undefined,
+  );
+  const showCustomIndicator = Boolean(indicatorSlot && customIndicatorAsset);
+
   return (
     <>
       <ContextMenu.Root
@@ -324,6 +348,7 @@ export function TaskRow({
         <ContextMenu.Trigger asChild>
           <div
             className="task-row"
+            data-status={task.status}
             data-selected={selected}
             data-bulk-selected={Boolean(bulkActions) || undefined}
             data-indented={indented || undefined}
@@ -371,10 +396,18 @@ export function TaskRow({
                   <span
                     className="task-row-status-dot"
                     data-kind={indicator.kind}
+                    data-custom-icon={showCustomIndicator ? "true" : undefined}
+                    data-running-custom={
+                      indicator.kind === "running" && showCustomIndicator
+                        ? "true"
+                        : undefined
+                    }
                     role="img"
                     aria-label={indicator.label}
                   >
-                    {indicator.kind === "awaitingApproval" ? (
+                    {showCustomIndicator && indicatorSlot ? (
+                      <SkinIcon slot={indicatorSlot} size={13} />
+                    ) : indicator.kind === "awaitingApproval" ? (
                       <Triangle
                         size={9}
                         fill="currentColor"

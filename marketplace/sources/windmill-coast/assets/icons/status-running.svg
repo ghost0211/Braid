@@ -1,0 +1,23 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" fill="none">
+  <style>
+    .wc-rotor {
+      transform-origin: 8px 8px;
+      animation: wc-rotor-spin 1.9s linear infinite;
+    }
+    @keyframes wc-rotor-spin {
+      from { transform: rotate(0deg); }
+      to { transform: rotate(360deg); }
+    }
+    @media (prefers-reduced-motion: reduce) {
+      .wc-rotor { animation: none; }
+    }
+  </style>
+  <g class="wc-rotor">
+    <path d="M8 6.5V1.6M9.5 8H14.4M8 9.5V14.4M6.5 8H1.6" stroke="currentColor" stroke-width="1.25" stroke-linecap="round"/>
+    <path d="M8.5 5.4V1.8L11.4 2.4L10.5 5.4Z" fill="currentColor" fill-opacity="0.72"/>
+    <path d="M10.6 8.5H14.2L13.6 11.4L10.6 10.5Z" fill="currentColor" fill-opacity="0.72"/>
+    <path d="M7.5 10.6V14.2L4.6 13.6L5.5 10.6Z" fill="currentColor" fill-opacity="0.72"/>
+    <path d="M5.4 7.5H1.8L2.4 4.6L5.4 5.5Z" fill="currentColor" fill-opacity="0.72"/>
+  </g>
+  <circle cx="8" cy="8" r="1.5" fill="currentColor"/>
+</svg>

@@ -15,6 +15,7 @@
 //!   cross-process `thread/resume`, per-turn token delta accounting, and
 //!   rate-limit quota reporting via `TaskEvent::UsageUpdated` & `Provider::usage()`
 
+pub mod auth;
 pub mod error;
 pub mod mapper;
 pub mod models;
@@ -48,7 +49,8 @@ use tracing::{debug, warn};
 
 use crate::models::{
     CodexPolicyMapping, MODE_ACCEPT_EDITS, MODE_DEFAULT, MODE_PLAN, MODE_READ_ONLY,
-    default_codex_modes, effort_to_codex_value, normalize_initial_mode, parse_codex_effort,
+    build_custom_codex_models, default_codex_modes, effort_to_codex_value, normalize_initial_mode,
+    parse_codex_effort,
 };
 use crate::pool::{
     CodexLaunch, CodexPoolConfig, CodexProcessPool, ConnectionLease, ProcessMode,
@@ -118,7 +120,7 @@ pub fn merge_builtin_and_skill_commands(skills: Vec<SlashCommand>) -> Vec<SlashC
 }
 
 /// Configuration options for [`CodexProvider`].
-#[derive(Debug, Clone, Default)]
+#[derive(Clone, Default)]
 pub struct CodexConfig {
     /// Optional explicit path (or command name) to the `codex` executable.
     pub executable: Option<PathBuf>,
@@ -127,6 +129,24 @@ pub struct CodexConfig {
     pub extra_args: Vec<String>,
     /// Additional environment variables applied when probing or spawning `codex`.
     pub env: Vec<(String, String)>,
+    /// Custom models declared/fetched on an active Braid third-party endpoint profile.
+    pub custom_models: Vec<String>,
+    /// Non-secret display label of an active Braid third-party endpoint profile.
+    pub endpoint_label: Option<String>,
+}
+
+impl std::fmt::Debug for CodexConfig {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let env_keys: Vec<&str> = self.env.iter().map(|(k, _)| k.as_str()).collect();
+        f.debug_struct("CodexConfig")
+            .field("executable", &self.executable)
+            .field("is_remote", &self.remote.is_some())
+            .field("extra_args_len", &self.extra_args.len())
+            .field("env_keys", &env_keys)
+            .field("custom_models", &self.custom_models)
+            .field("endpoint_label", &self.endpoint_label)
+            .finish()
+    }
 }
 
 impl CodexConfig {
@@ -170,6 +190,45 @@ impl CodexConfig {
         self.env = env;
         self
     }
+
+    /// Sets custom model IDs declared by an active third-party endpoint profile.
+    pub fn with_custom_models(mut self, custom_models: Vec<String>) -> Self {
+        self.custom_models = custom_models;
+        self
+    }
+
+    /// Sets the non-secret display label of an active third-party endpoint profile.
+    pub fn with_endpoint_label(mut self, label: impl Into<String>) -> Self {
+        let trimmed = label.into().trim().to_string();
+        if !trimmed.is_empty() {
+            self.endpoint_label = Some(trimmed);
+        }
+        self
+    }
+}
+
+/// Validates a POSIX shell environment variable identifier (`[A-Za-z_][A-Za-z0-9_]*`).
+fn is_valid_posix_env_name(name: &str) -> bool {
+    let mut bytes = name.bytes();
+    let Some(first) = bytes.next() else {
+        return false;
+    };
+    (first.is_ascii_alphabetic() || first == b'_')
+        && bytes.all(|b| b.is_ascii_alphanumeric() || b == b'_')
+}
+
+/// Builds safe POSIX `export KEY='val'` prelude lines for remote SSH Codex spawns.
+pub(crate) fn build_remote_env_setup(env: &[(String, String)]) -> String {
+    let mut lines = Vec::new();
+    for (key, value) in env {
+        if is_valid_posix_env_name(key) {
+            lines.push(format!(
+                "export {key}={}",
+                braid_core::ssh::posix_quote(value)
+            ));
+        }
+    }
+    lines.join("\n")
 }
 
 /// Builds the process-level [`CodexLaunch`] for a [`SessionSpec`].
@@ -196,10 +255,17 @@ pub fn build_launch(config: &CodexConfig, spec: &SessionSpec) -> CodexLaunch {
     args.extend(spec.extra_args.iter().cloned());
 
     if let (Some(ssh), Some(program)) = (&config.remote, config.ssh_program()) {
+        let env = merge_env(&config.env, &spec.env);
+        let setup = build_remote_env_setup(&env);
         let args = args.iter().map(String::as_str).collect::<Vec<_>>();
+        let ssh_argv = if setup.is_empty() {
+            ssh.agent_argv(program, &args)
+        } else {
+            ssh.agent_argv_with_setup(program, &args, &setup)
+        };
         return CodexLaunch {
             program: ssh.executable().to_path_buf(),
-            args: ssh.agent_argv(program, &args),
+            args: ssh_argv,
             env: Vec::new(),
         };
     }
@@ -240,6 +306,7 @@ pub struct CodexProvider {
     pool: CodexProcessPool,
     cached_models: Mutex<Option<Vec<ModelInfo>>>,
     cached_usage: Arc<Mutex<Option<ProviderUsage>>>,
+    auth_source: RwLock<Option<String>>,
 }
 
 impl Default for CodexProvider {
@@ -277,7 +344,20 @@ impl CodexProvider {
             pool,
             cached_models: Mutex::new(None),
             cached_usage,
+            auth_source: RwLock::new(None),
         }
+    }
+
+    /// Starts a native `codex app-server` browser OAuth or device-code login flow.
+    pub async fn start_native_login(
+        &self,
+        use_device_code: bool,
+    ) -> Result<(
+        auth::CodexNativeLoginChallenge,
+        auth::CodexNativeLoginHandle,
+    )> {
+        let cfg = self.config();
+        auth::start_codex_native_login(&cfg, use_device_code).await
     }
 
     /// Returns a snapshot of this provider's current [`CodexConfig`].
@@ -329,6 +409,12 @@ impl CodexProvider {
 
     /// Bypasses cache, queries Codex `model/list`, and refreshes the model cache.
     pub async fn refresh_models(&self) -> Result<Vec<ModelInfo>> {
+        let cfg = self.config();
+        if !cfg.custom_models.is_empty() {
+            let models = build_custom_codex_models(&cfg.custom_models);
+            *self.cached_models.lock() = Some(models.clone());
+            return Ok(models);
+        }
         if let Some(conn) = self.pool.any_live_connection()
             && let Ok(models) = conn.list_models().await
             && !models.is_empty()
@@ -336,7 +422,6 @@ impl CodexProvider {
             *self.cached_models.lock() = Some(models.clone());
             return Ok(models);
         }
-        let cfg = self.config();
         let models = fetch_codex_models(&cfg).await?;
         *self.cached_models.lock() = Some(models.clone());
         Ok(models)
@@ -367,6 +452,12 @@ impl CodexProvider {
     }
 
     async fn resolve_session_models(&self, conn: &crate::pool::CodexConnection) -> Vec<ModelInfo> {
+        let cfg = self.config();
+        if !cfg.custom_models.is_empty() {
+            let models = build_custom_codex_models(&cfg.custom_models);
+            *self.cached_models.lock() = Some(models.clone());
+            return models;
+        }
         if let Some(cached) = self.cached_models.lock().clone() {
             return cached;
         }
@@ -412,6 +503,7 @@ impl Provider for CodexProvider {
         if let Some(usage) = outcome.usage {
             *self.cached_usage.lock() = Some(usage);
         }
+        *self.auth_source.write() = outcome.auth_source;
         outcome.info.id = self.id();
         outcome.info.display_name = self.display_name.clone();
         if cfg.remote.is_some() {
@@ -450,6 +542,18 @@ impl Provider for CodexProvider {
         let result = probe::update_codex(&self.config()).await;
         self.clear_model_cache();
         *self.cached_usage.lock() = None;
+        result
+    }
+
+    fn auth_source(&self) -> Option<String> {
+        self.auth_source.read().clone()
+    }
+
+    async fn logout_cli(&self, _target: Option<&str>) -> Result<Option<String>> {
+        let result = auth::logout_codex(&self.config()).await;
+        self.clear_model_cache();
+        *self.cached_usage.lock() = None;
+        *self.auth_source.write() = None;
         result
     }
 

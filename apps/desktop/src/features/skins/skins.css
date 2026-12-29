@@ -1251,12 +1251,8 @@
 /* --- 7. WP-129 Expressive Runtime: Running Effects, Folders, Dock, Dynamic Backdrop --- */
 
 /* 7.1 Running indicator effects (driven by root data-skin-running-effect) */
-:root[data-skin-running-effect]
-  .ui-status[data-status="running"][data-running-custom="true"]
-  > .skin-icon,
-.ui-status[data-status="running"][data-running-custom="true"] > img {
-  width: auto;
-  height: auto;
+.ui-status[data-custom-icon="true"] > .skin-icon,
+.task-row-status-dot[data-custom-icon="true"] > .skin-icon {
   border: 0;
   border-radius: 0;
   background: transparent;
@@ -1264,12 +1260,19 @@
   animation: none;
 }
 
+.ui-status[data-custom-icon="true"] > .skin-icon--img,
+.task-row-status-dot[data-custom-icon="true"] > .skin-icon--img {
+  width: 13px;
+  height: 13px;
+  object-fit: contain;
+}
+
 :root[data-skin-running-effect="pulse"]
   .ui-status[data-status="running"]
-  > span,
+  > span:not(.skin-icon),
 :root[data-skin-running-effect="pulse"]
   .task-row-status-dot[data-kind="running"]
-  > span {
+  > span:not(.skin-icon) {
   width: 9px;
   height: 9px;
   border: 0;
@@ -1282,10 +1285,10 @@
 
 :root[data-skin-running-effect="orbit"]
   .ui-status[data-status="running"]
-  > span,
+  > span:not(.skin-icon),
 :root[data-skin-running-effect="orbit"]
   .task-row-status-dot[data-kind="running"]
-  > span {
+  > span:not(.skin-icon) {
   position: relative;
   width: 12px;
   height: 12px;
@@ -1297,16 +1300,16 @@
 
 :root[data-skin-running-effect="orbit"]
   .ui-status[data-status="running"]
-  > span::before,
+  > span:not(.skin-icon)::before,
 :root[data-skin-running-effect="orbit"]
   .ui-status[data-status="running"]
-  > span::after,
+  > span:not(.skin-icon)::after,
 :root[data-skin-running-effect="orbit"]
   .task-row-status-dot[data-kind="running"]
-  > span::before,
+  > span:not(.skin-icon)::before,
 :root[data-skin-running-effect="orbit"]
   .task-row-status-dot[data-kind="running"]
-  > span::after {
+  > span:not(.skin-icon)::after {
   content: "";
   position: absolute;
   left: 50%;
@@ -1320,19 +1323,21 @@
 
 :root[data-skin-running-effect="orbit"]
   .ui-status[data-status="running"]
-  > span::after,
+  > span:not(.skin-icon)::after,
 :root[data-skin-running-effect="orbit"]
   .task-row-status-dot[data-kind="running"]
-  > span::after {
+  > span:not(.skin-icon)::after {
   top: auto;
   bottom: -2px;
   background: var(--accent);
 }
 
-:root[data-skin-running-effect="wave"] .ui-status[data-status="running"] > span,
+:root[data-skin-running-effect="wave"]
+  .ui-status[data-status="running"]
+  > span:not(.skin-icon),
 :root[data-skin-running-effect="wave"]
   .task-row-status-dot[data-kind="running"]
-  > span {
+  > span:not(.skin-icon) {
   position: relative;
   width: 12px;
   height: 10px;
@@ -1346,16 +1351,16 @@
 
 :root[data-skin-running-effect="wave"]
   .ui-status[data-status="running"]
-  > span::before,
+  > span:not(.skin-icon)::before,
 :root[data-skin-running-effect="wave"]
   .ui-status[data-status="running"]
-  > span::after,
+  > span:not(.skin-icon)::after,
 :root[data-skin-running-effect="wave"]
   .task-row-status-dot[data-kind="running"]
-  > span::before,
+  > span:not(.skin-icon)::before,
 :root[data-skin-running-effect="wave"]
   .task-row-status-dot[data-kind="running"]
-  > span::after {
+  > span:not(.skin-icon)::after {
   content: "";
   position: absolute;
   top: 0;
@@ -1368,28 +1373,30 @@
 
 :root[data-skin-running-effect="wave"]
   .ui-status[data-status="running"]
-  > span::before,
+  > span:not(.skin-icon)::before,
 :root[data-skin-running-effect="wave"]
   .task-row-status-dot[data-kind="running"]
-  > span::before {
+  > span:not(.skin-icon)::before {
   left: 0;
   animation-delay: -250ms;
 }
 
 :root[data-skin-running-effect="wave"]
   .ui-status[data-status="running"]
-  > span::after,
+  > span:not(.skin-icon)::after,
 :root[data-skin-running-effect="wave"]
   .task-row-status-dot[data-kind="running"]
-  > span::after {
+  > span:not(.skin-icon)::after {
   right: 0;
   animation-delay: -500ms;
 }
 
-:root[data-skin-running-effect="beam"] .ui-status[data-status="running"] > span,
+:root[data-skin-running-effect="beam"]
+  .ui-status[data-status="running"]
+  > span:not(.skin-icon),
 :root[data-skin-running-effect="beam"]
   .task-row-status-dot[data-kind="running"]
-  > span {
+  > span:not(.skin-icon) {
   position: relative;
   width: 14px;
   height: 3px;
@@ -1402,10 +1409,10 @@
 
 :root[data-skin-running-effect="beam"]
   .ui-status[data-status="running"]
-  > span::after,
+  > span:not(.skin-icon)::after,
 :root[data-skin-running-effect="beam"]
   .task-row-status-dot[data-kind="running"]
-  > span::after {
+  > span:not(.skin-icon)::after {
   content: "";
   position: absolute;
   inset: 0;
@@ -1416,10 +1423,10 @@
 
 :root[data-skin-running-effect="sparkle"]
   .ui-status[data-status="running"]
-  > span,
+  > span:not(.skin-icon),
 :root[data-skin-running-effect="sparkle"]
   .task-row-status-dot[data-kind="running"]
-  > span {
+  > span:not(.skin-icon) {
   position: relative;
   width: 13px;
   height: 13px;
@@ -1431,16 +1438,16 @@
 
 :root[data-skin-running-effect="sparkle"]
   .ui-status[data-status="running"]
-  > span::before,
+  > span:not(.skin-icon)::before,
 :root[data-skin-running-effect="sparkle"]
   .ui-status[data-status="running"]
-  > span::after,
+  > span:not(.skin-icon)::after,
 :root[data-skin-running-effect="sparkle"]
   .task-row-status-dot[data-kind="running"]
-  > span::before,
+  > span:not(.skin-icon)::before,
 :root[data-skin-running-effect="sparkle"]
   .task-row-status-dot[data-kind="running"]
-  > span::after {
+  > span:not(.skin-icon)::after {
   content: "";
   position: absolute;
   inset: 0;
@@ -1459,10 +1466,10 @@
 
 :root[data-skin-running-effect="sparkle"]
   .ui-status[data-status="running"]
-  > span::after,
+  > span:not(.skin-icon)::after,
 :root[data-skin-running-effect="sparkle"]
   .task-row-status-dot[data-kind="running"]
-  > span::after {
+  > span:not(.skin-icon)::after {
   transform: rotate(45deg) scale(0.58);
   background: var(--accent);
   opacity: 0.72;
@@ -1472,7 +1479,7 @@
    Match the default spinner only so a custom running effect takes precedence. */
 :root[data-skin="coral-aquarium"]:where([data-skin-running-effect="spinner"])
   .task-row-status-dot[data-kind="running"]
-  > span {
+  > span:not(.skin-icon) {
   position: relative;
   left: -1px;
   width: 12px;
@@ -1493,7 +1500,7 @@
 
 :root[data-skin="coral-aquarium"]:where([data-skin-running-effect="spinner"])
   .task-row-status-dot[data-kind="running"]
-  > span::before {
+  > span:not(.skin-icon)::before {
   content: "";
   position: absolute;
   top: 0;
@@ -1508,7 +1515,7 @@
 
 :root[data-skin="coral-aquarium"]:where([data-skin-running-effect="spinner"])
   .task-row-status-dot[data-kind="running"]
-  > span::after {
+  > span:not(.skin-icon)::after {
   content: "";
   position: absolute;
   left: 100%;
@@ -2050,6 +2057,25 @@
   );
 }
 
+.skin-scene-sandbox {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  border: 0;
+  background: transparent;
+  pointer-events: none;
+  opacity: var(--skin-sandbox-opacity, 1);
+}
+
+:root[data-skin-bg-app="true"] .skin-scene-sandbox {
+  opacity: calc(
+    var(--skin-sandbox-opacity, 1) *
+    var(--skin-bg-app-opacity, 1) *
+    (1 - var(--skin-bg-app-scrim-opacity, 0))
+  );
+}
+
 .skin-motion-layer--snow {
   opacity: 1;
 }
@@ -2133,6 +2159,37 @@
 .skin-scene-stage {
   position: absolute;
   pointer-events: none;
+}
+
+.skin-scene-layer-clip {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+}
+
+.skin-scene-layer-anchor {
+  position: absolute;
+  pointer-events: none;
+}
+
+.skin-scene-layer-mover {
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+  will-change: transform, opacity;
+}
+
+.skin-scene-layer-media {
+  display: block;
+  width: 100%;
+  height: auto;
+  user-select: none;
+  pointer-events: none;
+}
+
+.skin-scene-layer-anchor[data-fixed-height="true"] .skin-scene-layer-media {
+  height: 100%;
+  object-fit: contain;
 }
 
 .skin-scene-effect {

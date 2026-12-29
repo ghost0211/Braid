@@ -1,0 +1,52 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 740 740" width="740" height="740">
+  <defs>
+    <g id="shadow-sail">
+      <path d="M7 -92L66 -303L5 -307Z" fill="none" stroke="#252644" stroke-width="2"/>
+      <line x1="-10" y1="-311" x2="-12" y2="-98" stroke="#252644" stroke-width="4.2" stroke-linecap="round"/>
+      <line x1="11" y1="-311" x2="9" y2="-98" stroke="#252644" stroke-width="4.2" stroke-linecap="round"/>
+      <line x1="35" y1="-311" x2="24" y2="-98" stroke="#252644" stroke-width="4.2" stroke-linecap="round"/>
+      <line x1="61" y1="-311" x2="40" y2="-98" stroke="#252644" stroke-width="4.2" stroke-linecap="round"/>
+      <line x1="-14" y1="-100" x2="43" y2="-100" stroke="#252644" stroke-width="4.2" stroke-linecap="round"/>
+      <line x1="-14" y1="-114.8" x2="44.5" y2="-114.8" stroke="#252644" stroke-width="4.2" stroke-linecap="round"/>
+      <line x1="-14" y1="-129.6" x2="46" y2="-129.6" stroke="#252644" stroke-width="4.2" stroke-linecap="round"/>
+      <line x1="-14" y1="-144.4" x2="47.5" y2="-144.4" stroke="#252644" stroke-width="4.2" stroke-linecap="round"/>
+      <line x1="-14" y1="-159.2" x2="49" y2="-159.2" stroke="#252644" stroke-width="4.2" stroke-linecap="round"/>
+      <line x1="-14" y1="-174" x2="50.5" y2="-174" stroke="#252644" stroke-width="4.2" stroke-linecap="round"/>
+      <line x1="-14" y1="-188.8" x2="52" y2="-188.8" stroke="#252644" stroke-width="4.2" stroke-linecap="round"/>
+      <line x1="-14" y1="-203.6" x2="53.5" y2="-203.6" stroke="#252644" stroke-width="4.2" stroke-linecap="round"/>
+      <line x1="-14" y1="-218.4" x2="55" y2="-218.4" stroke="#252644" stroke-width="4.2" stroke-linecap="round"/>
+      <line x1="-14" y1="-233.2" x2="56.5" y2="-233.2" stroke="#252644" stroke-width="4.2" stroke-linecap="round"/>
+      <line x1="-14" y1="-248" x2="58" y2="-248" stroke="#252644" stroke-width="4.2" stroke-linecap="round"/>
+      <line x1="-14" y1="-262.8" x2="59.5" y2="-262.8" stroke="#252644" stroke-width="4.2" stroke-linecap="round"/>
+      <line x1="-14" y1="-277.6" x2="61" y2="-277.6" stroke="#252644" stroke-width="4.2" stroke-linecap="round"/>
+      <line x1="-14" y1="-292.4" x2="62.5" y2="-292.4" stroke="#252644" stroke-width="4.2" stroke-linecap="round"/>
+      <line x1="-14" y1="-307.2" x2="64" y2="-307.2" stroke="#252644" stroke-width="4.2" stroke-linecap="round"/>
+      <path d="M10 -130L43 -129.6q-1.8 -7 1.5 -15.1H10Z" fill="#252644"/>
+      <path d="M10 -144.8L44.5 -144.4q-1.8 -7 1.5 -15.1H10Z" fill="#252644"/>
+      <path d="M10 -159.6L46 -159.2q-1.8 -7 1.5 -15.1H10Z" fill="#252644"/>
+      <path d="M10 -174.4L47.5 -174q-1.8 -7 1.5 -15.1H10Z" fill="#252644"/>
+      <path d="M10 -189.2L49 -188.8q-1.8 -7 1.5 -15.1H10Z" fill="#252644"/>
+      <path d="M10 -204L50.5 -203.6q-1.8 -7 1.5 -15.1H10Z" fill="#252644"/>
+      <path d="M10 -218.8L52 -218.4q-1.8 -7 1.5 -15.1H10Z" fill="#252644"/>
+      <path d="M10 -233.6L53.5 -233.2q-1.8 -7 1.5 -15.1H10Z" fill="#252644"/>
+      <path d="M10 -248.4L55 -248q-1.8 -7 1.5 -15.1H10Z" fill="#252644"/>
+      <path d="M10 -263.2L56.5 -262.8q-1.8 -7 1.5 -15.1H10Z" fill="#252644"/>
+      <path d="M10 -278L58 -277.6q-1.8 -7 1.5 -15.1H10Z" fill="#252644"/>
+      <path d="M10 -292.8L59.5 -292.4q-1.8 -7 1.5 -15.1H10Z" fill="#252644"/>
+      <path d="M-8 0L-4 -319L4 -319L9 0Z" fill="#252644"/>
+      <line x1="-6.5" y1="-20" x2="7.5" y2="-20" stroke="#252644" stroke-width="5.2"/>
+      <line x1="-6.5" y1="-67" x2="7.5" y2="-67" stroke="#252644" stroke-width="5.2"/>
+      <line x1="-6.5" y1="-74" x2="7.5" y2="-74" stroke="#252644" stroke-width="5.2"/>
+      <line x1="-6.5" y1="-103" x2="7.5" y2="-103" stroke="#252644" stroke-width="5.2"/>
+      <line x1="-6.5" y1="-300" x2="7.5" y2="-300" stroke="#252644" stroke-width="5.2"/>
+      <line x1="-6.5" y1="-308" x2="7.5" y2="-308" stroke="#252644" stroke-width="5.2"/>
+    </g>
+  </defs>
+  <g transform="translate(370 370)">
+    <circle cx="0" cy="0" r="26" fill="#252644"/>
+    <use href="#shadow-sail"/>
+    <use href="#shadow-sail" transform="rotate(90)"/>
+    <use href="#shadow-sail" transform="rotate(180)"/>
+    <use href="#shadow-sail" transform="rotate(270)"/>
+  </g>
+</svg>

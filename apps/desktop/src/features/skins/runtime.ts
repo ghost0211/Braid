@@ -26,13 +26,20 @@ import {
 } from "../../stores/skin-overrides";
 import {
   ALLOWED_SHIKI_THEMES,
+  extractAssetUrlsFromCss,
   filterSafeTokens,
   isStrictHexColor,
   isVideoAssetPath,
   MAX_SCENE_EFFECTS,
   normalizeSafeAssetPath,
   sanitizeAndRewriteCustomCss,
+  sanitizeAndRewriteEffectsCss,
 } from "./contrast";
+import { type ResolvedSceneLayer, resolveSceneLayers } from "./scene-layers";
+import {
+  type ResolvedSceneSandbox,
+  resolveSceneSandbox,
+} from "./scene-sandbox";
 
 export const ACTIVE_SKIN_STYLE_ID = "braid-active-skin";
 
@@ -42,6 +49,7 @@ export type ResolvedSkinIcon =
 
 export interface ResolvedSceneBackdrop {
   effects: SkinSceneEffect[];
+  layers: ResolvedSceneLayer[];
   aspectRatio: number | null;
   fit: SkinBackgroundFit;
   position: string;
@@ -58,6 +66,7 @@ export interface ResolvedVideoBackdrop {
 
 export interface AppliedSkinRuntimeState {
   skinId: string;
+  styleRevision: number;
   effectiveTheme: "dark" | "light";
   lockedPolarity: "dark" | "light" | null;
   codeTheme: string | null;
@@ -71,6 +80,7 @@ export interface AppliedSkinRuntimeState {
   composerEffect: SkinComposerEffect;
   backgroundMotion: SkinBackgroundMotion | null;
   sceneBackdrop: ResolvedSceneBackdrop | null;
+  sceneSandbox: ResolvedSceneSandbox | null;
   videoBackdrop: ResolvedVideoBackdrop | null;
 }
 
@@ -127,45 +137,46 @@ function resolveSceneBackdrop(
 ): ResolvedSceneBackdrop | null {
   const bg = detail?.manifest.background;
   const raw = bg?.sceneEffects;
-  if (!raw || raw.length === 0) return null;
-
   const effects: SkinSceneEffect[] = [];
-  for (const item of raw) {
-    if (effects.length >= MAX_SCENE_EFFECTS) break;
-    if (!item || !VALID_SCENE_EFFECT_KINDS.has(item.kind)) continue;
-    if (
-      typeof item.x !== "number" ||
-      !Number.isFinite(item.x) ||
-      typeof item.y !== "number" ||
-      !Number.isFinite(item.y)
-    ) {
-      continue;
+  if (raw && raw.length > 0) {
+    for (const item of raw) {
+      if (effects.length >= MAX_SCENE_EFFECTS) break;
+      if (!item || !VALID_SCENE_EFFECT_KINDS.has(item.kind)) continue;
+      if (
+        typeof item.x !== "number" ||
+        !Number.isFinite(item.x) ||
+        typeof item.y !== "number" ||
+        !Number.isFinite(item.y)
+      ) {
+        continue;
+      }
+      effects.push({
+        kind: item.kind,
+        x: clampNumber(item.x, 0, 1, 0.5),
+        y: clampNumber(item.y, 0, 1, 0.5),
+        size:
+          typeof item.size === "number" && Number.isFinite(item.size)
+            ? clampNumber(item.size, 0.01, 0.5, 0.06)
+            : null,
+        color:
+          item.color && isStrictHexColor(item.color) ? item.color.trim() : null,
+        intensity:
+          typeof item.intensity === "number" && Number.isFinite(item.intensity)
+            ? clampNumber(item.intensity, 0.1, 1, 0.65)
+            : null,
+        speed:
+          typeof item.speed === "number" && Number.isFinite(item.speed)
+            ? clampNumber(item.speed, 0.25, 2, 1)
+            : null,
+        angleDeg:
+          typeof item.angleDeg === "number" && Number.isFinite(item.angleDeg)
+            ? clampNumber(item.angleDeg, -180, 180, 0)
+            : null,
+      });
     }
-    effects.push({
-      kind: item.kind,
-      x: clampNumber(item.x, 0, 1, 0.5),
-      y: clampNumber(item.y, 0, 1, 0.5),
-      size:
-        typeof item.size === "number" && Number.isFinite(item.size)
-          ? clampNumber(item.size, 0.01, 0.5, 0.06)
-          : null,
-      color:
-        item.color && isStrictHexColor(item.color) ? item.color.trim() : null,
-      intensity:
-        typeof item.intensity === "number" && Number.isFinite(item.intensity)
-          ? clampNumber(item.intensity, 0.1, 1, 0.65)
-          : null,
-      speed:
-        typeof item.speed === "number" && Number.isFinite(item.speed)
-          ? clampNumber(item.speed, 0.25, 2, 1)
-          : null,
-      angleDeg:
-        typeof item.angleDeg === "number" && Number.isFinite(item.angleDeg)
-          ? clampNumber(item.angleDeg, -180, 180, 0)
-          : null,
-    });
   }
-  if (effects.length === 0) return null;
+  const layers = resolveSceneLayers(bg?.sceneLayers, urlMap);
+  if (effects.length === 0 && layers.length === 0) return null;
 
   const aspectRatio =
     typeof bg?.sceneAspectRatio === "number" &&
@@ -187,6 +198,7 @@ function resolveSceneBackdrop(
 
   return {
     effects,
+    layers,
     aspectRatio,
     fit: appLayer?.fit ?? "cover",
     position: appLayer?.position?.trim() || "center",
@@ -229,6 +241,7 @@ function buildAppliedState(
     | "composerEffect"
     | "backgroundMotion"
     | "sceneBackdrop"
+    | "sceneSandbox"
     | "videoBackdrop"
   >,
   urlMap?: ReadonlyMap<string, string>,
@@ -250,6 +263,11 @@ function buildAppliedState(
       effects?.composerEffect ?? DEFAULT_RUNTIME_EFFECTS.composerEffect,
     backgroundMotion: resolveBackgroundMotion(bg?.motion),
     sceneBackdrop: resolveSceneBackdrop(detail, urlMap),
+    sceneSandbox: resolveSceneSandbox(
+      bg?.sceneSandbox,
+      detail?.sceneHtml,
+      activeSafeMode,
+    ),
     videoBackdrop: resolveVideoBackdrop(detail, urlMap),
   };
 }
@@ -343,19 +361,168 @@ function inferAssetMimeType(asset: SkinAssetData): string {
   }
 }
 
+const SVG_XMLNS = "http://www.w3.org/2000/svg";
+const SVG_XMLNS_ATTR = `xmlns="${SVG_XMLNS}"`;
+
+function isXmlWhitespace(ch: string): boolean {
+  return ch === " " || ch === "\t" || ch === "\n" || ch === "\r";
+}
+
+function findXmlDeclarationEnd(markup: string, start: number): number {
+  let i = start + 2;
+  let bracketDepth = 0;
+  while (i < markup.length) {
+    const ch = markup[i];
+    if (ch === "[") {
+      bracketDepth += 1;
+    } else if (ch === "]") {
+      bracketDepth = Math.max(0, bracketDepth - 1);
+    } else if (ch === ">" && bracketDepth === 0) {
+      return i + 1;
+    }
+    i += 1;
+  }
+  return markup.length;
+}
+
+function findXmlTagEnd(markup: string, start: number): number {
+  let i = start + 1;
+  let quote: string | null = null;
+  while (i < markup.length) {
+    const ch = markup[i];
+    if (quote) {
+      if (ch === quote) quote = null;
+    } else if (ch === '"' || ch === "'") {
+      quote = ch;
+    } else if (ch === ">") {
+      return i;
+    }
+    i += 1;
+  }
+  return -1;
+}
+
+function tagHasDefaultXmlnsAttr(attrsSlice: string): boolean {
+  let i = 0;
+  while (i < attrsSlice.length) {
+    while (i < attrsSlice.length && isXmlWhitespace(attrsSlice[i])) {
+      i += 1;
+    }
+    if (i >= attrsSlice.length || attrsSlice[i] === "/") break;
+    const nameStart = i;
+    while (
+      i < attrsSlice.length &&
+      !isXmlWhitespace(attrsSlice[i]) &&
+      attrsSlice[i] !== "=" &&
+      attrsSlice[i] !== "/"
+    ) {
+      i += 1;
+    }
+    const name = attrsSlice.slice(nameStart, i);
+    while (i < attrsSlice.length && isXmlWhitespace(attrsSlice[i])) {
+      i += 1;
+    }
+    if (i < attrsSlice.length && attrsSlice[i] === "=") {
+      i += 1;
+      while (i < attrsSlice.length && isXmlWhitespace(attrsSlice[i])) {
+        i += 1;
+      }
+      if (
+        i < attrsSlice.length &&
+        (attrsSlice[i] === '"' || attrsSlice[i] === "'")
+      ) {
+        const quote = attrsSlice[i];
+        i += 1;
+        while (i < attrsSlice.length && attrsSlice[i] !== quote) {
+          i += 1;
+        }
+        if (i < attrsSlice.length) i += 1;
+      } else {
+        while (i < attrsSlice.length && !isXmlWhitespace(attrsSlice[i])) {
+          i += 1;
+        }
+      }
+    }
+    if (name === "xmlns") {
+      return true;
+    }
+    if (nameStart === i) {
+      i += 1;
+    }
+  }
+  return false;
+}
+
+/**
+ * Ensures the root `<svg>` element declares `xmlns="http://www.w3.org/2000/svg"` so
+ * standalone `image/svg+xml` Blob URLs render reliably inside `<img src={blobUrl} />`
+ * (covering both newly installed and legacy already-installed sanitized SVG assets).
+ */
+function ensureSvgRootXmlns(markup: string): string {
+  let i = markup.startsWith("\uFEFF") ? 1 : 0;
+  while (i < markup.length) {
+    while (i < markup.length && isXmlWhitespace(markup[i])) {
+      i += 1;
+    }
+    if (i >= markup.length || markup[i] !== "<") {
+      return markup;
+    }
+    if (markup.startsWith("<!--", i)) {
+      const end = markup.indexOf("-->", i + 4);
+      if (end === -1) return markup;
+      i = end + 3;
+      continue;
+    }
+    if (markup.startsWith("<?", i)) {
+      const end = markup.indexOf("?>", i + 2);
+      if (end === -1) return markup;
+      i = end + 2;
+      continue;
+    }
+    if (markup.startsWith("<!", i)) {
+      i = findXmlDeclarationEnd(markup, i);
+      continue;
+    }
+    if (!markup.startsWith("<svg", i)) {
+      return markup;
+    }
+    const afterName = i + 4;
+    if (afterName >= markup.length) {
+      return markup;
+    }
+    const nextCh = markup[afterName];
+    if (!isXmlWhitespace(nextCh) && nextCh !== ">" && nextCh !== "/") {
+      return markup;
+    }
+    const tagEnd = findXmlTagEnd(markup, i);
+    if (tagEnd === -1) {
+      return markup;
+    }
+    const attrsSlice = markup.slice(afterName, tagEnd);
+    if (tagHasDefaultXmlnsAttr(attrsSlice)) {
+      return markup;
+    }
+    return `${markup.slice(0, afterName)} ${SVG_XMLNS_ATTR}${markup.slice(afterName)}`;
+  }
+  return markup;
+}
+
 function createAssetBlobUrl(asset: SkinAssetData): {
   url: string;
   svgMarkup?: string;
 } {
   const bytes = decodeBase64ToBytes(asset.dataBase64);
   const mimeType = inferAssetMimeType(asset);
+  if (mimeType === "image/svg+xml") {
+    const svgMarkup = ensureSvgRootXmlns(
+      new TextDecoder("utf-8").decode(bytes),
+    );
+    const blob = new Blob([svgMarkup], { type: mimeType });
+    return { url: URL.createObjectURL(blob), svgMarkup };
+  }
   const blob = new Blob([bytes], { type: mimeType });
   const url = URL.createObjectURL(blob);
-  let svgMarkup: string | undefined;
-  if (mimeType === "image/svg+xml") {
-    svgMarkup = new TextDecoder("utf-8").decode(bytes);
-  }
-  return { url, svgMarkup };
+  return { url };
 }
 
 /** Converts a validated skin asset payload into a temporary Blob URL for previews/icons. */
@@ -372,6 +539,9 @@ function collectReferencedAssetPaths(detail: SkinDetail): string[] {
   if (bg?.sidebar?.posterAsset) paths.add(bg.sidebar.posterAsset);
   if (bg?.conversation?.asset) paths.add(bg.conversation.asset);
   if (bg?.conversation?.posterAsset) paths.add(bg.conversation.posterAsset);
+  for (const sceneLayer of bg?.sceneLayers ?? []) {
+    if (sceneLayer?.asset) paths.add(sceneLayer.asset);
+  }
   for (const font of detail.manifest.fonts) {
     if (font.src) paths.add(font.src);
   }
@@ -379,11 +549,13 @@ function collectReferencedAssetPaths(detail: SkinDetail): string[] {
     if (iconPath) paths.add(iconPath);
   }
   if (detail.customCss) {
-    for (const match of detail.customCss.matchAll(
-      /url\(\s*['"]?asset:\/\/([^'")\s]+)['"]?\s*\)/gi,
-    )) {
-      const normalized = normalizeSafeAssetPath(match[1]);
-      if (normalized) paths.add(normalized);
+    for (const rel of extractAssetUrlsFromCss(detail.customCss)) {
+      paths.add(rel);
+    }
+  }
+  if (detail.effectsCss) {
+    for (const rel of extractAssetUrlsFromCss(detail.effectsCss)) {
+      paths.add(rel);
     }
   }
   return [...paths].filter((p) => normalizeSafeAssetPath(p) !== null);
@@ -507,6 +679,7 @@ function renderActiveSkinToDom(): AppliedSkinRuntimeState {
   if (typeof document === "undefined") {
     return buildAppliedState(activeSkinDetail, {
       skinId: activeSkinDetail?.summary.id ?? "default",
+      styleRevision,
       effectiveTheme: userTheme,
       lockedPolarity: null,
       codeTheme: null,
@@ -518,7 +691,7 @@ function renderActiveSkinToDom(): AppliedSkinRuntimeState {
   const root = document.documentElement;
   const detail = activeSkinDetail;
 
-  // Built-in default skin: remove custom overrides and restore pure tokens.css behavior.
+  // Built-in default skin: remove custom overrides and restore pure default tokens.css behavior.
   if (!detail || detail.summary.id === "default" || activeSafeMode) {
     const existing = document.getElementById(ACTIVE_SKIN_STYLE_ID);
     if (existing) existing.textContent = "";
@@ -529,6 +702,7 @@ function renderActiveSkinToDom(): AppliedSkinRuntimeState {
     root.dataset.skinRev = String(styleRevision);
     return buildAppliedState(null, {
       skinId: "default",
+      styleRevision,
       effectiveTheme: userTheme,
       lockedPolarity: null,
       codeTheme: null,
@@ -670,7 +844,18 @@ function renderActiveSkinToDom(): AppliedSkinRuntimeState {
     );
   }
 
-  // 3. Optional controlled custom.css (disabled by default; requires explicit opt-in)
+  // 3. Safe allowlist-validated effects.css (auto-applied by default unless safe mode is active; v1.63)
+  if (!activeSafeMode && detail.effectsCss) {
+    const rewrittenEffects = sanitizeAndRewriteEffectsCss(
+      detail.effectsCss,
+      (rel) => urlMap.get(rel),
+    );
+    if (rewrittenEffects) {
+      cssBlocks.push(rewrittenEffects);
+    }
+  }
+
+  // 4. Optional controlled custom.css (disabled by default; requires explicit opt-in)
   if (activeAllowCustomCss && !activeSafeMode && detail.customCss) {
     const rewritten = sanitizeAndRewriteCustomCss(detail.customCss, (rel) =>
       urlMap.get(rel),
@@ -746,6 +931,7 @@ function renderActiveSkinToDom(): AppliedSkinRuntimeState {
     detail,
     {
       skinId: detail.summary.id,
+      styleRevision,
       effectiveTheme,
       lockedPolarity,
       codeTheme: resolvedCodeTheme,
@@ -861,6 +1047,7 @@ export async function applySkinPreview(
     inlineAssets?: ReadonlyMap<string, SkinAssetData>;
     fallbackSkinId?: string | null;
     allowCustomCss: boolean;
+    safeMode?: boolean;
     forceTheme?: "dark" | "light" | null;
   },
 ): Promise<AppliedSkinRuntimeState | null> {
@@ -922,8 +1109,8 @@ export async function applySkinPreview(
     svgMarkupByPath,
   };
   activeSkinDetail = detail;
-  activeAllowCustomCss = options.allowCustomCss;
-  activeSafeMode = false;
+  activeAllowCustomCss = options.allowCustomCss && !options.safeMode;
+  activeSafeMode = Boolean(options.safeMode);
   isPreviewMode = true;
   previewForcedTheme = options.forceTheme ?? null;
 

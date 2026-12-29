@@ -771,6 +771,132 @@ impl BraidCore {
         })
     }
 
+    /// Returns the latest non-secret authentication source label reported by `provider_id`.
+    pub fn provider_auth_source(&self, provider_id: &str) -> Option<String> {
+        self.registry
+            .get(provider_id)
+            .ok()
+            .and_then(|provider| provider.auth_source())
+    }
+
+    /// Verifies `provider_id` is installed and idle, then drains pooled processes before
+    /// starting an interactive `/login` flow so fresh credentials take effect immediately.
+    pub async fn prepare_provider_for_auth(&self, provider_id: &str) -> Result<ProviderInfo> {
+        let provider = self.registry.get(provider_id)?;
+        let active_error = || {
+            BraidError::new(
+                BraidError::CONFLICT,
+                format!(
+                    "请先等待或停止 {} 当前正在运行的会话，再执行登录或切换账号。",
+                    provider.display_name()
+                ),
+            )
+        };
+        if self.has_active_running_provider_tasks(provider_id).await? {
+            return Err(active_error());
+        }
+        let activity = self.registry.activity_lock(provider_id);
+        let _exclusive = activity.write().await;
+        if self.has_active_running_provider_tasks(provider_id).await? {
+            return Err(active_error());
+        }
+        let provider = self.registry.get(provider_id)?;
+        let info = self
+            .registry
+            .cached_or_probe_under_guard(provider_id)
+            .await?;
+        if info.status == ProviderStatus::NotInstalled {
+            return Err(BraidError::new(
+                BraidError::PROVIDER_UNAVAILABLE,
+                format!("尚未检测到 {}，请先安装对应 CLI。", provider.display_name()),
+            ));
+        }
+        self.hibernate_idle_provider_sessions(provider_id).await?;
+        provider.drain_for_update().await;
+        Ok(info)
+    }
+
+    /// Drains pooled processes and re-probes `provider_id` after a login flow completes.
+    pub async fn refresh_provider_after_auth(
+        &self,
+        provider_id: &str,
+    ) -> Result<(ProviderInfo, Option<String>)> {
+        let activity = self.registry.activity_lock(provider_id);
+        let _exclusive = activity.write().await;
+        let provider = self.registry.get(provider_id)?;
+        self.hibernate_idle_provider_sessions(provider_id).await?;
+        provider.drain_for_update().await;
+        let refreshed = self
+            .registry
+            .refresh_after_update(provider_id, Arc::clone(&provider))
+            .await;
+        let auth_source = provider.auth_source();
+        Ok((refreshed, auth_source))
+    }
+
+    /// Serializes logout per provider, drains pooled processes so stale tokens are dropped,
+    /// executes the CLI's official logout command, and re-probes provider status.
+    pub async fn provider_auth_logout(
+        &self,
+        provider_id: &str,
+        target: Option<&str>,
+    ) -> Result<braid_protocol::ProviderAuthLogoutResult> {
+        let provider = self.registry.get(provider_id)?;
+        let single_flight = Arc::clone(
+            self.provider_updates
+                .lock()
+                .entry(provider_id.to_owned())
+                .or_default(),
+        );
+        let _guard = single_flight.try_lock().map_err(|_| {
+            BraidError::new(
+                BraidError::CONFLICT,
+                "当前已有更新或认证操作正在进行，请稍候。",
+            )
+        })?;
+        let active_error = || {
+            BraidError::new(
+                BraidError::CONFLICT,
+                format!(
+                    "请先等待或停止 {} 当前正在运行的会话，再退出登录。",
+                    provider.display_name()
+                ),
+            )
+        };
+        if self.has_active_running_provider_tasks(provider_id).await? {
+            return Err(active_error());
+        }
+        let activity = self.registry.activity_lock(provider_id);
+        let _exclusive = activity.write().await;
+        if self.has_active_running_provider_tasks(provider_id).await? {
+            return Err(active_error());
+        }
+        let provider = self.registry.get(provider_id)?;
+        let previous = self
+            .registry
+            .cached_or_probe_under_guard(provider_id)
+            .await?;
+        if previous.status == ProviderStatus::NotInstalled {
+            return Err(BraidError::new(
+                BraidError::PROVIDER_UNAVAILABLE,
+                format!("尚未检测到 {}，请先安装对应 CLI。", provider.display_name()),
+            ));
+        }
+        self.hibernate_idle_provider_sessions(provider_id).await?;
+        provider.drain_for_update().await;
+        let output = provider.logout_cli(target).await;
+        let refreshed = self
+            .registry
+            .refresh_after_update(provider_id, Arc::clone(&provider))
+            .await;
+        let auth_source = provider.auth_source();
+        Ok(braid_protocol::ProviderAuthLogoutResult {
+            provider: refreshed,
+            output: output?,
+            auth_source,
+        })
+    }
+
     /// Lists available models for `provider_id`, optionally bypassing the TTL cache.
     pub async fn provider_models(
         &self,

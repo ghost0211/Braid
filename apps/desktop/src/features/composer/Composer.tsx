@@ -27,6 +27,7 @@ import {
 import { useI18n, useT } from "../../i18n";
 import { api } from "../../lib/ipc";
 import { useDraftsStore } from "../../stores/drafts";
+import { useProviderAuthStore } from "../../stores/provider-auth";
 import { useProvidersStore } from "../../stores/providers";
 import {
   canPrompt,
@@ -68,6 +69,11 @@ import { HandoffDialog } from "../handoff";
 import type { HandoffDialogMode } from "../handoff/HandoffDialog";
 import { useProviderConfigsStore } from "../settings/provider-meta";
 import { ContextWindowRing } from "../usage/ContextWindowRing";
+import {
+  mergeAuthSlashCommands,
+  parseAuthSlashCommand,
+  supportsBuiltinAuthCommand,
+} from "./auth-commands";
 import { ModelEffortPicker } from "./ModelEffortPicker";
 import {
   alignEffortForModel,
@@ -241,7 +247,8 @@ function TaskComposer({ task }: { task: Task }) {
       isScratch ? null : task.workspaceId,
       liveCommands.length === 0,
     );
-  const commands = liveCommands.length > 0 ? liveCommands : fallbackCommands;
+  const rawCommands = liveCommands.length > 0 ? liveCommands : fallbackCommands;
+  const commands = mergeAuthSlashCommands(task.provider, rawCommands);
   const commandsPending = liveCommands.length === 0 && fallbackCommandsPending;
   const { models, failed: modelListFailed } = useProviderModels(provider?.id);
   const [error, setError] = useState("");
@@ -439,6 +446,27 @@ function TaskComposer({ task }: { task: Task }) {
         useDraftsStore.getState().clear(task.id, liveDraft);
         triggerSideQuestion(task.id, btw.question);
         return;
+      }
+      const authCmd = parseAuthSlashCommand(liveDraft.text);
+      if (authCmd) {
+        const support = supportsBuiltinAuthCommand(task.provider);
+        if (
+          (authCmd.action === "login" && support.login) ||
+          (authCmd.action === "logout" && support.logout)
+        ) {
+          setError("");
+          useDraftsStore.getState().clear(task.id, liveDraft);
+          if (authCmd.action === "login") {
+            useProviderAuthStore
+              .getState()
+              .openLogin(task.provider, authCmd.target);
+          } else {
+            useProviderAuthStore
+              .getState()
+              .openLogout(task.provider, authCmd.target);
+          }
+          return;
+        }
       }
     }
     if (hasPendingPromptQuestion && liveDraft.images.length > 0) {

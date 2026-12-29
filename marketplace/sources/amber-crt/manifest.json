@@ -3,7 +3,7 @@
   "id": "amber-crt",
   "name": "Amber CRT",
   "author": "Phosphor Labs",
-  "version": "2.0.0",
+  "version": "2.1.0",
   "description": "Vintage amber-phosphor terminal: scanlines, curved-glass vignette, glowing block cursor and monospace everything, for a 1980s mainframe session feel.",
   "tags": [
     "dark",
@@ -97,7 +97,12 @@
     "navNewChat": "assets/icons/crt-prompt.svg",
     "composerSend": "assets/icons/crt-send.svg",
     "emptyStateEmblem": "assets/icons/crt-cursor.svg",
-    "statusRunning": "assets/icons/crt-running.svg"
+    "statusRunning": "assets/icons/crt-running.svg",
+    "statusStarting": "assets/icons/status-starting.svg",
+    "statusApproval": "assets/icons/status-approval.svg",
+    "statusUnread": "assets/icons/status-unread.svg",
+    "statusIdle": "assets/icons/status-idle.svg",
+    "statusFailed": "assets/icons/status-failed.svg"
   },
   "iconStrokeWidth": 2,
   "customCssPath": null,
@@ -106,5 +111,6 @@
     "dockStyle": "indicator",
     "folderStyle": "minimal",
     "projectRunningEffect": "bar"
-  }
+  },
+  "effectsCssPath": "effects.css"
 }

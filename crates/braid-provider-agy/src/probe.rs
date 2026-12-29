@@ -259,6 +259,26 @@ pub(crate) async fn update_agy(config: &AgyConfig) -> Result<Option<String>> {
     .await
 }
 
+pub(crate) async fn logout_agy(config: &AgyConfig) -> Result<Option<String>> {
+    use braid_core::provider_auth::{LOGOUT_TIMEOUT, logout_output, run_logout_command};
+
+    if let (Some(ssh), Some(program)) = (&config.remote, config.ssh_program()) {
+        let output = ssh
+            .agent_output_with_timeout(program, &["logout"], LOGOUT_TIMEOUT)
+            .await
+            .map_err(map_ssh_error)?;
+        return logout_output(DISPLAY_NAME, output);
+    }
+    let executable = config
+        .resolved_executable()
+        .ok_or_else(|| BraidError::new(BraidError::PROVIDER_UNAVAILABLE, INSTALL_GUIDANCE))?;
+    run_logout_command(
+        DISPLAY_NAME,
+        agy_command(&executable, &["logout"], config, false),
+    )
+    .await
+}
+
 /// Parses a version string from `agy --version` output (e.g. `"1.5.24"` or `"agy 1.5.24"`).
 pub fn parse_version_output(stdout: &str, stderr: &str) -> Option<String> {
     let first_line = stdout

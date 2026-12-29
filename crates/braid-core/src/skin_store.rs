@@ -1123,6 +1123,7 @@ mod tests {
             icons: BTreeMap::new(),
             icon_stroke_width: None,
             custom_css_path: None,
+            effects_css_path: None,
             effects: None,
         };
 
@@ -2078,6 +2079,30 @@ mod tests {
             let detail = skins::get_skin(&store, &id)
                 .await
                 .expect("get installed skin");
+            assert!(
+                summary.has_effects_css,
+                "{id} must bundle allowlist-validated effects.css"
+            );
+            assert!(
+                detail
+                    .effects_css
+                    .as_deref()
+                    .is_some_and(|css| !css.trim().is_empty()),
+                "{id} detail must expose effectsCss"
+            );
+            for slot in [
+                braid_protocol::SkinIconSlot::StatusRunning,
+                braid_protocol::SkinIconSlot::StatusStarting,
+                braid_protocol::SkinIconSlot::StatusApproval,
+                braid_protocol::SkinIconSlot::StatusUnread,
+                braid_protocol::SkinIconSlot::StatusIdle,
+                braid_protocol::SkinIconSlot::StatusFailed,
+            ] {
+                assert!(
+                    detail.manifest.icons.contains_key(&slot),
+                    "{id} must define status icon slot {slot:?}"
+                );
+            }
             if let Some(background) = &detail.manifest.background {
                 if let Some(app_layer) = &background.app {
                     assert_eq!(
@@ -2092,28 +2117,73 @@ mod tests {
                     );
                 }
                 if id == "coral-aquarium" {
+                    assert_eq!(summary.version, "3.0.0");
                     assert!(!is_app_version_compatible(
                         "0.8.5",
                         entry.min_app_version.as_deref()
                     ));
-                    assert_eq!(
-                        background.motion.as_ref().map(|motion| motion.kind),
-                        Some(braid_protocol::SkinBackgroundMotionKind::Aquarium)
+                    assert!(
+                        background.motion.is_none(),
+                        "coral-aquarium v3.0.0 should migrate off hardcoded motion.kind"
+                    );
+                    assert!(summary.has_scene_sandbox);
+                    let sandbox = background
+                        .scene_sandbox
+                        .as_ref()
+                        .expect("coral-aquarium v3.0.0 must declare sceneSandbox");
+                    assert_eq!(sandbox.entry, "scene/index.html");
+                    assert!(
+                        detail
+                            .scene_html
+                            .as_deref()
+                            .is_some_and(|html| html.contains("<canvas")),
+                        "coral-aquarium v3.0.0 must bundle canvas sceneHtml"
                     );
                 }
                 if id == "windmill-coast" {
+                    assert_eq!(summary.version, "3.0.0");
                     assert!(!is_app_version_compatible(
                         "0.8.6",
                         entry.min_app_version.as_deref()
                     ));
-                    assert_eq!(
-                        background.motion.as_ref().map(|motion| motion.kind),
-                        Some(braid_protocol::SkinBackgroundMotionKind::Windmill)
+                    assert!(
+                        background.motion.is_none(),
+                        "windmill-coast v3.0.0 should migrate off hardcoded motion.kind"
                     );
+                    assert_eq!(background.scene_layers.len(), 3);
+                    assert!(background.scene_layers.iter().any(|l| {
+                        l.id.as_deref() == Some("windmill-sails")
+                            && l.motion.as_ref().and_then(|m| m.sync_group.as_deref())
+                                == Some("windmill-main")
+                    }));
+                    assert!(background.scene_layers.iter().any(|l| {
+                        l.id.as_deref() == Some("windmill-shadow")
+                            && l.motion.as_ref().and_then(|m| m.sync_group.as_deref())
+                                == Some("windmill-main")
+                    }));
+                    for scene_layer in &background.scene_layers {
+                        let asset = skins::read_skin_asset(&store, &id, &scene_layer.asset)
+                            .await
+                            .unwrap_or_else(|err| {
+                                panic!(
+                                    "read sceneLayer asset {}: {}",
+                                    scene_layer.asset, err.message
+                                )
+                            });
+                        assert_eq!(asset.mime_type, "image/svg+xml");
+                    }
                     let poster = summary.preview_asset.as_deref().expect("windmill poster");
                     let image = skins::read_skin_asset(&store, &id, poster).await.unwrap();
                     assert_eq!(image.mime_type, "image/webp");
                     assert!(background.app.as_ref().unwrap().asset.ends_with(".webm"));
+                }
+                if id == "steampunk-brass" {
+                    assert_eq!(summary.version, "2.1.0");
+                    assert_eq!(background.scene_layers.len(), 2);
+                    assert!(background.scene_layers.iter().all(|l| {
+                        l.motion.as_ref().and_then(|m| m.sync_group.as_deref())
+                            == Some("brass-clockwork")
+                    }));
                 }
                 for layer in [
                     background.app.as_ref(),
@@ -2153,6 +2223,11 @@ mod tests {
             }
             if id == "ink-wash" {
                 assert!(summary.has_custom_css);
+                assert!(summary.has_effects_css);
+                assert_ne!(
+                    detail.manifest.custom_css_path,
+                    detail.manifest.effects_css_path
+                );
                 assert!(
                     detail
                         .custom_css
@@ -2169,8 +2244,8 @@ mod tests {
                     | "cosmic-nebula"
             ) {
                 let expected_version = match id.as_str() {
-                    "winter-snow" | "midnight-sakura" => "2.4.0",
-                    _ => "2.3.0",
+                    "winter-snow" | "midnight-sakura" => "2.5.0",
+                    _ => "2.4.0",
                 };
                 assert_eq!(
                     summary.version, expected_version,
@@ -2192,27 +2267,27 @@ mod tests {
             }
             if let Some((expected_ver, expected_style, expected_effect)) = match id.as_str() {
                 "windmill-coast" => Some((
-                    "2.0.0",
+                    "3.0.0",
                     braid_protocol::SkinComposerStyle::Glass,
                     braid_protocol::SkinComposerEffect::Shimmer,
                 )),
                 "winter-snow" => Some((
-                    "2.4.0",
+                    "2.5.0",
                     braid_protocol::SkinComposerStyle::Glass,
                     braid_protocol::SkinComposerEffect::Glow,
                 )),
                 "midnight-sakura" => Some((
-                    "2.4.0",
+                    "2.5.0",
                     braid_protocol::SkinComposerStyle::Floating,
                     braid_protocol::SkinComposerEffect::BorderFlow,
                 )),
                 "ocean-abyss" => Some((
-                    "2.1.0",
+                    "2.2.0",
                     braid_protocol::SkinComposerStyle::Pill,
                     braid_protocol::SkinComposerEffect::Aurora,
                 )),
                 "blueprint-draft" => Some((
-                    "2.1.0",
+                    "2.2.0",
                     braid_protocol::SkinComposerStyle::Bordered,
                     braid_protocol::SkinComposerEffect::Pulse,
                 )),

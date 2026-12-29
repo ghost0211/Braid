@@ -1,0 +1,106 @@
+/* Starlight Idol — concert stage spotlight shimmer & sparkling star aura */
+.ui-status[data-status="running"],
+.task-row-status-dot[data-kind="running"],
+.ui-status[data-status="starting"],
+.task-row-status-dot[data-kind="starting"] {
+  color: var(--status-running);
+}
+
+.ui-status[data-status="awaitingApproval"],
+.task-row-status-dot[data-kind="awaitingApproval"] {
+  color: var(--status-approval);
+}
+
+.ui-status[data-status="unread"],
+.task-row-status-dot[data-kind="unread"] {
+  color: var(--status-done);
+}
+
+.ui-status[data-status="failed"],
+.task-row-status-dot[data-kind="failed"] {
+  color: var(--status-error);
+}
+
+.ui-status[data-status="idle"] {
+  color: var(--text-tertiary);
+}
+
+.ui-status[data-status="running"] .skin-icon-svg,
+.task-row-status-dot[data-kind="running"] .skin-icon-svg {
+  filter: drop-shadow(0 0 4px color-mix(in srgb, var(--accent) 68%, transparent));
+  animation: si-star-twinkle 1.9s ease-in-out infinite;
+}
+
+.task-row[data-status="running"] {
+  position: relative;
+  border-left: 2px solid var(--accent);
+  background: linear-gradient(
+    90deg,
+    color-mix(in srgb, var(--accent) 12%, transparent) 0%,
+    transparent 65%
+  );
+}
+
+.sidebar-project-row[data-running="true"] {
+  position: relative;
+  overflow: hidden;
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 44%, transparent);
+}
+
+.sidebar-project-row[data-running="true"]::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(
+    110deg,
+    transparent 15%,
+    color-mix(in srgb, var(--accent) 22%, transparent) 44%,
+    color-mix(in srgb, var(--status-approval) 20%, transparent) 58%,
+    transparent 85%
+  );
+  background-size: 230% 100%;
+  pointer-events: none;
+  z-index: 0;
+  animation: si-stage-wave 2.6s ease-in-out infinite;
+}
+
+.prompt-editor-fx::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  border: 1px solid color-mix(in srgb, var(--accent) 40%, transparent);
+  box-shadow: 0 0 12px color-mix(in srgb, var(--accent) 18%, transparent);
+  pointer-events: none;
+  z-index: 0;
+  animation: si-spotlight-glow 3.6s ease-in-out infinite;
+}
+
+.app-rail-item[aria-current="page"],
+.app-rail-item[data-active="true"] {
+  box-shadow: 0 0 10px color-mix(in srgb, var(--accent) 30%, transparent);
+}
+
+@keyframes si-star-twinkle {
+  0%, 100% { transform: scale(1); filter: drop-shadow(0 0 3px color-mix(in srgb, var(--status-running) 58%, transparent)); }
+  50% { transform: scale(1.08); filter: drop-shadow(0 0 6px color-mix(in srgb, var(--accent) 78%, transparent)); }
+}
+
+@keyframes si-stage-wave {
+  0% { background-position: 200% 0; }
+  100% { background-position: -120% 0; }
+}
+
+@keyframes si-spotlight-glow {
+  0%, 100% { opacity: 0.55; }
+  50% { opacity: 0.95; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .ui-status[data-status="running"] .skin-icon-svg,
+  .task-row-status-dot[data-kind="running"] .skin-icon-svg,
+  .sidebar-project-row[data-running="true"]::after,
+  .prompt-editor-fx::before {
+    animation: none;
+  }
+}

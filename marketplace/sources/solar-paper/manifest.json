@@ -3,7 +3,7 @@
   "id": "solar-paper",
   "name": "Solar Paper",
   "author": "Studio Kana",
-  "version": "1.1.0",
+  "version": "1.2.0",
   "description": "Warm archival daylight palette with crisp editorial typography and high-contrast ink.",
   "tags": [
     "light",
@@ -70,7 +70,15 @@
   },
   "background": null,
   "fonts": [],
-  "icons": {},
+  "icons": {
+    "statusRunning": "assets/icons/status-running.svg",
+    "statusStarting": "assets/icons/status-starting.svg",
+    "statusApproval": "assets/icons/status-approval.svg",
+    "statusUnread": "assets/icons/status-unread.svg",
+    "statusIdle": "assets/icons/status-idle.svg",
+    "statusFailed": "assets/icons/status-failed.svg"
+  },
   "iconStrokeWidth": null,
-  "customCssPath": null
+  "customCssPath": null,
+  "effectsCssPath": "effects.css"
 }

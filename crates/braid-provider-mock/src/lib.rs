@@ -174,6 +174,14 @@ impl Provider for MockProvider {
         Ok(Some("Mock CLI 已是最新版本。".into()))
     }
 
+    fn auth_source(&self) -> Option<String> {
+        Some("Mock 会话".into())
+    }
+
+    async fn logout_cli(&self, _target: Option<&str>) -> Result<Option<String>> {
+        Ok(Some("Mock Agent 已退出登录。".into()))
+    }
+
     async fn list_commands(&self, _cwd: Option<&Path>) -> Result<Vec<SlashCommand>> {
         Ok(default_commands())
     }

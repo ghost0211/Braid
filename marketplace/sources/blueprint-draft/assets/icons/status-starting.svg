@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" fill="none">
+  <path d="M2.2 4.8v6.4M13.8 4.8v6.4" stroke="currentColor" stroke-width="1.2" stroke-linecap="round"/>
+  <path d="M3.2 8h9.6" stroke="currentColor" stroke-width="1.35" stroke-dasharray="10 10" stroke-linecap="round">
+    <animate attributeName="stroke-dashoffset" from="20" to="0" dur="1.3s" repeatCount="indefinite"/>
+  </path>
+  <path d="M5 6.3L3.2 8 5 9.7M11 6.3L12.8 8 11 9.7" stroke="currentColor" stroke-width="1.15" stroke-linecap="round" stroke-linejoin="round"/>
+</svg>

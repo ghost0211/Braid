@@ -3,8 +3,8 @@
   "id": "coral-aquarium",
   "name": "Coral Aquarium · 珊瑚水族馆",
   "author": "Braid",
-  "version": "2.0.0",
-  "description": "发光水母随水流舒展触须，鱼群会躲开移动的鼠标，停下后又好奇地靠近。需要支持实时水族馆的客户端，旧版仅显示静态珊瑚礁。Live shoals, glowing jellyfish and a visiting sea turtle. Older clients show a still reef.",
+  "version": "3.0.0",
+  "description": "发光水母随水流舒展触须，鱼群会躲开移动的鼠标，停下后又好奇地靠近；内置零权限沙箱珊瑚场景、安全动效层与动态海洋状态图标。Self-contained interactive coral reef sandbox with live shoals, glowing jellyfish, visiting sea turtle, reef effects, and animated ocean status icons.",
   "tags": [
     "dark",
     "light",
@@ -144,10 +144,13 @@
     "panelBlurPx": 1,
     "composerOpacity": 0.64,
     "composerBlurPx": 14,
-    "motion": {
-      "kind": "aquarium",
-      "intensity": 1,
-      "speed": 1
+    "sceneSandbox": {
+      "entry": "scene/index.html",
+      "fpsCap": 30,
+      "speed": 1.0,
+      "intensity": 1.0,
+      "pointer": true,
+      "reducedMotion": "freeze"
     }
   },
   "fonts": [],
@@ -156,10 +159,16 @@
     "navNewChat": "assets/icons/bubble-plus.svg",
     "composerSend": "assets/icons/fin.svg",
     "emptyStateEmblem": "assets/icons/reef.svg",
-    "statusRunning": "assets/icons/bubbles.svg"
+    "statusRunning": "assets/icons/status-running.svg",
+    "statusStarting": "assets/icons/status-starting.svg",
+    "statusApproval": "assets/icons/status-approval.svg",
+    "statusUnread": "assets/icons/status-unread.svg",
+    "statusIdle": "assets/icons/status-idle.svg",
+    "statusFailed": "assets/icons/status-failed.svg"
   },
   "iconStrokeWidth": 1.8,
   "customCssPath": null,
+  "effectsCssPath": "effects.css",
   "effects": {
     "runningEffect": "spinner",
     "dockStyle": "floating",

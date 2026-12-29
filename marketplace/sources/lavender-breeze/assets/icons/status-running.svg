@@ -1,0 +1,12 @@
+<svg viewBox="0 0 16 16" fill="none">
+  <style>
+    .lw { transform-origin: 8px 8px; animation: wing-l 1.3s ease-in-out infinite; }
+    .rw { transform-origin: 8px 8px; animation: wing-r 1.3s ease-in-out infinite; }
+    @keyframes wing-l { 0%, 100% { transform: scaleX(1); } 50% { transform: scaleX(0.42); } }
+    @keyframes wing-r { 0%, 100% { transform: scaleX(1); } 50% { transform: scaleX(0.42); } }
+    @media (prefers-reduced-motion: reduce) { .lw, .rw { animation: none; } }
+  </style>
+  <path class="lw" d="M7.6 7.8C5.8 3.6 2.2 3.8 2.4 7.2c.2 1.8 2 2.4 3.4 2.1-1.3.9-1.8 2.4-.5 3.3 1.2.8 2.2-.8 2.3-2.8" fill="currentColor" fill-opacity="0.28" stroke="currentColor" stroke-width="1.2" stroke-linejoin="round"/>
+  <path class="rw" d="M8.4 7.8c1.8-4.2 5.4-4 5.2-.6-.2 1.8-2 2.4-3.4 2.1 1.3.9 1.8 2.4.5 3.3-1.2.8-2.2-.8-2.3-2.8" fill="currentColor" fill-opacity="0.28" stroke="currentColor" stroke-width="1.2" stroke-linejoin="round"/>
+  <path d="M8 4.8v6.8" stroke="currentColor" stroke-width="1.35" stroke-linecap="round"/>
+</svg>

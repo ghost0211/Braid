@@ -1,0 +1,12 @@
+<svg viewBox="0 0 16 16" fill="none">
+  <style>
+    .r1 { animation: ray-lift 1.8s ease-in-out infinite; }
+    .r2 { animation: ray-lift 1.8s ease-in-out 0.35s infinite; }
+    .r3 { animation: ray-lift 1.8s ease-in-out 0.7s infinite; }
+    @keyframes ray-lift { 0%, 100% { transform: translateY(1.2px); opacity: 0.35; } 50% { transform: translateY(-1px); opacity: 1; } }
+    @media (prefers-reduced-motion: reduce) { .r1, .r2, .r3 { animation: none; } }
+  </style>
+  <path class="r1" d="M4.2 12.2V5.4" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/>
+  <path class="r2" d="M8 13V3.2" stroke="#8b9bff" stroke-width="1.5" stroke-linecap="round"/>
+  <path class="r3" d="M11.8 11.6V5.8" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/>
+</svg>

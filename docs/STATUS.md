@@ -4,7 +4,14 @@
 > 状态：未开始 / 进行中 / 待合并 / 已合并 / 阻塞
 
 ## 当前阶段
-`v0.8.7` 已发布：在 `v0.8.6` 基础上合入 WP-149 与 WP-150 两项动态皮肤深度打磨（契约 `v1.60`，零数据库迁移）并修复 Windows 进程树测试偶发 PID 复用误报：
+`v0.8.8` 已发布：在 `v0.8.7` 基础上合入契约 `v1.61–v1.65` 五大核心能力、全量 34 套官方市场皮肤解耦升级、超长会话时间轴 3 级折叠与多额度池转交误报修复：
+- **内置 Agent `/login`、`/logout` 与认证来源（契约 `v1.61`）**：全量内置 Agent（本机 + SSH 远端）支持弹窗/斜杠命令直接登出登录（Codex 原生 OAuth / Device Code、其余内置 PTY 终端与外部终端回退），不读取/不存储 Agent 官方凭据文件；
+- **Claude Code & Codex 第三方模型与兼容网关（契约 `v1.62`）**：官方账号与多套第三方网关方案热切换（DeepSeek / GLM / Kimi / MiniMax / OpenRouter / 百炼 / 硅基流动 / Ollama 预设），API Key 走 OS Keychain（本机）或环境变量引用（本机/SSH），支持禁重定向 + 防跨源密钥复用 + 2 MiB 限流的 `/models` 探活与模型别名映射；
+- **三层皮肤动效完全解耦 + 34 套官方皮肤全量适配（契约 `v1.63–v1.65`）**：落地第 1 层严格白名单 `effects.css` + 作用域化动画 SVG + 6 态状态图标槽、第 2 层声明式 GPU `background.sceneLayers` 与第 3 层双层零权限沙箱 `background.sceneSandbox`（含主窗口 CSP、字节 0 注入与防自导航）；`coral-aquarium 3.0.0`（Layer 3 + Layer 1）、`windmill-coast 3.0.0`（Layer 2 + Layer 1）、`steampunk-brass 2.1.0`（Layer 2 双齿轮 + Layer 1）及全部其余 31 套官方皮肤均完成适配并重建（`minAppVersion: 0.8.8`）；
+- **超长会话时间轴 3 级折叠与双栏 2 级菜单**：每 10 个小长条自动合并为 1 个 `clusterPill` 大长条，悬停弹出左分组右轮次双栏联动菜单并支持键盘导航；
+- **多额度池转交精准判定与安全加固**：按当前会话模型所属额度池（`agy` Gemini vs Claude/GPT、`codex` 主模型 vs Spark）过滤转交告警；修复全量 12 项审核阻塞项与 17 项重要项以及 SVG 驼峰闭合标签与 Layer 2 SVG `xmlns` 渲染。
+
+`v0.8.7` 摘要：在 `v0.8.6` 基础上合入 WP-149 与 WP-150 两项动态皮肤深度打磨（契约 `v1.60`，零数据库迁移）并修复 Windows 进程树测试偶发 PID 复用误报：
 - **「海风磨坊 2.0.0」合成器高刷实时叶片与大幅瘦身（WP-150）**：`SkinBackgroundMotionKind` 兼容追加 `windmill`，风车四叶帆、轮毂与塔身裁剪投影改由 `WindmillSails` 交给 GPU 合成器按屏幕原生刷新率平滑旋转（支持阵风转速、`speed` 调节、失焦暂停、减少动态停在 35° 及外层 `.skin-video-media` 整体透明度/模糊联动）；重编无叶片循环视频底片使皮肤包体积由 9.9 MB 降至 3.8 MB，`minAppVersion` 升至 `0.8.7`；
 - **「珊瑚水族馆」水面、鱼体立体转向、海龟划水与侧栏游鱼（WP-149）**：新增 640×60 离屏水面波纹与反光并联动 9 束水下光强、水平椭圆截面鱼体转向与尾鳍延迟跟动、带划水加速/滑行阻力/回桨滞后的精细海龟，以及珊瑚水族馆下侧栏运行中会话的摆尾吐泡小鱼状态指示（不移位标题、尊重减少动态，已有 2.0.0 皮肤包无需重装即生效）；
 - **Windows 进程树单测防 PID 复用误报**：`crates/braid-core/src/process.rs` 的 `descendant_pids` 增加 `CreationDate >= parent.CreationDate` 过滤，根治 Windows Runner 复用已退出系统进程 PID 导致的偶发 CI 失败。

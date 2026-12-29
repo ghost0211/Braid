@@ -3,7 +3,7 @@
   "id": "steampunk-brass",
   "name": "Steampunk Brass",
   "author": "Cogwork Guild",
-  "version": "2.0.0",
+  "version": "2.1.0",
   "description": "Victorian engine room of interlocking brass gears, riveted copper pipes, a pressure gauge and drifting steam, set on dark walnut with verdigris highlights.",
   "tags": [
     "dark",
@@ -90,14 +90,69 @@
       "kind": "particles",
       "intensity": 0.3,
       "speed": 0.6
-    }
+    },
+    "sceneAspectRatio": 1.7778,
+    "sceneLayers": [
+      {
+        "id": "brass-gear-large",
+        "asset": "assets/scene/gear-large.svg",
+        "x": 0.905,
+        "y": 0.875,
+        "width": 0.24,
+        "originX": 0.5,
+        "originY": 0.5,
+        "opacity": 0.28,
+        "blendMode": "screen",
+        "zIndex": 1,
+        "motion": {
+          "kind": "rotate",
+          "periodMs": 36000,
+          "restDeg": 9,
+          "direction": 1,
+          "amplitudeDeg": 0,
+          "runningSpeedMultiplier": 1.8,
+          "runningBoostPerTask": 0.35,
+          "syncGroup": "brass-clockwork",
+          "reducedMotion": "freeze"
+        }
+      },
+      {
+        "id": "brass-gear-small",
+        "asset": "assets/scene/gear-small.svg",
+        "x": 0.8204,
+        "y": 0.6679,
+        "width": 0.12,
+        "originX": 0.5,
+        "originY": 0.5,
+        "opacity": 0.26,
+        "blendMode": "screen",
+        "zIndex": 2,
+        "motion": {
+          "kind": "rotate",
+          "periodMs": 18000,
+          "restDeg": 31.5,
+          "direction": -1,
+          "amplitudeDeg": 0,
+          "runningSpeedMultiplier": 1.8,
+          "runningBoostPerTask": 0.35,
+          "syncGroup": "brass-clockwork",
+          "reducedMotion": "freeze"
+        }
+      }
+    ]
   },
   "fonts": [],
   "icons": {
     "appLogo": "assets/icons/brass-gear.svg",
     "navNewChat": "assets/icons/brass-valve.svg",
     "composerSend": "assets/icons/piston-send.svg",
-    "emptyStateEmblem": "assets/icons/pressure-gauge.svg"
+    "emptyStateEmblem": "assets/icons/pressure-gauge.svg",
+    "statusRunning": "assets/icons/status-running.svg",
+    "statusStarting": "assets/icons/status-starting.svg",
+    "statusApproval": "assets/icons/status-approval.svg",
+    "statusUnread": "assets/icons/status-unread.svg",
+    "statusIdle": "assets/icons/status-idle.svg",
+    "statusFailed": "assets/icons/status-failed.svg"
   },
   "iconStrokeWidth": 1.7,
   "customCssPath": null,
@@ -106,5 +161,6 @@
     "dockStyle": "glow",
     "folderStyle": "tinted",
     "projectRunningEffect": "border"
-  }
+  },
+  "effectsCssPath": "effects.css"
 }

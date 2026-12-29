@@ -1,0 +1,11 @@
+<svg viewBox="0 0 16 16" fill="none">
+  <style>
+    .bud { transform-origin: 8px 11px; animation: bud-bloom 1.9s ease-in-out infinite; }
+    .dot { animation: pollen-drift 1.9s ease-in-out infinite; }
+    @keyframes bud-bloom { 0%, 100% { transform: scale(0.84) rotate(-6deg); opacity: 0.72; } 50% { transform: scale(1.06) rotate(4deg); opacity: 1; } }
+    @keyframes pollen-drift { 0%, 100% { opacity: 0.25; transform: translateY(1.2px); } 50% { opacity: 1; transform: translateY(-1px); } }
+    @media (prefers-reduced-motion: reduce) { .bud, .dot { animation: none; } }
+  </style>
+  <path class="bud" d="M8 3.2c2.2 1.8 3.4 4.1 2.8 6.8-.5 1.8-1.6 2.8-2.8 3-1.2-.2-2.3-1.2-2.8-3C4.6 7.3 5.8 5 8 3.2z" fill="#f472b6" fill-opacity="0.32" stroke="currentColor" stroke-width="1.35" stroke-linejoin="round"/>
+  <circle class="dot" cx="12.2" cy="4" r="1.1" fill="#f472b6"/>
+</svg>

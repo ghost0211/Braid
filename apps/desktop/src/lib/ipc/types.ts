@@ -37,7 +37,15 @@ import type {
   Notification,
   PendingApproval,
   PendingQuestion,
+  ProviderAuthInfo,
+  ProviderAuthLoginEvent,
+  ProviderAuthLoginMethod,
+  ProviderAuthLoginStartResult,
+  ProviderAuthLogoutResult,
   ProviderConfig,
+  ProviderEndpointSecretStatus,
+  ProviderEndpointTestRequest,
+  ProviderEndpointTestResult,
   ProviderId,
   ProviderInfo,
   ProviderInventory,
@@ -109,6 +117,26 @@ export interface BraidApi {
   providerProbe(providerId: ProviderId): Promise<ProviderInfo>;
   providerCheckUpdate(providerId: ProviderId): Promise<ProviderUpdateInfo>;
   providerUpdate(providerId: ProviderId): Promise<ProviderUpdateResult>;
+  providerAuthInfo(providerId: ProviderId): Promise<ProviderAuthInfo>;
+  providerAuthLoginStart(
+    providerId: ProviderId,
+    options: {
+      method?: ProviderAuthLoginMethod;
+      target?: string | null;
+      cols?: number;
+      rows?: number;
+    },
+    onEvent: (event: ProviderAuthLoginEvent) => void,
+  ): Promise<ProviderAuthLoginStartResult>;
+  providerAuthLoginCancel(sessionId: string): Promise<void>;
+  providerAuthLogout(
+    providerId: ProviderId,
+    target?: string | null,
+  ): Promise<ProviderAuthLogoutResult>;
+  providerAuthOpenExternalTerminal(
+    providerId: ProviderId,
+    target?: string | null,
+  ): Promise<void>;
   providerModels(
     providerId: ProviderId,
     refresh?: boolean,
@@ -127,6 +155,22 @@ export interface BraidApi {
     providerId: ProviderId,
     config: ProviderConfig,
   ): Promise<ProviderConfig>;
+  providerEndpointSecretSet(
+    providerId: ProviderId,
+    endpointId: string,
+    secret: string,
+  ): Promise<ProviderEndpointSecretStatus>;
+  providerEndpointSecretDelete(
+    providerId: ProviderId,
+    endpointId: string,
+  ): Promise<ProviderEndpointSecretStatus>;
+  providerEndpointSecretStatus(
+    providerId: ProviderId,
+    endpointIds?: string[] | null,
+  ): Promise<ProviderEndpointSecretStatus[]>;
+  providerEndpointTest(
+    request: ProviderEndpointTestRequest,
+  ): Promise<ProviderEndpointTestResult>;
 
   sshHostList(): Promise<SshHostConfig[]>;
   sshHostSave(host: SshHostConfig): Promise<SshHostConfig>;
