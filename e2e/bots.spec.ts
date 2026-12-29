@@ -1790,7 +1790,7 @@ test.describe("WP-168 Astra 复审前端终态退避与记忆冲突一致性回�
       page.getByText("检测到记忆外部修改冲突（已保留你的草稿）"),
     ).toBeVisible();
     await expect(
-      page.getByText(extResult.revision.slice(0, 12)),
+      page.locator(".bots-memory-meta").getByText(extResult.revision.slice(0, 12)),
     ).toBeVisible();
 
     await expectNoHorizontalOverflow(page, "wp168-p202-memory-draft-preserved");
@@ -1802,6 +1802,960 @@ test.describe("WP-168 Astra 复审前端终态退避与记忆冲突一致性回�
       animations: "disabled",
     });
 
+    errors.assertClean();
+  });
+});
+
+test.describe("WP-171 Astra 第三轮复审前端回归 (P1-04 / P2-03 / P2-04, mockApi via pnpm dev:web)", () => {
+  test("P1-04 记忆冲突禁用普通保存与清空，立即可见 V3 预览及显式二选一确认", async ({
+    page,
+  }) => {
+    const errors = trackPageErrors(page);
+    await page.setViewportSize({ width: 1440, height: 900 });
+
+    const v2Markdown =
+      "# 交接检查员长期记忆（V2 基线）\n- 检查任务卡验收证据与手写回归命令\n- 严禁在未核对最新磁盘版本前静默覆盖记忆\n";
+    const unsavedDraftFromV2 =
+      "# 交接检查员长期记忆（基于 V2 的本地未保存草稿）\n- WP-171 P1-04 本地编辑内容：绝不可静默覆盖 V3，也不可静默丢失\n";
+    const v3Markdown =
+      "# 交接检查员长期记忆（磁盘外部最新 V3）\n- 外部编辑器写入的 V3 关键规则：普通保存与清空必须禁用\n- 仅允许在预览后显式采用最新版或显式覆盖\n";
+    const v4Markdown =
+      "# 交接检查员长期记忆（磁盘外部最新 V4）\n- 用于验证显式覆盖保存路径的外部更新 V4\n";
+    const explicitOverwriteDraft =
+      "# 交接检查员长期记忆（核对 V4 后显式合并覆盖）\n- 已核对外部 V4 内容并显式确认覆盖保存\n";
+
+    await withMockSetup(
+      page,
+      `
+      import { useBotsStore } from "/src/stores/bots.ts";
+
+      await api.settingsSet({ ...(await api.settingsGet()), theme: "dark", locale: "zh-CN" });
+
+      const list = await api.botList(false);
+      const bot = list[0];
+      const v2 = await api.botMemorySave({
+        botId: bot.id,
+        expectedRevision: bot.memoryRevision,
+        markdown: ${JSON.stringify(v2Markdown)},
+      });
+
+      const probe = {
+        botId: bot.id,
+        v2Revision: v2.revision,
+        uiMemorySaveCalls: [],
+        bypassTracking: false,
+        simulateExternalMemoryUpdate: async (markdown) => {
+          const current = await api.botMemoryGet(bot.id);
+          probe.bypassTracking = true;
+          try {
+            const saved = await api.botMemorySave({
+              botId: bot.id,
+              expectedRevision: current.revision,
+              markdown,
+            });
+            return { revision: saved.revision, markdown: saved.markdown };
+          } finally {
+            probe.bypassTracking = false;
+          }
+        },
+        readDiskMemory: async () => api.botMemoryGet(bot.id),
+        tryOrdinaryStoreSave: async (markdown) => {
+          try {
+            await useBotsStore.getState().saveMemory(bot.id, markdown);
+            return { rejected: false };
+          } catch (err) {
+            return {
+              rejected: true,
+              code: err?.code ?? null,
+              reasonCode: err?.reasonCode ?? null,
+            };
+          }
+        },
+      };
+      window.__wp171P104 = probe;
+
+      const origMemSave = api.botMemorySave.bind(api);
+      api.botMemorySave = async (input) => {
+        if (!probe.bypassTracking) {
+          probe.uiMemorySaveCalls.push({
+            botId: input.botId,
+            expectedRevision: input.expectedRevision,
+            markdown: input.markdown,
+          });
+        }
+        return origMemSave(input);
+      };
+      `,
+    );
+
+    await page.locator('nav.app-rail button[aria-label^="我的 Bots"]').click();
+    await expect(
+      page.getByRole("heading", { name: "交接检查员" }),
+    ).toBeVisible();
+
+    // 1. Open Memory tab based on V2 and edit an unsaved local draft.
+    await page.getByRole("tab", { name: "记忆", exact: true }).click();
+    const memEditor = page.getByLabel("Markdown 记忆正文");
+    await expect(memEditor).toHaveValue(v2Markdown);
+    await memEditor.fill(unsavedDraftFromV2);
+    await expect(page.getByText("有未保存更改")).toBeVisible();
+    await expect(
+      page.getByRole("button", { name: "保存记忆", exact: true }),
+    ).toBeEnabled();
+
+    // 2. External disk edit updates MEMORY.md from V2 -> V3.
+    const extV3 = await page.evaluate(
+      (md) =>
+        (
+          window as unknown as {
+            __wp171P104: {
+              simulateExternalMemoryUpdate: (
+                markdown: string,
+              ) => Promise<{ revision: string; markdown: string }>;
+            };
+          }
+        ).__wp171P104.simulateExternalMemoryUpdate(md),
+      v3Markdown,
+    );
+    expect(extV3.revision.length).toBe(64);
+
+    // 3. Return to Chat tab, hit `memoryConflict` on delegation start, and click "刷新配置与记忆".
+    await page.getByRole("tab", { name: "聊天", exact: true }).click();
+    await page.getByRole("button", { name: "直接回答", exact: true }).click();
+    await page
+      .getByLabel("委托目标")
+      .fill("P1-04 触发记忆外部修改冲突并在聊天页刷新配置与记忆");
+    await page.getByRole("button", { name: "发起委托", exact: true }).click();
+
+    const refreshBtn = page.getByRole("button", {
+      name: "刷新配置与记忆",
+      exact: true,
+    });
+    await expect(refreshBtn).toBeVisible();
+    await refreshBtn.click();
+    await expect(refreshBtn).toHaveCount(0);
+
+    // 4. Switch back to Memory tab: conflict panel, V3 preview, and both explicit buttons MUST be
+    //    immediately visible & ready, while ordinary Save and Clear MUST both be disabled!
+    await page.getByRole("tab", { name: "记忆", exact: true }).click();
+    const conflictPanel = page.getByTestId("bot-memory-conflict-panel");
+    await expect(conflictPanel).toBeVisible();
+    await expect(conflictPanel).toContainText(
+      "检测到记忆外部修改冲突（已保留你的草稿）",
+    );
+
+    const serverPreview = page.getByTestId(
+      "bot-memory-conflict-server-preview",
+    );
+    await expect(serverPreview).toBeVisible();
+    await expect(serverPreview).toContainText(extV3.revision.slice(0, 12));
+    await expect(serverPreview).toContainText(
+      "外部编辑器写入的 V3 关键规则：普通保存与清空必须禁用",
+    );
+
+    const useServerBtn = conflictPanel.getByRole("button", {
+      name: "采用最新版本替换草稿",
+      exact: true,
+    });
+    const overwriteBtn = conflictPanel.getByRole("button", {
+      name: "保留当前草稿并覆盖保存",
+      exact: true,
+    });
+    // Wait until loading completes (explicit conflict buttons enabled) before asserting Save/Clear disabled.
+    await expect(useServerBtn).toBeEnabled();
+    await expect(overwriteBtn).toBeEnabled();
+
+    const regularSaveBtn = page.getByRole("button", {
+      name: "保存记忆",
+      exact: true,
+    });
+    const clearBtn = page.getByRole("button", {
+      name: "清空记忆",
+      exact: true,
+    });
+    await expect(regularSaveBtn).toBeDisabled();
+    await expect(clearBtn).toBeDisabled();
+    await expect(
+      page.getByRole("button", { name: "放弃未保存更改", exact: true }),
+    ).toHaveCount(0);
+    await expect(page.getByLabel("Markdown 记忆正文")).toHaveValue(
+      unsavedDraftFromV2,
+    );
+
+    // Store-level defense-in-depth: direct ordinary saveMemory without allowOverwriteConflict is rejected,
+    // emits 0 UI botMemorySave calls, and leaves disk at V3!
+    const storeSaveAttempt = await page.evaluate(
+      (md) =>
+        (
+          window as unknown as {
+            __wp171P104: {
+              tryOrdinaryStoreSave: (markdown: string) => Promise<{
+                rejected: boolean;
+                code?: string | null;
+                reasonCode?: string | null;
+              }>;
+            };
+          }
+        ).__wp171P104.tryOrdinaryStoreSave(md),
+      unsavedDraftFromV2,
+    );
+    expect(storeSaveAttempt).toEqual({
+      rejected: true,
+      code: "conflict",
+      reasonCode: "memoryConflict",
+    });
+
+    const beforeResolution = await page.evaluate(async () => {
+      const p = (
+        window as unknown as {
+          __wp171P104: {
+            uiMemorySaveCalls: Array<{ markdown: string }>;
+            readDiskMemory: () => Promise<{
+              revision: string;
+              markdown: string;
+            }>;
+          };
+        }
+      ).__wp171P104;
+      return {
+        uiSaveCount: p.uiMemorySaveCalls.length,
+        disk: await p.readDiskMemory(),
+      };
+    });
+    expect(beforeResolution.uiSaveCount).toBe(0);
+    expect(beforeResolution.disk.revision).toBe(extV3.revision);
+    expect(beforeResolution.disk.markdown).toBe(v3Markdown);
+
+    // Scroll so the conflict panel (V3 preview + explicit two-choice buttons) and disabled footer are in frame.
+    await regularSaveBtn.scrollIntoViewIfNeeded();
+    await expectNoHorizontalOverflow(
+      page,
+      "wp171-p104-memory-conflict-save-disabled-preview",
+    );
+    await page.screenshot({
+      path: path.join(
+        screenshotsDir,
+        "wp171-01-memory-conflict-save-disabled-preview.png",
+      ),
+      animations: "disabled",
+    });
+
+    // 5. Explicit Resolution Path A: click "采用最新版本替换草稿" -> restores V3, clears conflict, disk untouched.
+    await useServerBtn.click();
+    await expect(conflictPanel).toHaveCount(0);
+    await expect(page.getByLabel("Markdown 记忆正文")).toHaveValue(v3Markdown);
+    const diskAfterAdopt = await page.evaluate(() =>
+      (
+        window as unknown as {
+          __wp171P104: {
+            readDiskMemory: () => Promise<{
+              revision: string;
+              markdown: string;
+            }>;
+          };
+        }
+      ).__wp171P104.readDiskMemory(),
+    );
+    expect(diskAfterAdopt.revision).toBe(extV3.revision);
+    expect(diskAfterAdopt.markdown).toBe(v3Markdown);
+
+    // 6. Explicit Resolution Path B: create V3 -> V4 conflict via Chat refresh, then click
+    //    "保留当前草稿并覆盖保存" -> resolves conflict and persists our draft cleanly to disk!
+    await page.getByLabel("Markdown 记忆正文").fill(explicitOverwriteDraft);
+    const extV4 = await page.evaluate(
+      (md) =>
+        (
+          window as unknown as {
+            __wp171P104: {
+              simulateExternalMemoryUpdate: (
+                markdown: string,
+              ) => Promise<{ revision: string; markdown: string }>;
+            };
+          }
+        ).__wp171P104.simulateExternalMemoryUpdate(md),
+      v4Markdown,
+    );
+
+    await page.getByRole("tab", { name: "聊天", exact: true }).click();
+    await page
+      .getByLabel("委托目标")
+      .fill("P1-04 第二次记忆冲突验证显式覆盖保存");
+    await page.getByRole("button", { name: "发起委托", exact: true }).click();
+    await page
+      .getByRole("button", { name: "刷新配置与记忆", exact: true })
+      .click();
+    await expect(
+      page.getByRole("button", { name: "刷新配置与记忆", exact: true }),
+    ).toHaveCount(0);
+
+    await page.getByRole("tab", { name: "记忆", exact: true }).click();
+    await expect(serverPreview).toBeVisible();
+    await expect(serverPreview).toContainText(extV4.revision.slice(0, 12));
+    await expect(serverPreview).toContainText(
+      "用于验证显式覆盖保存路径的外部更新 V4",
+    );
+    await expect(overwriteBtn).toBeEnabled();
+    await expect(regularSaveBtn).toBeDisabled();
+    await expect(clearBtn).toBeDisabled();
+
+    await overwriteBtn.click();
+    await expect(conflictPanel).toHaveCount(0);
+    await expect(page.locator(".ui-toast").last()).toContainText(
+      "已保存长期记忆",
+    );
+
+    const afterOverwrite = await page.evaluate(async () => {
+      const p = (
+        window as unknown as {
+          __wp171P104: {
+            uiMemorySaveCalls: Array<{
+              expectedRevision: string;
+              markdown: string;
+            }>;
+            readDiskMemory: () => Promise<{
+              revision: string;
+              markdown: string;
+            }>;
+          };
+        }
+      ).__wp171P104;
+      return {
+        uiSaves: p.uiMemorySaveCalls,
+        disk: await p.readDiskMemory(),
+      };
+    });
+    expect(afterOverwrite.uiSaves).toHaveLength(1);
+    expect(afterOverwrite.uiSaves[0].expectedRevision).toBe(extV4.revision);
+    expect(afterOverwrite.disk.markdown).toBe(explicitOverwriteDraft);
+    await expect(page.getByLabel("Markdown 记忆正文")).toHaveValue(
+      explicitOverwriteDraft,
+    );
+    await expect(regularSaveBtn).toBeDisabled();
+    await expect(clearBtn).toBeEnabled();
+
+    await expectNoHorizontalOverflow(page, "wp171-p104-after-overwrite");
+    errors.assertClean();
+  });
+
+  test("P2-03 多 Bot 并行按 Run 重试隔离：Bot A 耗尽后在 Bot B 持续轮询期间零新增 botRunGet 且手动重试恢复", async ({
+    page,
+  }) => {
+    // Real 5-step exponential backoff (1s+2s+4s+8s+16s = 31s) + >= 4 real 3s poll cycles for Bot B (~12s).
+    test.setTimeout(120_000);
+
+    const errors = trackPageErrors(page);
+    await page.setViewportSize({ width: 1440, height: 900 });
+
+    await withMockSetup(
+      page,
+      `
+      import { getBotShellSyncDebugState } from "/src/features/bot-shell/sync.ts";
+
+      await api.settingsSet({ ...(await api.settingsGet()), theme: "dark", locale: "zh-CN" });
+
+      const existing = await api.botList(false);
+      const botAId = existing[0].id;
+      const botB = await api.botSave({
+        id: null,
+        expectedRevision: null,
+        name: "并行轮询同伴 Bot B",
+        avatar: "bot",
+        purpose: "保持 planning 活动态以驱动全局 3s 轮询，验证与已耗尽 Bot A 的按 Run 隔离",
+        rules: "",
+        workspaceId: "ws-braid",
+        coordinator: { key: "coordinator", provider: "agy", model: "gemini-4-neon" },
+        workers: [{ key: "reviewer", provider: "codex", model: "gpt-5.4" }],
+        limits: {
+          maxWorkers: 2,
+          maxParallel: 1,
+          timeoutMinutes: 15,
+          dailySteps: 20,
+          dailyTokens: null,
+        },
+        enabled: true,
+        archived: false,
+      });
+
+      const probe = {
+        botAId,
+        botBId: botB.id,
+        runAId: null,
+        runBId: null,
+        runASummarySettled: false,
+        forceRunAOutage: true,
+        botListCalls: 0,
+        runAOutageCalls: 0,
+        runGetCallsByRunId: {},
+        getSyncState: () => getBotShellSyncDebugState(),
+      };
+      window.__wp171P203 = probe;
+
+      const origList = api.botList.bind(api);
+      api.botList = async (includeArchived) => {
+        probe.botListCalls += 1;
+        const list = await origList(includeArchived);
+        if (probe.runAId) {
+          const hitA = list.find((item) => item.currentRun?.id === probe.runAId);
+          if (hitA?.currentRun?.status === "review") {
+            probe.runASummarySettled = true;
+          }
+        }
+        return list;
+      };
+
+      const origStart = api.botRunStart.bind(api);
+      api.botRunStart = async (input) => {
+        const res = await origStart(input);
+        if (input.botId === probe.botBId) {
+          probe.runBId = res.id;
+        }
+        return res;
+      };
+
+      const origConfirm = api.botPlanConfirm.bind(api);
+      api.botPlanConfirm = async (input) => {
+        const res = await origConfirm(input);
+        if (res.botId === probe.botAId) {
+          probe.runAId = res.id;
+        }
+        return res;
+      };
+
+      const origRunGet = api.botRunGet.bind(api);
+      api.botRunGet = async (runId) => {
+        probe.runGetCallsByRunId[runId] =
+          (probe.runGetCallsByRunId[runId] ?? 0) + 1;
+        if (
+          probe.runAId &&
+          runId === probe.runAId &&
+          probe.runASummarySettled &&
+          probe.forceRunAOutage
+        ) {
+          probe.runAOutageCalls += 1;
+          throw new Error("persistent ipc outage for Bot A");
+        }
+        return origRunGet(runId);
+      };
+      `,
+    );
+
+    await page.locator('nav.app-rail button[aria-label^="我的 Bots"]').click();
+    const botListAside = page.getByRole("complementary", { name: "Bot 列表" });
+
+    // 1. Start Bot B in permanent `planning` so active 3s summary polling stays continuously alive.
+    await botListAside.getByRole("button", { name: /并行轮询同伴 Bot B/ }).click();
+    await expect(
+      page.getByRole("heading", { name: "并行轮询同伴 Bot B" }),
+    ).toBeVisible();
+    await page.getByRole("button", { name: "拆分任务", exact: true }).click();
+    await page
+      .getByLabel("委托目标")
+      .fill("P2-03 Bot B 持续规划轮询 [mock:planning]");
+    await page.getByRole("button", { name: "发起委托", exact: true }).click();
+    await expect(
+      page.locator('.bots-run-card[data-run-status="planning"]').last(),
+    ).toBeVisible();
+
+    // 2. Switch to Bot A, start `[mock:async-exec] [mock:silent-async]` and confirm plan.
+    //    Bot A settles to `review` on backend while its `botRunGet` fails persistently.
+    await botListAside.getByRole("button", { name: /交接检查员/ }).click();
+    await expect(
+      page.getByRole("heading", { name: "交接检查员" }),
+    ).toBeVisible();
+    await page.getByRole("button", { name: "拆分任务", exact: true }).click();
+    await page
+      .getByLabel("委托目标")
+      .fill(
+        "P2-03 Bot A 终态详情重试耗尽按 Run 隔离 [mock:async-exec] [mock:silent-async]",
+      );
+    await page.getByRole("button", { name: "发起委托", exact: true }).click();
+    await page
+      .locator(".bots-plan-card")
+      .getByRole("button", { name: /确认并派发（2 项）/ })
+      .click();
+
+    const staleCardA = page
+      .locator('.bots-run-card[data-run-status="executing"]')
+      .filter({ hasText: "P2-03 Bot A 终态详情重试耗尽按 Run 隔离" });
+    await expect(staleCardA).toBeVisible();
+
+    // 3. Wait until Bot A exhausts all 5 exponential retries while Bot B's poll timer stays active!
+    await page.waitForFunction(
+      () => {
+        const p = (
+          window as unknown as {
+            __wp171P203: {
+              runAId: string | null;
+              getSyncState: () => {
+                exhaustedDetailRunIds: string[];
+                detailRetryAttemptsByRun: Record<string, number>;
+                hasDetailRetryTimer: boolean;
+                hasPollTimer: boolean;
+              } | null;
+            };
+          }
+        ).__wp171P203;
+        const sync = p.getSyncState();
+        return (
+          p.runAId !== null &&
+          sync !== null &&
+          sync.exhaustedDetailRunIds.includes(p.runAId) &&
+          sync.detailRetryAttemptsByRun[p.runAId] === 5 &&
+          !sync.hasDetailRetryTimer &&
+          sync.hasPollTimer
+        );
+      },
+      null,
+      { timeout: 60_000 },
+    );
+
+    const staleBanner = staleCardA.getByTestId("bot-run-stale-detail-banner");
+    const retryBtn = staleBanner.getByRole("button", {
+      name: "重试刷新详情",
+      exact: true,
+    });
+    await expect(staleBanner).toBeVisible();
+    await expect(retryBtn).toBeVisible();
+
+    const snapAtExhaust = await page.evaluate(() => {
+      const p = (
+        window as unknown as {
+          __wp171P203: {
+            runAId: string;
+            botListCalls: number;
+            runAOutageCalls: number;
+            runGetCallsByRunId: Record<string, number>;
+          };
+        }
+      ).__wp171P203;
+      return {
+        botListCalls: p.botListCalls,
+        runAOutageCalls: p.runAOutageCalls,
+        runATotalGets: p.runGetCallsByRunId[p.runAId] ?? 0,
+      };
+    });
+    expect(snapAtExhaust.runAOutageCalls).toBe(6); // 1 initial poll sync + 5 bounded retries
+
+    // 4. Observe >= 4 active 3s poll cycles driven by Bot B (~12s):
+    //    Bot A MUST incur STRICTLY ZERO (0) additional botRunGet requests!
+    await page.waitForFunction(
+      (targetBotListCalls: number) =>
+        (
+          window as unknown as {
+            __wp171P203: { botListCalls: number };
+          }
+        ).__wp171P203.botListCalls >= targetBotListCalls,
+      snapAtExhaust.botListCalls + 4,
+      { timeout: 25_000 },
+    );
+
+    const snapAfterBotBPolls = await page.evaluate(() => {
+      const p = (
+        window as unknown as {
+          __wp171P203: {
+            runAId: string;
+            botListCalls: number;
+            runAOutageCalls: number;
+            runGetCallsByRunId: Record<string, number>;
+            getSyncState: () => {
+              exhaustedDetailRunIds: string[];
+              hasDetailRetryTimer: boolean;
+              hasPollTimer: boolean;
+            } | null;
+          };
+        }
+      ).__wp171P203;
+      return {
+        runAId: p.runAId,
+        botListCalls: p.botListCalls,
+        runAOutageCalls: p.runAOutageCalls,
+        runATotalGets: p.runGetCallsByRunId[p.runAId] ?? 0,
+        sync: p.getSyncState(),
+      };
+    });
+    expect(snapAfterBotBPolls.botListCalls).toBeGreaterThanOrEqual(
+      snapAtExhaust.botListCalls + 4,
+    );
+    expect(snapAfterBotBPolls.runAOutageCalls).toBe(
+      snapAtExhaust.runAOutageCalls,
+    );
+    expect(snapAfterBotBPolls.runATotalGets).toBe(snapAtExhaust.runATotalGets);
+    expect(snapAfterBotBPolls.sync?.hasPollTimer).toBe(true);
+    expect(snapAfterBotBPolls.sync?.hasDetailRetryTimer).toBe(false);
+    expect(snapAfterBotBPolls.sync?.exhaustedDetailRunIds).toEqual([
+      snapAfterBotBPolls.runAId,
+    ]);
+    await expect(staleBanner).toBeVisible();
+    await expect(retryBtn).toBeVisible();
+
+    // 5. Lift outage for Bot A and click manual "重试刷新详情" -> immediately recovers to `review`!
+    await page.evaluate(() => {
+      (
+        window as unknown as { __wp171P203: { forceRunAOutage: boolean } }
+      ).__wp171P203.forceRunAOutage = false;
+    });
+    await retryBtn.click();
+
+    const recoveredCardA = page
+      .locator('.bots-run-card[data-run-status="review"]')
+      .filter({ hasText: "P2-03 Bot A 终态详情重试耗尽按 Run 隔离" });
+    await expect(recoveredCardA).toBeVisible({ timeout: 10_000 });
+    await expect(page.getByTestId("bot-run-stale-detail-banner")).toHaveCount(0);
+    await expect(
+      recoveredCardA.getByRole("button", { name: "标记已验收", exact: true }),
+    ).toBeVisible();
+
+    const syncAfterManual = await page.evaluate(() =>
+      (
+        window as unknown as {
+          __wp171P203: {
+            getSyncState: () => {
+              exhaustedDetailRunIds: string[];
+              hasDetailRetryTimer: boolean;
+              hasPollTimer: boolean;
+            } | null;
+          };
+        }
+      ).__wp171P203.getSyncState(),
+    );
+    expect(syncAfterManual?.exhaustedDetailRunIds).toEqual([]);
+    expect(syncAfterManual?.hasDetailRetryTimer).toBe(false);
+    // Bot B is still active in `planning`, so active polling continues uninterrupted.
+    expect(syncAfterManual?.hasPollTimer).toBe(true);
+
+    await expectNoHorizontalOverflow(page, "wp171-p203-per-run-retry-isolation");
+    errors.assertClean();
+  });
+
+  test("P2-04 合法计划恢复：reprobe 与 confirmStopped 返回 awaitingPlan 时提示准确占槽且无误导释放语", async ({
+    page,
+  }) => {
+    const errors = trackPageErrors(page);
+    await page.setViewportSize({ width: 1440, height: 900 });
+
+    await withMockSetup(
+      page,
+      `
+      await api.settingsSet({ ...(await api.settingsGet()), theme: "dark", locale: "zh-CN" });
+
+      // Clear optional dailyTokens threshold so settling Run 1 never blocks Run 2 with tokenUsageIncomplete.
+      const list = await api.botList(false);
+      if (list[0]) {
+        const prof = await api.botGet(list[0].id);
+        await api.botSave({
+          id: prof.id,
+          expectedRevision: prof.revision,
+          name: prof.name,
+          avatar: prof.avatar,
+          purpose: prof.purpose,
+          rules: prof.rules,
+          workspaceId: prof.workspaceId,
+          coordinator: prof.coordinator,
+          workers: prof.workers,
+          limits: { ...prof.limits, dailyTokens: null },
+          enabled: prof.enabled,
+          archived: prof.archived,
+        });
+      }
+
+      const recoveredRuns = new Map();
+      const probe = { reconcileCalls: [] };
+      window.__wp171P204 = probe;
+
+      const origBotGet = api.botGet.bind(api);
+      const origBotList = api.botList.bind(api);
+      const origRunList = api.botRunList.bind(api);
+      const origRunGet = api.botRunGet.bind(api);
+      const origRunReconcile = api.botRunReconcile.bind(api);
+      const origRunCancel = api.botRunCancel.bind(api);
+
+      function buildRecoveredPlanRun(run, prof) {
+        const nowMs = Date.now();
+        const targetA = prof.workers[0];
+        const targetB = prof.workers[1] ?? targetA;
+        const recovered = structuredClone(run);
+        recovered.status = "awaitingPlan";
+        recovered.reasonCode = null;
+        recovered.error = null;
+        recovered.revision = run.revision + 1;
+        recovered.updatedAt = nowMs;
+        recovered.steps = recovered.steps.map((step, index) =>
+          index === 0
+            ? {
+                ...step,
+                status: "completed",
+                reasonCode: null,
+                error: null,
+                summary:
+                  "已从持久化输出恢复合法执行计划（2 项子任务），确认前零 Worker。",
+              }
+            : step,
+        );
+        recovered.plan = {
+          version: 1,
+          items: [
+            {
+              id: run.id + "-plan-item-1",
+              title: "核对恢复计划任务卡与交接证据",
+              targetKey: targetA.key,
+              prompt: "围绕恢复后的计划逐条核对任务卡与交接证据。",
+              resolvedTarget: structuredClone(targetA),
+            },
+            {
+              id: run.id + "-plan-item-2",
+              title: "核对恢复计划测试覆盖与回归记录",
+              targetKey: targetB.key,
+              prompt: "围绕恢复后的计划核对测试覆盖与未验证边界。",
+              resolvedTarget: structuredClone(targetB),
+            },
+          ],
+        };
+        return recovered;
+      }
+
+      api.botRunReconcile = async (input) => {
+        const current = await origRunGet(input.runId);
+        if (current.goal.includes("[mock:recover-plan]")) {
+          const prof = await origBotGet(current.botId);
+          const recovered = buildRecoveredPlanRun(current, prof);
+          recoveredRuns.set(input.runId, recovered);
+          probe.reconcileCalls.push({
+            runId: input.runId,
+            action: input.action,
+            returnedStatus: recovered.status,
+          });
+          return structuredClone(recovered);
+        }
+        return origRunReconcile(input);
+      };
+
+      api.botRunGet = async (runId) => {
+        const rec = recoveredRuns.get(runId);
+        if (rec) return structuredClone(rec);
+        return origRunGet(runId);
+      };
+
+      api.botRunList = async (input) => {
+        const pageRes = await origRunList(input);
+        pageRes.items = pageRes.items.map((item) => {
+          const rec = recoveredRuns.get(item.id);
+          if (!rec) return item;
+          return {
+            ...item,
+            status: rec.status,
+            reasonCode: rec.reasonCode,
+            revision: rec.revision,
+            updatedAt: rec.updatedAt,
+            completedStepCount: rec.steps.filter((s) => s.status === "completed")
+              .length,
+            pendingCount: rec.status === "awaitingPlan" ? 1 : 0,
+          };
+        });
+        return pageRes;
+      };
+
+      api.botList = async (includeArchived) => {
+        const summaries = await origBotList(includeArchived);
+        return summaries.map((summary) => {
+          const runId = summary.currentRun?.id;
+          const rec = runId ? recoveredRuns.get(runId) : null;
+          if (!rec) return summary;
+          return {
+            ...summary,
+            currentRun: {
+              ...summary.currentRun,
+              status: rec.status,
+              reasonCode: rec.reasonCode,
+              revision: rec.revision,
+              updatedAt: rec.updatedAt,
+              completedStepCount: rec.steps.filter((s) => s.status === "completed")
+                .length,
+              pendingCount: rec.status === "awaitingPlan" ? 1 : 0,
+            },
+            pendingActions:
+              rec.status === "awaitingPlan"
+                ? [
+                    {
+                      kind: "botPlanConfirm",
+                      botId: summary.id,
+                      botName: summary.name,
+                      runId: rec.id,
+                      stepId: rec.steps[0]?.id ?? null,
+                      taskId: rec.steps[0]?.taskId ?? null,
+                      requestId: null,
+                      title: rec.goal,
+                      createdAt: rec.updatedAt,
+                    },
+                  ]
+                : [],
+          };
+        });
+      };
+
+      api.botRunCancel = async (runId) => {
+        if (recoveredRuns.has(runId)) {
+          const origRun = await origRunGet(runId);
+          recoveredRuns.delete(runId);
+          // Settle the underlying reconciling mock run cleanly so the Bot slot truly frees for Case 2.
+          return origRunReconcile({
+            runId,
+            expectedRevision: origRun.revision,
+            action: "confirmStopped",
+          });
+        }
+        return origRunCancel(runId);
+      };
+      `,
+    );
+
+    const expectedToast =
+      "计划已恢复，等待你审阅并确认（执行槽仍占用）。";
+
+    await page.locator('nav.app-rail button[aria-label^="我的 Bots"]').click();
+    await expect(
+      page.getByRole("heading", { name: "交接检查员" }),
+    ).toBeVisible();
+    await page.getByRole("button", { name: "拆分任务", exact: true }).click();
+
+    // -----------------------------------------------------------------------
+    // Case 1: `reprobe` recovers `awaitingPlan` -> accurate toast, plan card visible, slot STILL held!
+    // -----------------------------------------------------------------------
+    await page
+      .getByLabel("委托目标")
+      .fill("P2-04 重新核实恢复合法计划 [mock:reconciling] [mock:recover-plan]");
+    await page.getByRole("button", { name: "发起委托", exact: true }).click();
+
+    const banner1 = page.getByTestId("bot-reconcile-banner");
+    await expect(banner1).toBeVisible();
+    await expect(page.getByLabel("委托目标")).toBeDisabled();
+
+    await banner1.getByRole("button", { name: "重新核实状态", exact: true }).click();
+
+    const toast1 = page.locator(".ui-toast").last();
+    await expect(toast1).toBeVisible();
+    await expect(toast1).toContainText(expectedToast);
+
+    const planCard1 = page.locator(".bots-plan-card");
+    await expect(planCard1).toBeVisible();
+    await expect(planCard1.locator(".bots-plan-zero-workers")).toContainText(
+      "确认前尚未创建任何 Worker 任务（0 个执行项）",
+    );
+    await expect(
+      planCard1.locator('input[id^="plan-title-"]').first(),
+    ).toHaveValue("核对恢复计划任务卡与交接证据");
+    await expect(page.getByTestId("bot-reconcile-banner")).toHaveCount(0);
+    // Execution slot MUST remain occupied while awaiting plan confirmation!
+    await expect(page.getByLabel("委托目标")).toBeDisabled();
+    await expect(page.locator(".bots-composer")).toContainText(
+      "当前已有活动中的委托正在占用执行槽",
+    );
+
+    const bodyTextAfterReprobe = await page.evaluate(
+      () => document.body.textContent ?? "",
+    );
+    expect(bodyTextAfterReprobe).toContain(expectedToast);
+    expect(bodyTextAfterReprobe).not.toContain("并已结算释放执行槽");
+    expect(bodyTextAfterReprobe).not.toContain("释放执行槽");
+    expect(bodyTextAfterReprobe).not.toContain("现在可发起新委托");
+
+    await expectNoHorizontalOverflow(
+      page,
+      "wp171-p204-reprobe-plan-recovered-toast",
+    );
+    await page.screenshot({
+      path: path.join(
+        screenshotsDir,
+        "wp171-02-reconcile-plan-recovered-toast.png",
+      ),
+      animations: "disabled",
+    });
+
+    // Abandon recovered plan to release the slot cleanly before testing `confirmStopped`.
+    await planCard1.getByRole("button", { name: "放弃计划", exact: true }).click();
+    await expect(planCard1).toHaveCount(0);
+    await expect(page.getByLabel("委托目标")).toBeEnabled();
+
+    // Dismiss any lingering toasts before Case 2 so toast assertions stay strictly isolated.
+    while ((await page.locator(".ui-toast button").count()) > 0) {
+      await page.locator(".ui-toast button").first().click();
+    }
+    await expect(page.locator(".ui-toast")).toHaveCount(0);
+
+    // -----------------------------------------------------------------------
+    // Case 2: `confirmStopped` recovers `awaitingPlan` -> accurate toast, plan card visible, slot STILL held!
+    // -----------------------------------------------------------------------
+    await page
+      .getByLabel("委托目标")
+      .fill(
+        "P2-04 确认已停止时恢复合法计划 [mock:reconciling] [mock:recover-plan]",
+      );
+    await page.getByRole("button", { name: "发起委托", exact: true }).click();
+
+    const banner2 = page.getByTestId("bot-reconcile-banner");
+    await expect(banner2).toBeVisible();
+    await expect(page.getByLabel("委托目标")).toBeDisabled();
+
+    await banner2
+      .getByRole("button", { name: "确认已停止并释放槽位", exact: true })
+      .click();
+    const riskDialog = page.getByRole("dialog", {
+      name: "确认已停止并释放执行槽？",
+    });
+    await expect(riskDialog).toBeVisible();
+    await riskDialog
+      .getByRole("button", { name: "确认释放槽位", exact: true })
+      .click();
+    await expect(riskDialog).toHaveCount(0);
+
+    const toast2 = page.locator(".ui-toast").last();
+    await expect(toast2).toBeVisible();
+    await expect(toast2).toContainText(expectedToast);
+
+    const planCard2 = page.locator(".bots-plan-card");
+    await expect(planCard2).toBeVisible();
+    await expect(planCard2.locator(".bots-plan-zero-workers")).toContainText(
+      "确认前尚未创建任何 Worker 任务（0 个执行项）",
+    );
+    await expect(
+      planCard2.locator('input[id^="plan-title-"]').nth(1),
+    ).toHaveValue("核对恢复计划测试覆盖与回归记录");
+    await expect(page.getByTestId("bot-reconcile-banner")).toHaveCount(0);
+    // Execution slot MUST remain occupied while awaiting plan confirmation!
+    await expect(page.getByLabel("委托目标")).toBeDisabled();
+    await expect(page.locator(".bots-composer")).toContainText(
+      "当前已有活动中的委托正在占用执行槽",
+    );
+
+    const bodyTextAfterConfirm = await page.evaluate(
+      () => document.body.textContent ?? "",
+    );
+    expect(bodyTextAfterConfirm).toContain(expectedToast);
+    expect(bodyTextAfterConfirm).not.toContain("并已结算释放执行槽");
+    expect(bodyTextAfterConfirm).not.toContain("释放执行槽");
+    expect(bodyTextAfterConfirm).not.toContain("现在可发起新委托");
+
+    const reconcileCalls = await page.evaluate(
+      () =>
+        (
+          window as unknown as {
+            __wp171P204: {
+              reconcileCalls: Array<{
+                action: string;
+                returnedStatus: string;
+              }>;
+            };
+          }
+        ).__wp171P204.reconcileCalls,
+    );
+    expect(reconcileCalls.map((c) => [c.action, c.returnedStatus])).toEqual([
+      ["reprobe", "awaitingPlan"],
+      ["confirmStopped", "awaitingPlan"],
+    ]);
+
+    await expectNoHorizontalOverflow(
+      page,
+      "wp171-p204-confirm-stopped-plan-recovered",
+    );
     errors.assertClean();
   });
 });

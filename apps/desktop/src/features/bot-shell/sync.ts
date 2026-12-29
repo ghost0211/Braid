@@ -11,6 +11,7 @@ import {
   isBotRunActiveStatus,
   selectActiveBotTaskIds,
   selectHasActiveBotRuns,
+  selectRunSummaryFingerprint,
   selectStaleRunDetailIds,
   useBotsStore,
 } from "../../stores/bots";
@@ -52,7 +53,17 @@ export interface BotShellSyncDebugState {
   pollPausedOnErrors: boolean;
   detailRetryAttempts: number;
   detailRetryExhausted: boolean;
+  exhaustedDetailRunIds: BotRunId[];
+  detailRetryAttemptsByRun: Record<BotRunId, number>;
   refreshCount: number;
+}
+
+interface PerRunDetailRetryEntry {
+  attempts: number;
+  nextRetryAt: number;
+  exhausted: boolean;
+  fingerprint: string;
+  reconciledSummary: boolean;
 }
 
 export interface BotShellSyncController {
@@ -141,18 +152,18 @@ export function createBotShellSyncController(
   let pollTimer: ReturnType<typeof setTimeout> | null = null;
   let coalesceTimer: ReturnType<typeof setTimeout> | null = null;
   let detailRetryTimer: ReturnType<typeof setTimeout> | null = null;
+  let detailRetryTimerDueAt: number | null = null;
   let consecutiveErrors = 0;
   let pollPausedOnErrors = false;
-  let detailRetryAttempts = 0;
-  let detailRetryExhausted = false;
-  let lastStaleSignature = "";
-  let reconciledSummaryForSignature = false;
+  let detailRetryEpoch = 0;
   let inSummaryRefresh = false;
   let inDetailRetry = false;
   let lastResumeAt = Number.NEGATIVE_INFINITY;
   let refreshCount = 0;
   let inflightBrokerSync = false;
 
+  const detailRetryByRun = new Map<BotRunId, PerRunDetailRetryEntry>();
+  const inflightDetailRetryRuns = new Set<BotRunId>();
   const lastSeqByTask = new Map<TaskId, number>();
   const lastTaskStatusByTask = new Map<TaskId, Task["status"]>();
   const cleanups: Array<() => void> = [];
@@ -176,6 +187,7 @@ export function createBotShellSyncController(
       globalThis.clearTimeout(detailRetryTimer);
       detailRetryTimer = null;
     }
+    detailRetryTimerDueAt = null;
   }
 
   function getDetailSyncContext() {
@@ -186,47 +198,60 @@ export function createBotShellSyncController(
     };
   }
 
-  function getStaleSnapshot(): {
-    staleIds: BotRunId[];
-    signature: string;
-  } {
+  function getStaleRunFingerprints(): Map<BotRunId, string> {
     const state = useBotsStore.getState();
     const context = getDetailSyncContext();
     const staleIds = selectStaleRunDetailIds(state, context);
-    if (staleIds.length === 0) {
-      return { staleIds, signature: "" };
+    const fingerprints = new Map<BotRunId, string>();
+    for (const id of staleIds) {
+      fingerprints.set(id, selectRunSummaryFingerprint(state, id));
     }
-    const summarySigByRunId = new Map<BotRunId, string>();
-    for (const summary of state.summaries) {
-      const cur = summary.currentRun;
-      if (cur) {
-        summarySigByRunId.set(
-          cur.id,
-          `${cur.revision}:${cur.status}:${cur.updatedAt}:${cur.completedStepCount}/${cur.stepCount}:${cur.pendingCount}`,
-        );
+    return fingerprints;
+  }
+
+  function computeDetailRetryDelay(attempts: number): number {
+    const factor = 2 ** Math.min(attempts, 10);
+    return detailRetryBaseDelayMs * factor;
+  }
+
+  /**
+   * Reconciles per-run backoff entries against current stale runs and fingerprints:
+   * - Deletes entries for runs that are no longer stale.
+   * - Deletes entries whose authoritative summary fingerprint changed so the run
+   *   gets an immediate fresh attempt and fresh backoff budget.
+   */
+  function reconcilePerRunRetryEntries(): Map<BotRunId, string> {
+    const staleFingerprints = getStaleRunFingerprints();
+    const clearedExhaustedIds: BotRunId[] = [];
+
+    for (const [runId, entry] of detailRetryByRun) {
+      const currentFp = staleFingerprints.get(runId);
+      if (currentFp === undefined || currentFp !== entry.fingerprint) {
+        detailRetryByRun.delete(runId);
+        if (
+          entry.exhausted ||
+          useBotsStore.getState().runDetailRetryExhaustedById[runId]
+        ) {
+          clearedExhaustedIds.push(runId);
+        }
       }
     }
-    const signature = [...staleIds]
-      .sort()
-      .map((id) => `${id}@${summarySigByRunId.get(id) ?? "exited"}`)
-      .join("|");
-    return { staleIds, signature };
-  }
 
-  function resetDetailRetryState(clearSignature: boolean) {
-    clearDetailRetryTimer();
-    detailRetryAttempts = 0;
-    detailRetryExhausted = false;
-    reconciledSummaryForSignature = false;
-    if (clearSignature) {
-      lastStaleSignature = "";
+    if (clearedExhaustedIds.length > 0) {
+      useBotsStore
+        .getState()
+        .setStaleDetailRetryExhausted(clearedExhaustedIds, false);
     }
-    useBotsStore.getState().setStaleDetailRetryExhausted([]);
+
+    return staleFingerprints;
   }
 
-  function computeDetailRetryDelay(): number {
-    const factor = 2 ** Math.min(detailRetryAttempts, 10);
-    return detailRetryBaseDelayMs * factor;
+  function resetDetailRetryState() {
+    detailRetryEpoch += 1;
+    clearDetailRetryTimer();
+    detailRetryByRun.clear();
+    inflightDetailRetryRuns.clear();
+    useBotsStore.getState().setStaleDetailRetryExhausted([]);
   }
 
   function syncDetailRetrySchedule() {
@@ -237,93 +262,188 @@ export function createBotShellSyncController(
     if (inSummaryRefresh || inDetailRetry) {
       return;
     }
-    const { staleIds, signature } = getStaleSnapshot();
-    if (staleIds.length === 0) {
-      if (
-        detailRetryTimer !== null ||
-        detailRetryAttempts !== 0 ||
-        detailRetryExhausted ||
-        lastStaleSignature !== ""
-      ) {
-        resetDetailRetryState(true);
-      }
-      return;
-    }
-    if (signature !== lastStaleSignature) {
-      lastStaleSignature = signature;
-      detailRetryAttempts = 0;
-      detailRetryExhausted = false;
-      reconciledSummaryForSignature = false;
-      clearDetailRetryTimer();
-      useBotsStore.getState().setStaleDetailRetryExhausted([]);
-    }
-    if (isDocumentHidden() || detailRetryExhausted) {
+
+    const staleFingerprints = reconcilePerRunRetryEntries();
+    if (staleFingerprints.size === 0) {
       clearDetailRetryTimer();
       return;
     }
+
     const botState = useBotsStore.getState();
-    if (staleIds.every((id) => Boolean(botState.runLoadingById[id]))) {
+    const currentNow = now();
+
+    for (const [runId, fp] of staleFingerprints) {
+      if (detailRetryByRun.has(runId)) continue;
+      if (
+        botState.runLoadingById[runId] ||
+        inflightDetailRetryRuns.has(runId)
+      ) {
+        continue;
+      }
+      const recordedFp = botState.runDetailExhaustedFingerprintById[runId];
+      const alreadyExhaustedInStore =
+        Boolean(botState.runDetailRetryExhaustedById[runId]) &&
+        (recordedFp === undefined || recordedFp === fp);
+
+      detailRetryByRun.set(runId, {
+        attempts: alreadyExhaustedInStore ? maxDetailRetries : 0,
+        nextRetryAt: alreadyExhaustedInStore
+          ? Number.POSITIVE_INFINITY
+          : currentNow + computeDetailRetryDelay(0),
+        exhausted: alreadyExhaustedInStore,
+        fingerprint: fp,
+        reconciledSummary: false,
+      });
+    }
+
+    if (isDocumentHidden()) {
+      clearDetailRetryTimer();
       return;
     }
-    if (detailRetryTimer !== null) {
+
+    let earliestDue: number | null = null;
+    for (const [runId, entry] of detailRetryByRun) {
+      if (entry.exhausted) continue;
+      if (
+        botState.runLoadingById[runId] ||
+        inflightDetailRetryRuns.has(runId)
+      ) {
+        continue;
+      }
+      if (earliestDue === null || entry.nextRetryAt < earliestDue) {
+        earliestDue = entry.nextRetryAt;
+      }
+    }
+
+    if (earliestDue === null) {
+      clearDetailRetryTimer();
       return;
     }
-    const delay = computeDetailRetryDelay();
+
+    if (detailRetryTimer !== null && detailRetryTimerDueAt === earliestDue) {
+      return;
+    }
+
+    clearDetailRetryTimer();
+    detailRetryTimerDueAt = earliestDue;
+    const delay = Math.max(0, earliestDue - currentNow);
     detailRetryTimer = globalThis.setTimeout(() => {
       detailRetryTimer = null;
+      detailRetryTimerDueAt = null;
       if (disposed) return;
       void runDetailRetry();
     }, delay);
   }
 
   async function runDetailRetry(): Promise<void> {
-    if (disposed || inDetailRetry) return;
+    if (disposed || inDetailRetry || inSummaryRefresh) return;
     if (isDocumentHidden()) {
       clearDetailRetryTimer();
       return;
     }
 
-    const before = getStaleSnapshot();
-    if (before.staleIds.length === 0) {
-      resetDetailRetryState(true);
+    const staleFingerprints = reconcilePerRunRetryEntries();
+    if (staleFingerprints.size === 0) {
+      clearDetailRetryTimer();
       return;
     }
 
+    const currentNow = now();
+    const botStateBefore = useBotsStore.getState();
+    const dueRunIds: BotRunId[] = [];
+    for (const [runId, entry] of detailRetryByRun) {
+      if (entry.exhausted) continue;
+      if (entry.nextRetryAt > currentNow) continue;
+      if (!staleFingerprints.has(runId)) continue;
+      if (
+        botStateBefore.runLoadingById[runId] ||
+        inflightDetailRetryRuns.has(runId)
+      ) {
+        continue;
+      }
+      dueRunIds.push(runId);
+    }
+
+    if (dueRunIds.length === 0) {
+      syncDetailRetrySchedule();
+      return;
+    }
+
+    const retryEpochAtStart = detailRetryEpoch;
     inDetailRetry = true;
+    for (const runId of dueRunIds) {
+      inflightDetailRetryRuns.add(runId);
+    }
+
     try {
       const context = getDetailSyncContext();
-      await useBotsStore.getState().syncActiveAndStaleRunDetails(context);
-      if (disposed) return;
+      await useBotsStore.getState().syncActiveAndStaleRunDetails({
+        ...context,
+        runIds: dueRunIds,
+        skipExhausted: true,
+      });
+      if (disposed || retryEpochAtStart !== detailRetryEpoch) return;
 
-      const after = getStaleSnapshot();
-      if (after.staleIds.length === 0) {
-        resetDetailRetryState(true);
-        return;
+      const afterStale = getStaleRunFingerprints();
+      const botStateAfter = useBotsStore.getState();
+      const clearedExhausted: BotRunId[] = [];
+      const newlyExhausted: Record<BotRunId, string> = {};
+      let needsSummaryReconcile = false;
+
+      for (const runId of dueRunIds) {
+        const entry = detailRetryByRun.get(runId);
+        if (!entry) continue;
+        const afterFp = afterStale.get(runId);
+        if (afterFp === undefined) {
+          detailRetryByRun.delete(runId);
+          if (botStateAfter.runDetailRetryExhaustedById[runId]) {
+            clearedExhausted.push(runId);
+          }
+          continue;
+        }
+        if (afterFp !== entry.fingerprint) {
+          detailRetryByRun.set(runId, {
+            attempts: 0,
+            nextRetryAt: now() + computeDetailRetryDelay(0),
+            exhausted: false,
+            fingerprint: afterFp,
+            reconciledSummary: false,
+          });
+          if (botStateAfter.runDetailRetryExhaustedById[runId]) {
+            clearedExhausted.push(runId);
+          }
+          continue;
+        }
+
+        entry.attempts += 1;
+
+        // Only refresh full summaries if botRunGet succeeded without error yet detail
+        // persistently disagrees with summary (at most once per run fingerprint).
+        if (
+          botStateAfter.runErrorById[runId] == null &&
+          entry.attempts >= 2 &&
+          !entry.reconciledSummary
+        ) {
+          entry.reconciledSummary = true;
+          needsSummaryReconcile = true;
+        }
+
+        if (entry.attempts >= maxDetailRetries) {
+          entry.exhausted = true;
+          entry.nextRetryAt = Number.POSITIVE_INFINITY;
+          newlyExhausted[runId] = afterFp;
+        } else {
+          entry.nextRetryAt = now() + computeDetailRetryDelay(entry.attempts);
+        }
       }
 
-      if (after.signature !== lastStaleSignature) {
-        lastStaleSignature = after.signature;
-        detailRetryAttempts = 0;
-        detailRetryExhausted = false;
-        reconciledSummaryForSignature = false;
-        useBotsStore.getState().setStaleDetailRetryExhausted([]);
-        return;
+      if (clearedExhausted.length > 0) {
+        useBotsStore
+          .getState()
+          .setStaleDetailRetryExhausted(clearedExhausted, false);
       }
 
-      detailRetryAttempts += 1;
-
-      // Only refresh full summaries if botRunGet succeeded without error yet detail
-      // persistently disagrees with summary (at most once per stale signature).
-      const botState = useBotsStore.getState();
-      const allSucceededWithoutError = after.staleIds.every(
-        (id) => botState.runErrorById[id] == null,
-      );
-      if (
-        allSucceededWithoutError &&
-        detailRetryAttempts >= 2 &&
-        !reconciledSummaryForSignature
-      ) {
-        reconciledSummaryForSignature = true;
+      if (needsSummaryReconcile) {
         try {
           await useBotsStore
             .getState()
@@ -331,20 +451,56 @@ export function createBotShellSyncController(
         } catch {
           // Best-effort reconciliation; bounded retry limit still caps execution.
         }
-        if (disposed) return;
-        const afterSummary = getStaleSnapshot();
-        if (afterSummary.staleIds.length === 0) {
-          resetDetailRetryState(true);
-          return;
+        if (disposed || retryEpochAtStart !== detailRetryEpoch) return;
+
+        const afterSummaryStale = getStaleRunFingerprints();
+        const resolvedAfterSummary: BotRunId[] = [];
+        for (const runId of dueRunIds) {
+          const fpAfterSummary = afterSummaryStale.get(runId);
+          if (fpAfterSummary === undefined) {
+            detailRetryByRun.delete(runId);
+            delete newlyExhausted[runId];
+            if (useBotsStore.getState().runDetailRetryExhaustedById[runId]) {
+              resolvedAfterSummary.push(runId);
+            }
+          } else {
+            const entry = detailRetryByRun.get(runId);
+            if (entry && fpAfterSummary !== entry.fingerprint) {
+              detailRetryByRun.set(runId, {
+                attempts: 0,
+                nextRetryAt: now() + computeDetailRetryDelay(0),
+                exhausted: false,
+                fingerprint: fpAfterSummary,
+                reconciledSummary: false,
+              });
+              delete newlyExhausted[runId];
+              if (useBotsStore.getState().runDetailRetryExhaustedById[runId]) {
+                resolvedAfterSummary.push(runId);
+              }
+            }
+          }
+        }
+        if (resolvedAfterSummary.length > 0) {
+          useBotsStore
+            .getState()
+            .setStaleDetailRetryExhausted(resolvedAfterSummary, false);
         }
       }
 
-      if (detailRetryAttempts >= maxDetailRetries) {
-        detailRetryExhausted = true;
-        clearDetailRetryTimer();
-        useBotsStore.getState().setStaleDetailRetryExhausted(after.staleIds);
+      const newlyExhaustedIds = Object.keys(newlyExhausted);
+      if (newlyExhaustedIds.length > 0) {
+        useBotsStore
+          .getState()
+          .setStaleDetailRetryExhausted(
+            newlyExhaustedIds,
+            true,
+            newlyExhausted,
+          );
       }
     } finally {
+      for (const runId of dueRunIds) {
+        inflightDetailRetryRuns.delete(runId);
+      }
       inDetailRetry = false;
       if (!disposed) {
         syncPollSchedule();
@@ -425,11 +581,28 @@ export function createBotShellSyncController(
         }
       }
 
+      // Reconcile per-run retry state against freshly fetched summaries before
+      // syncing details: background poll/event refreshes skip runs already under
+      // per-run backoff or exhausted for the same unchanged fingerprint so another
+      // active Bot's 3s poll never re-fetches an exhausted or backing-off Run.
+      const staleFingerprints = reconcilePerRunRetryEntries();
+      const excludeRunIds = new Set<BotRunId>();
+      if (source === "poll" || source === "event") {
+        for (const [runId, entry] of detailRetryByRun) {
+          const currentFp = staleFingerprints.get(runId);
+          if (currentFp !== undefined && entry.fingerprint === currentFp) {
+            excludeRunIds.add(runId);
+          }
+        }
+      }
+
       // Sync stale/active cached Run details and currently selected Bot's currentRun
       // regardless of whether `ui.selectedBotRunId` is set or which view is active.
-      await useBotsStore
-        .getState()
-        .syncActiveAndStaleRunDetails(getDetailSyncContext());
+      await useBotsStore.getState().syncActiveAndStaleRunDetails({
+        ...getDetailSyncContext(),
+        skipExhausted: true,
+        ...(excludeRunIds.size > 0 ? { excludeRunIds } : {}),
+      });
       if (disposed) return;
 
       if (source !== "initial") {
@@ -508,7 +681,7 @@ export function createBotShellSyncController(
     lastResumeAt = currentNow;
     consecutiveErrors = 0;
     pollPausedOnErrors = false;
-    resetDetailRetryState(false);
+    resetDetailRetryState();
     void runSummaryRefresh("resume");
   }
 
@@ -531,10 +704,13 @@ export function createBotShellSyncController(
           pollPausedOnErrors = false;
         }
         if (state.manualDetailRefreshSeq !== prevState.manualDetailRefreshSeq) {
-          clearDetailRetryTimer();
-          detailRetryAttempts = 0;
-          detailRetryExhausted = false;
-          reconciledSummaryForSignature = false;
+          const targetRunId = state.manualDetailRefreshRunId;
+          if (targetRunId) {
+            detailRetryByRun.delete(targetRunId);
+          } else {
+            detailRetryByRun.clear();
+            clearDetailRetryTimer();
+          }
         }
         syncPollSchedule();
         syncDetailRetrySchedule();
@@ -564,13 +740,13 @@ export function createBotShellSyncController(
     if (disposed) return;
     consecutiveErrors = 0;
     pollPausedOnErrors = false;
-    resetDetailRetryState(false);
+    resetDetailRetryState();
     void runSummaryRefresh("manual");
   }
 
   function resetDetailRetry() {
     if (disposed) return;
-    resetDetailRetryState(false);
+    resetDetailRetryState();
     syncDetailRetrySchedule();
   }
 
@@ -580,6 +756,8 @@ export function createBotShellSyncController(
     clearPollTimer();
     clearCoalesceTimer();
     clearDetailRetryTimer();
+    detailRetryByRun.clear();
+    inflightDetailRetryRuns.clear();
     lastSeqByTask.clear();
     lastTaskStatusByTask.clear();
     while (cleanups.length > 0) {
@@ -589,6 +767,20 @@ export function createBotShellSyncController(
   }
 
   function getDebugState(): BotShellSyncDebugState {
+    let maxAttempts = 0;
+    let anyExhausted = false;
+    const exhaustedDetailRunIds: BotRunId[] = [];
+    const detailRetryAttemptsByRun: Record<BotRunId, number> = {};
+    for (const [runId, entry] of detailRetryByRun) {
+      detailRetryAttemptsByRun[runId] = entry.attempts;
+      if (entry.attempts > maxAttempts) {
+        maxAttempts = entry.attempts;
+      }
+      if (entry.exhausted) {
+        anyExhausted = true;
+        exhaustedDetailRunIds.push(runId);
+      }
+    }
     return {
       disposed,
       hasPollTimer: pollTimer !== null,
@@ -596,8 +788,10 @@ export function createBotShellSyncController(
       hasDetailRetryTimer: detailRetryTimer !== null,
       consecutiveErrors,
       pollPausedOnErrors,
-      detailRetryAttempts,
-      detailRetryExhausted,
+      detailRetryAttempts: maxAttempts,
+      detailRetryExhausted: anyExhausted,
+      exhaustedDetailRunIds,
+      detailRetryAttemptsByRun,
       refreshCount,
     };
   }

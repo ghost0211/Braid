@@ -4817,8 +4817,13 @@ export const zhCN = {
     "重新核实完成，仍无法证实远端或子进程已停止（执行槽保持占用）。请打开关联会话或检查主机进程后，再决定是否手动确认已停止。",
   "bots.reconcile.reprobeStillPendingToast":
     "重新核实后仍处于待核实状态，执行槽保持占用。",
+  "bots.reconcile.planRecoveredToast":
+    "计划已恢复，等待你审阅并确认（执行槽仍占用）。",
+  "bots.reconcile.stillActiveToast": "委托仍处于活动状态，执行槽尚未释放。",
   "bots.reconcile.reprobeSettledToast":
     "重新核实已确认进程停止，并已结算释放执行槽。",
+  "bots.reconcile.confirmedSettledToast":
+    "已按持久化结果完成结算并释放执行槽，现在可发起新委托。",
   "bots.reconcile.confirmedStoppedToast":
     "已人工确认停止并释放执行槽，现在可发起新委托。",
   "bots.reconcile.confirmDialogTitle": "确认已停止并释放执行槽？",
@@ -4960,7 +4965,9 @@ export const zhCN = {
   "bots.memory.clearDialogConfirm": "确认清空",
   "bots.memory.conflictTitle": "检测到记忆外部修改冲突（已保留你的草稿）",
   "bots.memory.conflictDesc":
-    "在你编辑期间，记忆文件版本已更新。你的草稿已完整保留，可先加载最新版本核对后再合并保存。",
+    "在你编辑期间，记忆文件版本已更新。你的草稿已完整保留；解决冲突前普通保存与清空已禁用，请先加载最新版本核对后再显式决定。",
+  "bots.memory.conflictDescReady":
+    "磁盘最新版本已加载到下方预览区，你的草稿完整保留。解决冲突前普通保存与清空已禁用，请核对后选择采用最新版本，或保留当前草稿并覆盖保存。",
   "bots.memory.conflictReloadKeepDraft": "加载最新版本（保留当前草稿）",
   "bots.memory.conflictServerHeading": "磁盘最新已保存内容（版本 {revision}）",
   "bots.memory.conflictUseServer": "采用最新版本替换草稿",

@@ -271,3 +271,67 @@
 - **合并与发版建议**：
   - **合入主干**：WP-166 / WP-167 / WP-168 具备合入条件（由合并者统一处理并更新 `docs/STATUS.md`）。
   - **正式对外发版前**：保持与 §9.6 一致，建议补跑 Windows 真机（含 BUG-07 编译与 NTFS 实测）及真实外部 CLI / 可选 OpenSSH 冒烟后再正式挂签发版。
+
+---
+
+## 11. v0.9.0 第三轮复审 3 项前端缺陷修复复验（WP-169 – WP-171）
+
+> **范围声明**：本节记录对 Astra 第三轮复审（基线 `3908567`，覆盖 3 项前端缺陷 P1-04、P2-03、P2-04）在集成 WP-169 与 WP-170 修复后的永久 Playwright 浏览器级 E2E 回归固化与全量门禁复验结果。仍严格区分 **(A) Mock 浏览器 E2E 与前端单测（`mockApi` / `pnpm dev:web` / Vitest）**、**(B) 真实 Rust 离线内核 + SQLite `0009` + 真实磁盘 `MEMORY.md` + 临时 Git 仓库集成测试** 与 **(C) 未实测真机范围**。复审复现补丁 `/tmp/braid-review-3908567/` 仅作只读核对，未合入仓库。
+
+### 11.1 第三轮复审修复复验基线与环境
+
+| 项 | 值 |
+|---|---|
+| 验收与回归固化工作包 | WP-171（固化 P1-04 / P2-03 / P2-04 永久 E2E 回归与验证报告更新） |
+| 集成基线 SHA | `d40d127299f6f125a21f68f3b0c530db003104a1`（已包含 WP-169 `67ed3f3` 与 WP-170 `d40d127` 全部修复） |
+| 验证分支 | `wp/171-bot-final-regression` |
+| 复验日期 | 2026-12-29 |
+| 操作系统与工具链 | Linux `x86_64` · `rustc 1.98.0` / `node v22.23.2` / `pnpm 10.27.0` / `git 2.43.0` / `python3 sqlite3 3.45.1` |
+| 构建缓存配置 | `CARGO_TARGET_DIR=/tmp/braid-bots-polish-target`、`CARGO_PROFILE_DEV_DEBUG=0`、`CARGO_INCREMENTAL=0`、`CARGO_BUILD_JOBS=6`（worktree 内零独立 `target/` 目录） |
+| 契约版本 | `v1.67`（未发生任何契约变更） |
+
+### 11.2 Astra 第三轮复审 3 项前端缺陷逐条复验对照表（P1-04 / P2-03 / P2-04）
+
+| 缺陷编号 | 级别 | 归属修复包 | 复审复现问题（对照 `3908567` 复审记录） | 修复后复验结果 | 永久自动化回归测试名（Vitest + Playwright E2E） | 验收截图 / 证据 |
+|---|---|---|---|---|---|---|
+| **P1-04** | P1 | WP-169 | 记忆草稿基于 V2，外部更新为 V3，在聊天页点击「刷新配置与记忆」返回记忆页后虽展示冲突，但未展示磁盘最新 V3 预览与显式覆盖按钮，且底部普通「保存记忆」仍可用 V3 版本号静默覆盖磁盘 V3 为 V2 草稿 | **通过**：返回记忆页后立即渲染冲突面板、磁盘 V3 预览（`bot-memory-conflict-server-preview`）与「采用最新版本替换草稿」「保留当前草稿并覆盖保存」双显式按钮；底部普通「保存记忆」与「清空记忆」均强制 `disabled` 且隐藏普通「放弃未保存更改」；Store 层直接调用 `saveMemory`（未传 `allowOverwriteConflict: true`）亦被 `conflict [memoryConflict]` 拒绝且 0 次 IPC、磁盘维持 V3；显式选择「采用最新版本替换草稿」与 V3→V4 冲突后「保留当前草稿并覆盖保存」两条路径均准确解除冲突并更新磁盘 | **E2E (`e2e/bots.spec.ts`)**：`P1-04 记忆冲突禁用普通保存与清空，立即可见 V3 预览及显式二选一确认`<br>**Vitest**：`apps/desktop/src/stores/bots.test.ts` → `WP-169 P1-04: blocks ordinary saveMemory on external conflict, tracks baseRevision & serverLoaded preview, and requires explicit resolution`；`apps/desktop/src/features/bots/bots.test.tsx` → `WP-169 P1-04 (scenario 1): chat refresh conflict immediately shows latest disk preview & explicit resolution buttons, disables regular save/clear, blocks store saveMemory, and supports both adopt-latest and explicit overwrite`、`WP-169 P1-04 (scenario 2): direct save collision disables regular save/clear and hides overwrite until latest version is loaded and previewed` | [wp171-01-memory-conflict-save-disabled-preview.png](../handoff/assets/wp171-01-memory-conflict-save-disabled-preview.png) |
+| **P2-03** | P2 | WP-170 | Bot A 已终态但 `botRunGet` 持续失败，同时 Bot B 处于 `planning` 持续 3s 轮询；Bot A 耗尽重试后，因 Bot B 触发全局轮询继续拉取 Bot A 详情导致请求在 60s 内持续暴涨（`19 → 39`） | **通过**：Store 与 `BotShellSyncController` 改为按 `runId` 独立维护退避与摘要指纹表；浏览器实测 Bot A 走完 1 次初拉 + 5 步指数退避（累计 `6` 次 `botRunGet`）耗尽后，Bot B 继续执行 4+ 个真实 3s 活动轮询周期期间，Bot A 增量 `botRunGet` 严格为 **`0`**、且卡片内 `bot-run-stale-detail-banner` 与「重试刷新详情」按钮始终可见；解除故障后点击「重试刷新详情」立即恢复 `review` 且 Bot B 轮询保持不中断 | **E2E (`e2e/bots.spec.ts`)**：`P2-03 多 Bot 并行按 Run 重试隔离：Bot A 耗尽后在 Bot B 持续轮询期间零新增 botRunGet 且手动重试恢复`<br>**Vitest**：`apps/desktop/src/stores/bots.test.ts` → `WP-170 P2-03: tracks per-run exhaustion fingerprints, skips exhausted runs in background sync while preserving UI staleness, and auto-clears on fingerprint change or manual load`；`apps/desktop/src/features/bot-shell/sync.test.ts` → `WP-170 P2-03 (Scenario A - Astra AUDIT169 multi-bot): ...`、`WP-170 P2-03 (Scenario B): ...`、`WP-170 P2-03 (Scenario C): ...`；`apps/desktop/src/features/bots/bots.test.tsx` → `WP-170 P2-03 UI: keeps Bot A stale-detail banner and manual Retry button visible while active Bot B polls with 0 extra botRunGet calls for Bot A` | 浏览器 4+ 轮询周期 `botRunGet(runA)` 增量严格 `0` + 手动点击恢复 `review` |
+| **P2-04** | P2 | WP-170 | 处于 `reconciling` 的 Plan 模式委托在 `reprobe` 或 `confirmStopped` 恢复合法计划并返回 `awaitingPlan` 时，前端仍误弹“并已结算释放执行槽 / 已人工确认停止并释放执行槽，现在可发起新委托” | **通过**：`BotReconcileBanner` 统一按 `botRunReconcile` 返回的权威 `updated.status` 分支提示；浏览器 E2E 实测 `reprobe` 与 `confirmStopped` 返回 `awaitingPlan` 时，Toast 均精准展示「计划已恢复，等待你审阅并确认（执行槽仍占用）。」，页面全文与 Toast 均零出现“释放执行槽 / 并已结算释放执行槽 / 现在可发起新委托”；同时 `.bots-plan-card` 立即呈现（确认前 0 Worker）、`bot-reconcile-banner` 消失且底部委托输入框仍保持锁定占槽 | **E2E (`e2e/bots.spec.ts`)**：`P2-04 合法计划恢复：reprobe 与 confirmStopped 返回 awaitingPlan 时提示准确占槽且无误导释放语`<br>**Vitest**：`apps/desktop/src/features/bots/bots.test.tsx` → `WP-170 P2-04: BotReconcileBanner shows accurate status-driven toasts when reprobe or confirmStopped recovers awaitingPlan, remains reconciling/active, or settles (zh-CN & en)` | [wp171-02-reconcile-plan-recovered-toast.png](../handoff/assets/wp171-02-reconcile-plan-recovered-toast.png) |
+
+### 11.3 第三轮复审复验全量命令与门禁实测数据
+
+| # | 验证层级 | 执行命令 | 结果 | 通过 / 失败 / 跳过 | 耗时 / 备注 |
+|---|---|---|---|---|---|
+| 1 | Mock 浏览器 E2E（Chromium） | `pnpm e2e bots` | 通过 | `12 / 0 / 0` | `3.0m`（原有 WP-161 3 项 + WP-165 3 项 + WP-168 3 项 + 新增 WP-171 3 项）；0 console errors、0 page errors、全视口零横向溢出、退出后零残留 `vite`/`playwright`/`chromium` 进程；注：同步将既有 WP-168 Test 9 的 12 位版本断言收窄至 `.bots-memory-meta`，避免与 WP-169 新增立即可见的冲突预览标题双匹配 |
+| 2 | 全仓门禁：`pnpm lint` | `biome ci .` | 通过 | `450` 文件 `0 errors`（1 条既有 `reef-surface.ts:8` warning） | `316ms` |
+| 3 | 全仓门禁：`pnpm typecheck` | `pnpm -r run typecheck` | 通过 | `@braid/protocol-ts` (`84ms`) + `@braid/desktop` (`1.2s`) | 0 错误 |
+| 4 | 全仓门禁：`pnpm test` | `pnpm --filter @braid/desktop test` | 通过 | `97 文件 837 / 0 / 0` | `50.12s`（含 WP-169 / WP-170 全部 9 组新增永久回归单测） |
+| 5 | 全仓门禁：`check:types` | `pnpm --filter @braid/protocol-ts check:types` | 通过 | `Protocol TypeScript bindings are up to date.` | Rust ↔ TS 契约 100% 同步 |
+| 6 | 全仓门禁：`cargo fmt` | `cargo fmt --all --check` | 通过 | 0 差异 | 全工作区格式一致 |
+| 7 | 全仓门禁：`cargo clippy` | `cargo clippy --workspace --all-targets -- -D warnings` | 通过 | 0 警告 / 0 错误 | 全工作区 target 无告警 |
+| 8 | 全仓门禁：`cargo test --workspace` | `cargo test --workspace` | 通过 | `77 套件 870 / 0 / 26` | 含 `bots_integration` (`13/0/1`, `1.76s`)、`bot_runner_recovery` (`12/0/1`, `1.40s`)、`braid-desktop` (`29/0/0`, `4.80s`)、`braid-server` (`19` unit + `10` `gateway_e2e` = `29/0/0`)；26 项 `#[ignore]` 为真机 CLI/SSH/压测/Shell 用例 |
+| 9 | 全仓门禁：`pnpm build --debug` | `pnpm build --debug` | 通过 | 产物 `/tmp/braid-bots-polish-target/debug/braid-desktop` | 前端 `1.59s` + Tauri Rust `26.93s`；`pnpm check` 总耗时 `3m29s`，退出码 `0` |
+
+### 11.4 第三轮复审复验脱敏截图清单（`docs/handoff/assets/wp171-*.png`）
+
+全部 2 张截图均由 `pnpm e2e bots` 在 `1440×900` 深色中文视口下生成并经人工视觉核验（0 console errors、0 page errors、零横向溢出、零敏感数据；历史 `wp161-*.png` / `wp165-*.png` / `wp168-*.png` 保持字节级未改动）：
+
+| 截图路径 | 对应缺陷 | 核验内容 |
+|---|---|---|
+| [wp171-01-memory-conflict-save-disabled-preview.png](../handoff/assets/wp171-01-memory-conflict-save-disabled-preview.png) | P1-04 | 基于 V2 编辑草稿 → 外部改为 V3 → 聊天页触发 `memoryConflict` 点击「刷新配置与记忆」切回记忆页：冲突面板立即可见磁盘最新 V3 预览（`bot-memory-conflict-server-preview`）与「采用最新版本替换草稿 / 保留当前草稿并覆盖保存」双显式按钮，编辑器完整保留 V2 草稿，底部普通「清空记忆」与「保存记忆」按钮均清晰呈禁用态 |
+| [wp171-02-reconcile-plan-recovered-toast.png](../handoff/assets/wp171-02-reconcile-plan-recovered-toast.png) | P2-04 | `reconciling` 状态执行核实恢复 `awaitingPlan`：右下角 Toast 准确提示「计划已恢复，等待你审阅并确认（执行槽仍占用）。」（零“释放执行槽 / 现在可发起新委托”误导语），正文立即呈现「待确认执行计划」卡片（确认前 0 Worker），底部输入框仍显示占槽锁定横幅并保持禁用 |
+
+### 11.5 未验证真机范围声明（继续诚实保留）
+
+本轮复审修复与 WP-171 最终回归固化仍运行在 Linux `x86_64` 离线测试环境，以下真机范围**仍属未实测范围**，发布前须继续诚实披露并按需补验：
+1. **Windows 真机环境（重点：BUG-07）**：未在真实 Windows 10/11 主机上编译 `#[cfg(windows)]` 路径的 `GetFileInformationByHandle` 调用或实测 NTFS 硬链接（`mklink /H`）与重解析点/目录联接（`mklink /J` / `mklink /D`）拦截、Tauri 桌面壳启动与路径兼容。
+2. **真实已登录外部 CLI Agent**：未在真实账号下运行 `agy`、`codex`、`claude`、`opencode`、`pi` 等外部 CLI 进程（`cargo test --workspace` 中 26 项 `#[ignore]` 用例保持跳过）。
+3. **真实远端 OpenSSH 主机**：未连接真实远端 OpenSSH 服务器实测网络中断、远端孤儿进程核查与 `bot_run_reconcile` 人工确认。
+4. **macOS 真机与真实桌面 Tauri WebView 图形界面**：`pnpm e2e bots` 运行于 Chromium + `mockApi`（`pnpm dev:web`），尚未在真机图形窗口内完成真实 WebView ↔ Tauri IPC 人工点测。
+
+### 11.6 第三轮复审修复轮最终判定
+
+- **Astra 第三轮复审 3 项前端缺陷闭环状态**：P1-04（WP-169）、P2-03 与 P2-04（WP-170）均已由 Vitest 单测与 Playwright 浏览器级 E2E 双重永久回归验证闭合，未发现任何修复遗漏或新增回归；全仓 `pnpm check`（含 Rust 870 项 + Vitest 837 项 + Debug 构建）与 `pnpm e2e bots`（12/12）全部退出码 `0`。
+- **合并与发版建议**：
+  - **合入主干**：WP-169 / WP-170 / WP-171 具备合入条件（由合并者统一处理并更新 `docs/STATUS.md`）。
+  - **正式对外发版前**：保持与 §9.6 / §10.6 一致，建议补跑 Windows 真机（重点验证 BUG-07 编译与 NTFS 硬链接/重解析点实测）及真实外部 CLI / 可选 OpenSSH 冒烟后再正式挂签发版。

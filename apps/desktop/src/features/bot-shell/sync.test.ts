@@ -836,4 +836,436 @@ describe("BotShellSyncController anti-leak, coalescing, sleep/wake & error backo
     expect(controller.getDebugState().hasPollTimer).toBe(false);
     expect(controller.getDebugState().hasCoalesceTimer).toBe(false);
   });
+
+  test("WP-170 P2-03 (Scenario A - Astra AUDIT169 multi-bot): exhausted Bot A makes strictly 0 extra botRunGet calls over 60s while Bot B continues active 3s polling and detail sync", async () => {
+    const mockApi = createMockApi({
+      bots: {
+        seedDefault: false,
+        asyncTransitionDelayMs: null,
+        emitAsyncTaskEvents: false,
+      },
+    });
+    const botA = await mockApi.botSave({
+      id: null,
+      expectedRevision: null,
+      name: "Exhausted Bot A",
+      avatar: "bot",
+      purpose: "Verify per-run detail retry exhaustion isolation",
+      rules: "",
+      workspaceId: "ws-braid",
+      coordinator: { key: "coordinator", provider: "agy" },
+      workers: [{ key: "reviewer", provider: "codex" }],
+      limits: {
+        maxWorkers: 2,
+        maxParallel: 1,
+        timeoutMinutes: 15,
+        dailySteps: 20,
+        dailyTokens: null,
+      },
+      enabled: true,
+      archived: false,
+    });
+    const botB = await mockApi.botSave({
+      id: null,
+      expectedRevision: null,
+      name: "Active Polling Bot B",
+      avatar: "bot",
+      purpose: "Keep active 3s polling alive alongside exhausted Bot A",
+      rules: "",
+      workspaceId: "ws-braid",
+      coordinator: { key: "coordinator", provider: "agy" },
+      workers: [{ key: "reviewer", provider: "codex" }],
+      limits: {
+        maxWorkers: 2,
+        maxParallel: 1,
+        timeoutMinutes: 15,
+        dailySteps: 20,
+        dailyTokens: null,
+      },
+      enabled: true,
+      archived: false,
+    });
+
+    const botListSpy = vi.spyOn(mockApi, "botList");
+    useBotsStore.getState().setApi(mockApi);
+    useUiStore.setState({
+      view: "bots",
+      selectedBotId: botA.id,
+      selectedBotRunId: null,
+    });
+
+    const controller = createBotShellSyncController({
+      client: mockApi,
+      pollIntervalMs: BOT_ACTIVE_POLL_INTERVAL_MS,
+    });
+    controller.start();
+    await vi.advanceTimersByTimeAsync(0);
+
+    // Move Bot A to executing, then start Bot B in planning (keeps 3s poll active).
+    const runA = await useBotsStore
+      .getState()
+      .startRun(
+        botA.id,
+        "plan",
+        "[mock:async-plan] [mock:async-exec] [mock:silent-async] Bot A exhaust",
+      );
+    expect(mockApi.advanceAsyncTransitions(runA.id)).toBe(1);
+    await vi.advanceTimersByTimeAsync(BOT_ACTIVE_POLL_INTERVAL_MS);
+    const awaitingA = useBotsStore.getState().runsById[runA.id];
+    await useBotsStore.getState().confirmPlan(
+      runA.id,
+      awaitingA?.revision as number,
+      (awaitingA?.plan?.items ?? []).map((i) => ({
+        id: i.id,
+        title: i.title,
+        targetKey: i.targetKey,
+        prompt: i.prompt,
+      })),
+    );
+    await vi.advanceTimersByTimeAsync(0);
+
+    const runB = await useBotsStore
+      .getState()
+      .startRun(
+        botB.id,
+        "plan",
+        "[mock:async-plan] [mock:silent-async] Bot B active",
+      );
+    await vi.advanceTimersByTimeAsync(0);
+
+    // Fail botRunGet for runA persistently while allowing runB to succeed.
+    const origRunGet = mockApi.botRunGet.bind(mockApi);
+    const runGetSpy = vi
+      .spyOn(mockApi, "botRunGet")
+      .mockImplementation(async (runId) => {
+        if (runId === runA.id) {
+          throw new Error("persistent ipc outage for runA");
+        }
+        return origRunGet(runId);
+      });
+
+    // Bot A finishes to review on backend; Bot B remains planning.
+    expect(mockApi.advanceAsyncTransitions(runA.id)).toBe(1);
+    await vi.advanceTimersByTimeAsync(BOT_ACTIVE_POLL_INTERVAL_MS);
+
+    // Advance 40s so Bot A exhausts all 5 exponential retries (1s+2s+4s+8s+16s = 31s).
+    await vi.advanceTimersByTimeAsync(40_000);
+    expect(useBotsStore.getState().runDetailRetryExhaustedById[runA.id]).toBe(
+      true,
+    );
+    expect(controller.getDebugState().detailRetryExhausted).toBe(true);
+    expect(controller.getDebugState().exhaustedDetailRunIds).toEqual([runA.id]);
+    expect(controller.getDebugState().hasDetailRetryTimer).toBe(false);
+    expect(controller.getDebugState().hasPollTimer).toBe(true);
+
+    const callsForRunA = () =>
+      runGetSpy.mock.calls.filter((call) => call[0] === runA.id).length;
+    const n = callsForRunA();
+    // 1 initial poll attempt + 5 bounded backoff retries = strictly 6 calls!
+    expect(n).toBe(6);
+
+    const botListBefore60s = botListSpy.mock.calls.length;
+
+    // Advance 60 seconds (20 active polls for Bot B): runA MUST receive 0 extra botRunGet calls!
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(botListSpy.mock.calls.length).toBeGreaterThanOrEqual(
+      botListBefore60s + 19,
+    );
+    expect(callsForRunA()).toBe(n);
+
+    // While runA stays exhausted, Bot B advances planning -> awaitingPlan and syncs cleanly!
+    expect(mockApi.advanceAsyncTransitions(runB.id)).toBe(1);
+    await vi.advanceTimersByTimeAsync(BOT_ACTIVE_POLL_INTERVAL_MS);
+    expect(useBotsStore.getState().runsById[runB.id]?.status).toBe(
+      "awaitingPlan",
+    );
+    expect(useBotsStore.getState().runsById[runB.id]?.plan?.items).toHaveLength(
+      2,
+    );
+    // Still strictly 0 extra botRunGet calls for exhausted runA!
+    expect(callsForRunA()).toBe(n);
+
+    controller.dispose();
+  });
+
+  test("WP-170 P2-03 (Scenario B): exhausted Run automatically clears and recovers when summary revision advances or user clicks manual retry", async () => {
+    const mockApi = createMockApi({
+      bots: {
+        seedDefault: false,
+        asyncTransitionDelayMs: null,
+        emitAsyncTaskEvents: false,
+      },
+    });
+    const botA = await mockApi.botSave({
+      id: null,
+      expectedRevision: null,
+      name: "Recoverable Bot A",
+      avatar: "bot",
+      purpose: "Verify fingerprint change & manual recovery",
+      rules: "",
+      workspaceId: "ws-braid",
+      coordinator: { key: "coordinator", provider: "agy" },
+      workers: [{ key: "reviewer", provider: "codex" }],
+      limits: {
+        maxWorkers: 2,
+        maxParallel: 1,
+        timeoutMinutes: 15,
+        dailySteps: 20,
+        dailyTokens: null,
+      },
+      enabled: true,
+      archived: false,
+    });
+    const botB = await mockApi.botSave({
+      id: null,
+      expectedRevision: null,
+      name: "Active Companion Bot B",
+      avatar: "bot",
+      purpose: "Keep polling active",
+      rules: "",
+      workspaceId: "ws-braid",
+      coordinator: { key: "coordinator", provider: "agy" },
+      workers: [{ key: "reviewer", provider: "codex" }],
+      limits: {
+        maxWorkers: 2,
+        maxParallel: 1,
+        timeoutMinutes: 15,
+        dailySteps: 20,
+        dailyTokens: null,
+      },
+      enabled: true,
+      archived: false,
+    });
+
+    useBotsStore.getState().setApi(mockApi);
+    const controller = createBotShellSyncController({
+      client: mockApi,
+      pollIntervalMs: BOT_ACTIVE_POLL_INTERVAL_MS,
+    });
+    controller.start();
+    await vi.advanceTimersByTimeAsync(0);
+
+    // Start Run A -> planning; Run B -> planning.
+    const runA = await useBotsStore
+      .getState()
+      .startRun(
+        botA.id,
+        "plan",
+        "[mock:async-plan] [mock:async-exec] [mock:silent-async] Recover A",
+      );
+    await useBotsStore
+      .getState()
+      .startRun(
+        botB.id,
+        "plan",
+        "[mock:async-plan] [mock:silent-async] Companion B",
+      );
+    await vi.advanceTimersByTimeAsync(0);
+
+    const origRunGet = mockApi.botRunGet.bind(mockApi);
+    let failRunA = true;
+    vi.spyOn(mockApi, "botRunGet").mockImplementation(async (runId) => {
+      if (runId === runA.id && failRunA) {
+        throw new Error("outage on runA");
+      }
+      return origRunGet(runId);
+    });
+
+    // 1. Run A transitions planning -> awaitingPlan while failing -> exhausts retries.
+    expect(mockApi.advanceAsyncTransitions(runA.id)).toBe(1);
+    await vi.advanceTimersByTimeAsync(BOT_ACTIVE_POLL_INTERVAL_MS + 40_000);
+    expect(useBotsStore.getState().runDetailRetryExhaustedById[runA.id]).toBe(
+      true,
+    );
+    expect(useBotsStore.getState().runsById[runA.id]?.status).toBe("planning");
+
+    // Backend advances Run A's revision/status (cancel on backend) and IPC recovers ->
+    // next poll sees new summary fingerprint, auto-clears exhaustion, and syncs Run A!
+    failRunA = false;
+    await mockApi.botRunCancel(runA.id);
+    await vi.advanceTimersByTimeAsync(BOT_ACTIVE_POLL_INTERVAL_MS);
+    expect(useBotsStore.getState().runsById[runA.id]?.status).toBe("cancelled");
+    expect(
+      useBotsStore.getState().runDetailRetryExhaustedById[runA.id],
+    ).toBeUndefined();
+    expect(controller.getDebugState().detailRetryExhausted).toBe(false);
+
+    // 2. Start a second run on Bot A, exhaust retries, then recover via manual loadRunDetail!
+    const runA2 = await useBotsStore
+      .getState()
+      .startRun(
+        botA.id,
+        "plan",
+        "[mock:async-plan] [mock:silent-async] Manual recover A2",
+      );
+    await vi.advanceTimersByTimeAsync(0);
+
+    let failRunA2 = true;
+    vi.mocked(mockApi.botRunGet).mockImplementation(async (runId) => {
+      if (runId === runA2.id && failRunA2) {
+        throw new Error("outage on runA2");
+      }
+      return origRunGet(runId);
+    });
+
+    expect(mockApi.advanceAsyncTransitions(runA2.id)).toBe(1);
+    await vi.advanceTimersByTimeAsync(BOT_ACTIVE_POLL_INTERVAL_MS + 40_000);
+    expect(useBotsStore.getState().runDetailRetryExhaustedById[runA2.id]).toBe(
+      true,
+    );
+
+    // User clicks manual "Retry loading details" -> clears exhaustion and pulls awaitingPlan!
+    failRunA2 = false;
+    await useBotsStore.getState().loadRunDetail(runA2.id);
+    expect(useBotsStore.getState().runsById[runA2.id]?.status).toBe(
+      "awaitingPlan",
+    );
+    expect(
+      useBotsStore.getState().runDetailRetryExhaustedById[runA2.id],
+    ).toBeUndefined();
+    expect(controller.getDebugState().detailRetryExhausted).toBe(false);
+
+    controller.dispose();
+  });
+
+  test("WP-170 P2-03 (Scenario C): two Bots failing simultaneously track independent per-run backoff budgets without cross-exhaustion", async () => {
+    const mockApi = createMockApi({
+      bots: {
+        seedDefault: false,
+        asyncTransitionDelayMs: null,
+        emitAsyncTaskEvents: false,
+      },
+    });
+    const botA = await mockApi.botSave({
+      id: null,
+      expectedRevision: null,
+      name: "Independent Bot A",
+      avatar: "bot",
+      purpose: "Staggered failure A",
+      rules: "",
+      workspaceId: "ws-braid",
+      coordinator: { key: "coordinator", provider: "agy" },
+      workers: [{ key: "reviewer", provider: "codex" }],
+      limits: {
+        maxWorkers: 2,
+        maxParallel: 1,
+        timeoutMinutes: 15,
+        dailySteps: 20,
+        dailyTokens: null,
+      },
+      enabled: true,
+      archived: false,
+    });
+    const botB = await mockApi.botSave({
+      id: null,
+      expectedRevision: null,
+      name: "Independent Bot B",
+      avatar: "bot",
+      purpose: "Staggered failure B",
+      rules: "",
+      workspaceId: "ws-braid",
+      coordinator: { key: "coordinator", provider: "agy" },
+      workers: [{ key: "reviewer", provider: "codex" }],
+      limits: {
+        maxWorkers: 2,
+        maxParallel: 1,
+        timeoutMinutes: 15,
+        dailySteps: 20,
+        dailyTokens: null,
+      },
+      enabled: true,
+      archived: false,
+    });
+
+    useBotsStore.getState().setApi(mockApi);
+    const controller = createBotShellSyncController({
+      client: mockApi,
+      pollIntervalMs: BOT_ACTIVE_POLL_INTERVAL_MS,
+    });
+    controller.start();
+    await vi.advanceTimersByTimeAsync(0);
+
+    const runA = await useBotsStore
+      .getState()
+      .startRun(
+        botA.id,
+        "plan",
+        "[mock:async-plan] [mock:silent-async] Stagger A",
+      );
+    const runB = await useBotsStore
+      .getState()
+      .startRun(
+        botB.id,
+        "plan",
+        "[mock:async-plan] [mock:silent-async] Stagger B",
+      );
+    await vi.advanceTimersByTimeAsync(0);
+
+    const origRunGet = mockApi.botRunGet.bind(mockApi);
+    let failRunB = true;
+    const runGetSpy = vi
+      .spyOn(mockApi, "botRunGet")
+      .mockImplementation(async (runId) => {
+        if (runId === runA.id) {
+          throw new Error("persistent outage A");
+        }
+        if (runId === runB.id && failRunB) {
+          throw new Error("transient outage B");
+        }
+        return origRunGet(runId);
+      });
+
+    // t=0: Run A advances first and enters backoff at poll (+3s).
+    expect(mockApi.advanceAsyncTransitions(runA.id)).toBe(1);
+    await vi.advanceTimersByTimeAsync(BOT_ACTIVE_POLL_INTERVAL_MS);
+
+    // Advance 9s so Run A has completed 3 retries (at +1s, +3s, +7s -> attempts=3).
+    await vi.advanceTimersByTimeAsync(9_000);
+    expect(controller.getDebugState().detailRetryAttemptsByRun[runA.id]).toBe(
+      3,
+    );
+
+    // Now Run B advances and starts failing at its own poll (+3s) with attempts=0!
+    expect(mockApi.advanceAsyncTransitions(runB.id)).toBe(1);
+    await vi.advanceTimersByTimeAsync(BOT_ACTIVE_POLL_INTERVAL_MS);
+
+    // Advance 20s: Run A hits attempts=5 and exhausts (at +15s and +31s from first fail),
+    // while Run B is STILL mid-backoff (NOT exhausted) and keeps its timer active!
+    await vi.advanceTimersByTimeAsync(20_000);
+    expect(useBotsStore.getState().runDetailRetryExhaustedById[runA.id]).toBe(
+      true,
+    );
+    expect(
+      useBotsStore.getState().runDetailRetryExhaustedById[runB.id],
+    ).toBeUndefined();
+    expect(controller.getDebugState().exhaustedDetailRunIds).toEqual([runA.id]);
+    expect(controller.getDebugState().hasDetailRetryTimer).toBe(true);
+    expect(
+      controller.getDebugState().detailRetryAttemptsByRun[runB.id],
+    ).toBeLessThan(5);
+
+    const runACallsAtExhaust = runGetSpy.mock.calls.filter(
+      (c) => c[0] === runA.id,
+    ).length;
+    expect(runACallsAtExhaust).toBe(6);
+
+    // Restore Run B -> Run B recovers cleanly on its own next backoff tick while Run A gets 0 calls!
+    failRunB = false;
+    await vi.advanceTimersByTimeAsync(20_000);
+    expect(useBotsStore.getState().runsById[runB.id]?.status).toBe(
+      "awaitingPlan",
+    );
+    expect(useBotsStore.getState().runDetailRetryExhaustedById[runA.id]).toBe(
+      true,
+    );
+    expect(
+      useBotsStore.getState().runDetailRetryExhaustedById[runB.id],
+    ).toBeUndefined();
+    expect(controller.getDebugState().hasDetailRetryTimer).toBe(false);
+    expect(runGetSpy.mock.calls.filter((c) => c[0] === runA.id).length).toBe(
+      runACallsAtExhaust,
+    );
+
+    controller.dispose();
+  });
 });

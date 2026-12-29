@@ -5050,8 +5050,14 @@ export const en: Record<MessageKey, string> = {
     "Re-check completed, but process exit is still unverified (slot remains held). Open the linked session or inspect the host before confirming stopped.",
   "bots.reconcile.reprobeStillPendingToast":
     "Still unverified after re-check; execution slot remains held.",
+  "bots.reconcile.planRecoveredToast":
+    "Plan recovered and awaiting your review and confirmation (execution slot remains held).",
+  "bots.reconcile.stillActiveToast":
+    "Delegation is still active; execution slot has not been released.",
   "bots.reconcile.reprobeSettledToast":
     "Re-check verified stop and released the execution slot.",
+  "bots.reconcile.confirmedSettledToast":
+    "Settled from persisted results and released the execution slot. You can start a new delegation now.",
   "bots.reconcile.confirmedStoppedToast":
     "Confirmed stopped and released the execution slot. You can start a new delegation now.",
   "bots.reconcile.confirmDialogTitle": "Confirm Stopped & Release Slot?",
@@ -5201,7 +5207,9 @@ export const en: Record<MessageKey, string> = {
   "bots.memory.conflictTitle":
     "External Memory Edit Conflict (Your Draft Is Preserved)",
   "bots.memory.conflictDesc":
-    "The memory file changed since you loaded it. Your draft is preserved—reload the latest saved version to compare before saving.",
+    "The memory file changed while you were editing. Your draft is preserved; regular save and clear are disabled until you load the latest version and choose how to resolve the conflict.",
+  "bots.memory.conflictDescReady":
+    "The latest version from disk is shown below while your draft remains preserved. Regular save and clear stay disabled until you replace your draft with the latest version or explicitly save your draft over it.",
   "bots.memory.conflictReloadKeepDraft": "Load Latest (Keep My Draft)",
   "bots.memory.conflictServerHeading":
     "Latest saved content on disk (rev {revision})",

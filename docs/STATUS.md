@@ -4,11 +4,11 @@
 > 状态：未开始 / 进行中 / 待合并 / 已合并 / 阻塞
 
 ## 当前阶段
-`v0.9.0`（Braid Bots 个人项目助手，**WP-153 – WP-168 已合入本地 `main`，未发版，待真机补验与发布确认**）：在 `v0.8.10` 基础上零冲突合入契约 `v1.66–v1.67` 与迁移 `0009_bots.sql` 全套 Braid Bots 桌面功能、首轮审核 8 项缺陷修复（WP-162A – WP-165）及复审 5 项加固修复（WP-166 – WP-168）（零新增第三方 crate / npm 依赖、既有 `Task`/`Settings`/`Workflow`/远控网关协议不变）：
+`v0.9.0`（Braid Bots 个人项目助手，**WP-153 – WP-171 已合入本地 `main`，未发版，待真机补验与发布确认**）：在 `v0.8.10` 基础上零冲突合入契约 `v1.66–v1.67` 与迁移 `0009_bots.sql` 全套 Braid Bots 桌面功能，以及三轮审核全部 16 项缺陷修复（WP-162A – WP-171，零新增第三方 crate / npm 依赖、既有 `Task`/`Settings`/`Workflow`/远控网关协议不变）：
 - **契约、Mock 与持久化（WP-154 / WP-155 / WP-162A）**：冻结 13 个 `bot_*` 命令（含 `v1.67` 兼容追加 `bot_run_reconcile`）、限额常量、14 份共享 fixture 与支持真实异步流转的可重置内存 Mock；新增 `0009_bots.sql`（`bots`/`bot_runs`/`bot_steps`/`bot_audit`、单活跃槽部分唯一索引、断链历史保留触发器与脱敏审计）及 `Store::bots()` 原子预留事务；
-- **安全记忆、严格计划校验与全链路脱敏（WP-156 / WP-158 / WP-164）**：落地 `<data_dir>/bots/<id>/MEMORY.md` 原子存储（16 KiB UTF-8、Unix 与 Windows `GetFileInformationByHandle` 硬链接/重解析点/`FileIdentity` TOCTOU 校验）、全链路入库前与 IPC 全字段敏感信息脱敏（BUG-02）、严格防重复键计划解析/确认复核、`SessionManager` 预分配 ID 托管首轮（固定 `baseCommit` 独立 Worktree + `Ask`、禁附加目录/`copyFiles`/隐式重试、同任务锁防误停接管回合）；
-- **调度恢复、真实 Tauri 命令与桌面工作区/统一待办（WP-157 / WP-159 / WP-160 / WP-162 / WP-163 / WP-166 / WP-167）**：落地 `BotRunner` 调度服务、启动恢复（接在 `recover_interrupted_tasks` 后）与优雅关停、全部 13 条 Tauri 命令注册，完成并发上限/删任务接管/迟到取消/人工核实全链路加固（`ConfirmStopped` 存活拦截保住 `maxParallel`、优先补结算已到达完成证据、重启/`Reprobe`/`ConfirmStopped` 三路径统一校验 `Plan` 计划 JSON），修复前端异步同步、完整历史分页、高频流式 delta 过滤、终态详情有限次指数退避重试与显式重试条以及记忆版本缓存一致性（保护未保存草稿），提供四页签 `BotsView`、侧栏「我的 Bots」、原会话往返与统一待办 `(taskId, turnId, requestId)` 去重（`Y/A/N` 不误批计划）；
-- **离线 E2E 与升级回退核验（WP-161 / WP-165 / WP-168）**：离线自动化发布门槛 B1–B6、两轮审核全部 13 项缺陷永久回归（`pnpm e2e bots` 9/9、`bots_integration` 13/13、Vitest 828/828、Rust 870/870）与 `0008→0009` 一致备份升级/回退演练全通过（详见 `docs/research/bots-validation.md`）；Windows 真机 `GetFileInformationByHandle` 编译与 NTFS 实测、真实外部 CLI、真实远端 OpenSSH 与 macOS 真机冒烟待发版前补验。
+- **安全记忆、严格计划校验与全链路脱敏（WP-156 / WP-158 / WP-164 / WP-169）**：落地 `<data_dir>/bots/<id>/MEMORY.md` 原子存储（16 KiB UTF-8、Unix 与 Windows `GetFileInformationByHandle` 硬链接/重解析点/`FileIdentity` TOCTOU 校验）、全链路入库前与 IPC 全字段敏感信息脱敏（BUG-02）、记忆外部冲突强保护（禁用普通保存/清空，强制预览后显式二选一防静默覆盖，P1-04）、严格防重复键计划解析/确认复核、`SessionManager` 预分配 ID 托管首轮（固定 `baseCommit` 独立 Worktree + `Ask`、禁附加目录/`copyFiles`/隐式重试、同任务锁防误停接管回合）；
+- **调度恢复、真实 Tauri 命令与桌面工作区/统一待办（WP-157 / WP-159 / WP-160 / WP-162 / WP-163 / WP-166 / WP-167 / WP-170）**：落地 `BotRunner` 调度服务、启动恢复（接在 `recover_interrupted_tasks` 后）与优雅关停、全部 13 条 Tauri 命令注册，完成并发上限/删任务接管/迟到取消/人工核实全链路加固（`ConfirmStopped` 存活拦截保住 `maxParallel`、优先补结算已到达完成证据、重启/`Reprobe`/`ConfirmStopped` 三路径统一校验 `Plan` 计划 JSON），修复前端异步同步、完整历史分页、高频流式 delta 过滤、按 Run 独立隔离的 5 步指数退避详情重试（多 Bot 互不串联、耗尽零多余请求，P2-03）、`BotReconcileBanner` 状态精确提示（`awaitingPlan` 明确占槽，P2-04）以及记忆版本缓存一致性，提供四页签 `BotsView`、侧栏「我的 Bots」、原会话往返与统一待办 `(taskId, turnId, requestId)` 去重（`Y/A/N` 不误批计划）；
+- **离线 E2E 与升级回退核验（WP-161 / WP-165 / WP-168 / WP-171）**：离线自动化发布门槛 B1–B6、三轮审核全部 16 项缺陷永久回归（`pnpm e2e bots` 12/12、`bots_integration` 13/13、Vitest 837/837、Rust 870/870）与 `0008→0009` 一致备份升级/回退演练全通过（详见 `docs/research/bots-validation.md`）；Windows 真机 `GetFileInformationByHandle` 编译与 NTFS 实测、真实外部 CLI、真实远端 OpenSSH 与 macOS 真机冒烟待发版前补验。
 
 `v0.8.10` 已发布：修复正式安装包中 Tauri 2 自动追加 `script-src` `.js` SHA-256 哈希导致第 3 层皮肤沙箱（珊瑚水族馆 3.0.0 鱼群/水母/波纹）与 HTML 产物 `srcdoc` 内联脚本被拦截的问题（零契约变更、零数据库迁移）：
 - **正式版 CSP 放行 `srcdoc` 沙箱内联脚本**：在 `apps/desktop/src-tauri/tauri.conf.json` 配置 `dangerousDisableAssetCspModification: ["script-src"]` 并移除 `frame-src` 中无效的 `http://[::1]:*` 源表达式，新增 Rust 单测与 Playwright CSP 回归；
@@ -264,6 +264,9 @@ SP-01 结论已同步：ADR-001 改为默认共享进程池；WP-12、WP-13 任�
 | WP-166 | 人工释放存活检查、完成证据保护与计划模式恢复加固 | v0.9.0-Recheck-W1 | 已合并 | wp/166-bot-reconcile-hardening | 零契约变更：修复 P1-01（`ConfirmStopped` 拒放仍存活的本地托管回合保住 `maxParallel`）、P1-02（`ConfirmStopped` 优先结算已到达的持久化完成结果不覆写为 `Interrupted`）与 P1-03（重启/`Reprobe`/`ConfirmStopped` 三路径统一执行未截断 `Plan` 计划校验） |
 | WP-167 | 终态详情异常退避重试与记忆版本缓存一致性修复 | v0.9.0-Recheck-W1 | 已合并 | wp/167-bot-ui-resilience | 纯前端、零契约变更：修复 P2-01（独立 5 步指数退避 `1s→16s` 详情重试、不复活活动轮询、耗尽展示 `bot-run-stale-detail-banner` 与手动重试按钮）与 P2-02（统一权威 `memoryRevision` 来源并在冲突刷新时同步缓存且 100% 保留未保存记忆草稿） |
 | WP-168 | 复审 5 项缺陷永久集成回归与验证报告更新 | v0.9.0-Recheck-W2 | 已合并 | wp/168-bot-recheck-regression | 固化 P1-01～P2-02 永久回归（`pnpm e2e bots` 9/9、2 张新截图、`bots_integration` 13/13 + 1 `#[ignore]`、`bot_runner_recovery` 12/12 + 1 `#[ignore]`、Vitest 828/828、Rust 870/870）并更新 `docs/research/bots-validation.md` 第 10 节 |
+| WP-169 | 记忆冲突保护与显式覆盖确认 | v0.9.0-Polish-1 | 已合并 | wp/169-bot-memory-conflict-guard | 纯前端、零契约变更：修复 P1-04（Store 记录草稿基准版本并强拦截冲突态普通保存与未预览盲覆盖；记忆页冲突态禁用普通保存/清空并立刻展示 V3 预览与显式二选一按钮） |
+| WP-170 | 多 Bot 详情重试隔离与合法计划恢复状态提示修正 | v0.9.0-Polish-2 | 已合并 | wp/170-bot-retry-isolation-reconcile-toast | 纯前端、零契约变更：修复 P2-03（按 `runId` 与摘要指纹独立隔离退避重试，Bot A 耗尽后在 Bot B 轮询 60s 内增量严格为 0）与 P2-04（`BotReconcileBanner` 按返回状态分支提示，`awaitingPlan` 明确占槽不误报释放） |
+| WP-171 | 第三轮复审 3 项前端缺陷永久 E2E 回归与报告更新 | v0.9.0-Polish-3 | 已合并 | wp/171-bot-final-regression | 固化 P1-04 / P2-03 / P2-04 浏览器级永久回归（`pnpm e2e bots` 12/12、2 张新截图、Vitest 837/837、Rust 870/870）并更新 `docs/research/bots-validation.md` 第 11 节 |
 
 ## Backlog
 （联调中发现、暂不处理的问题）
