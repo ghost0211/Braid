@@ -4,6 +4,7 @@ import {
   type BotRun,
   type BotRunId,
   type BotRunMode,
+  type BotRunSummary,
   type BotSummary,
   type ProviderInfo,
   type TaskId,
@@ -30,6 +31,7 @@ import {
 } from "../../components/ui";
 import { formatDateTime, formatNumber, useI18n, useT } from "../../i18n";
 import {
+  type BotActionError,
   EMPTY_COMPOSER_DRAFT,
   isBotRunActiveStatus,
   useBotsStore,
@@ -37,6 +39,7 @@ import {
 } from "../../stores/bots";
 import { BotRunStatusBadge, BotVerificationBadge } from "./BotAvatarIcon";
 import { BotPlanConfirmCard } from "./BotPlanConfirmCard";
+import { BotReconcileBanner } from "./BotReconcileBanner";
 import { BotStepList } from "./BotStepList";
 import {
   collectRecipientClis,
@@ -50,10 +53,13 @@ import {
   usageCompletenessLabelKey,
 } from "./helpers";
 
+const MAX_CONCURRENT_RUN_DETAIL_LOADS = 4;
+
 export interface BotChatTabProps {
   profile: BotProfile;
   summary?: BotSummary;
   selectedRunId: BotRunId | null;
+  onSelectRun?: (runId: BotRunId | null) => void;
   providers?: readonly ProviderInfo[];
   onOpenTask: (taskId: TaskId) => void;
   onSendExcerptToMemory: (excerpt: string) => void;
@@ -178,13 +184,7 @@ function BotDelegationCard({
       )}
 
       {run.status === "reconciling" && (
-        <div className="bots-banner" data-tone="danger" role="alert">
-          <ShieldAlert size={14} aria-hidden="true" />
-          <div className="bots-banner-body">
-            <strong>{t("bots.chat.reconcilingTitle")}</strong>
-            <span>{t("bots.chat.reconcilingDesc")}</span>
-          </div>
-        </div>
+        <BotReconcileBanner run={run} onOpenTask={onOpenTask} />
       )}
 
       {run.rawPlanOutput && (
@@ -424,11 +424,100 @@ function BotDelegationCard({
   );
 }
 
+function BotDelegationSummaryPlaceholder({
+  runSummary,
+  selected,
+  loading,
+  error,
+  onRetry,
+}: {
+  runSummary: BotRunSummary;
+  selected: boolean;
+  loading: boolean;
+  error: BotActionError | null;
+  onRetry: () => void;
+}) {
+  const { locale, t } = useI18n();
+  return (
+    <article
+      className="bots-run-card bots-run-card--placeholder"
+      data-run-id={runSummary.id}
+      data-selected={selected || undefined}
+      data-run-status={runSummary.status}
+      data-placeholder="true"
+    >
+      <header className="bots-run-card-head">
+        <div className="bots-run-card-head-left">
+          <BotRunStatusBadge status={runSummary.status} />
+          <span className="bots-mini-tag" data-tone="neutral">
+            {t(modeLabelKey(runSummary.mode))}
+          </span>
+          <span className="bots-mono bots-muted">
+            {t("bots.chat.revisionTag", { revision: runSummary.revision })}
+          </span>
+        </div>
+        <div className="bots-run-card-head-right">
+          <span className="bots-muted bots-run-time">
+            {formatDateTime(
+              runSummary.createdAt,
+              {
+                month: "short",
+                day: "numeric",
+                hour: "2-digit",
+                minute: "2-digit",
+                hourCycle: "h23",
+              },
+              locale,
+            )}
+          </span>
+        </div>
+      </header>
+
+      <div className="bots-run-goal" data-selection-zone="true">
+        <p>{runSummary.goalPreview}</p>
+      </div>
+
+      <div className="bots-run-placeholder-meta">
+        <span>
+          {t("bots.runs.stepsCount", {
+            done: runSummary.completedStepCount,
+            total: runSummary.stepCount,
+          })}
+        </span>
+        <BotVerificationBadge status={runSummary.verificationStatus} />
+      </div>
+
+      {error ? (
+        <div className="bots-banner" data-tone="danger" role="alert">
+          <AlertTriangle size={14} aria-hidden="true" />
+          <div className="bots-banner-body">
+            <span>{formatBotActionError(error, t)}</span>
+            <Button type="button" variant="default" onClick={onRetry}>
+              <RefreshCw size={12} aria-hidden="true" />
+              <span>{t("common.retry")}</span>
+            </Button>
+          </div>
+        </div>
+      ) : (
+        <div className="bots-run-placeholder-status" role="status">
+          <RefreshCw
+            size={12}
+            className={loading ? "bots-spin-icon" : undefined}
+            aria-hidden="true"
+          />
+          <span>{t("bots.chat.loadingRunDetail")}</span>
+        </div>
+      )}
+    </article>
+  );
+}
+
 /** Chat (Delegation) tab: per-delegation feed + isolated per-Bot composer with risk disclosure. */
 export function BotChatTab({
   profile,
   summary,
   selectedRunId,
+  onSelectRun,
   providers,
   onOpenTask,
   onSendExcerptToMemory,
@@ -437,6 +526,7 @@ export function BotChatTab({
   const page = useBotsStore((state) => state.runsPagesByBot[profile.id]);
   const runsById = useBotsStore((state) => state.runsById);
   const runLoadingById = useBotsStore((state) => state.runLoadingById);
+  const runErrorById = useBotsStore((state) => state.runErrorById);
   const draft = useBotsStore(
     (state) => state.draftsByBot[profile.id] ?? EMPTY_COMPOSER_DRAFT,
   );
@@ -448,12 +538,28 @@ export function BotChatTab({
   const loadBotDetail = useBotsStore((state) => state.loadBotDetail);
   const refreshSummaries = useBotsStore((state) => state.refreshSummaries);
 
-  const runSummaries = page?.items ?? [];
+  const runSummaries = useMemo(() => {
+    const base = page?.items ?? [];
+    const cur = summary?.currentRun;
+    if (!cur || cur.botId !== profile.id) {
+      return base;
+    }
+    const existingIdx = base.findIndex((item) => item.id === cur.id);
+    if (existingIdx >= 0) {
+      if (cur.revision >= base[existingIdx].revision) {
+        const next = base.slice();
+        next[existingIdx] = cur;
+        return next;
+      }
+      return base;
+    }
+    return [cur, ...base];
+  }, [page?.items, summary?.currentRun, profile.id]);
 
-  // Load full details for recent delegations and any deep-linked selectedRunId.
+  // Load full details for ALL paginated runs (no hardcoded slice cap) plus any deep-linked selectedRunId.
   const targetDetailIds = useMemo(() => {
     const ids = new Set<BotRunId>();
-    for (const item of runSummaries.slice(0, 6)) {
+    for (const item of runSummaries) {
       ids.add(item.id);
     }
     if (selectedRunId) {
@@ -468,28 +574,70 @@ export function BotChatTab({
   }, [runSummaries, selectedRunId, runsById, profile.id]);
 
   useEffect(() => {
+    let activeCount = 0;
     for (const id of targetDetailIds) {
-      if (!runsById[id] && !runLoadingById[id]) {
+      if (runLoadingById[id]) activeCount += 1;
+    }
+    if (activeCount >= MAX_CONCURRENT_RUN_DETAIL_LOADS) return;
+
+    let remainingSlots = MAX_CONCURRENT_RUN_DETAIL_LOADS - activeCount;
+    for (const id of targetDetailIds) {
+      if (remainingSlots <= 0) break;
+      if (!runsById[id] && !runLoadingById[id] && !runErrorById[id]) {
+        remainingSlots -= 1;
         void loadRunDetail(id).catch(() => undefined);
       }
     }
-  }, [targetDetailIds, runsById, runLoadingById, loadRunDetail]);
+  }, [targetDetailIds, runsById, runLoadingById, runErrorById, loadRunDetail]);
 
   // Display runs in chronological order (oldest -> newest) so the newest delegation sits above the composer.
-  const orderedRuns = useMemo(() => {
-    const resolved: BotRun[] = [];
+  // Runs whose full detail has not loaded yet render a lightweight summary/loading placeholder card.
+  const orderedFeedEntries = useMemo(() => {
+    type FeedEntry =
+      | { kind: "full"; id: BotRunId; createdAt: number; run: BotRun }
+      | {
+          kind: "summary";
+          id: BotRunId;
+          createdAt: number;
+          runSummary: BotRunSummary;
+        };
+
+    const entries: FeedEntry[] = [];
+    const seen = new Set<BotRunId>();
     for (const item of runSummaries) {
+      if (seen.has(item.id)) continue;
+      seen.add(item.id);
       const full = runsById[item.id];
-      if (full) resolved.push(full);
+      if (full) {
+        entries.push({
+          kind: "full",
+          id: full.id,
+          createdAt: full.createdAt,
+          run: full,
+        });
+      } else {
+        entries.push({
+          kind: "summary",
+          id: item.id,
+          createdAt: item.createdAt,
+          runSummary: item,
+        });
+      }
     }
     if (
       selectedRunId &&
       runsById[selectedRunId]?.botId === profile.id &&
-      !resolved.some((r) => r.id === selectedRunId)
+      !seen.has(selectedRunId)
     ) {
-      resolved.push(runsById[selectedRunId] as BotRun);
+      const selectedFull = runsById[selectedRunId] as BotRun;
+      entries.push({
+        kind: "full",
+        id: selectedFull.id,
+        createdAt: selectedFull.createdAt,
+        run: selectedFull,
+      });
     }
-    return resolved.sort((a, b) =>
+    return entries.sort((a, b) =>
       a.createdAt !== b.createdAt
         ? a.createdAt - b.createdAt
         : a.id.localeCompare(b.id),
@@ -497,14 +645,17 @@ export function BotChatTab({
   }, [runSummaries, runsById, selectedRunId, profile.id]);
 
   const hasActiveRun = useMemo(() => {
-    if (
-      summary?.currentRun &&
-      isBotRunActiveStatus(summary.currentRun.status)
-    ) {
-      return true;
+    if (summary) {
+      return Boolean(
+        summary.currentRun && isBotRunActiveStatus(summary.currentRun.status),
+      );
     }
-    return orderedRuns.some((r) => isBotRunActiveStatus(r.status));
-  }, [summary, orderedRuns]);
+    return orderedFeedEntries.some((entry) =>
+      entry.kind === "full"
+        ? isBotRunActiveStatus(entry.run.status)
+        : isBotRunActiveStatus(entry.runSummary.status),
+    );
+  }, [summary, orderedFeedEntries]);
 
   const blockedReason = profile.workspaceMissing
     ? t("bots.chat.blockedMissingWorkspace")
@@ -541,7 +692,8 @@ export function BotChatTab({
     const trimmed = draft.goal.trim();
     if (!trimmed) return;
     try {
-      await startRun(profile.id, draft.mode, draft.goal);
+      const created = await startRun(profile.id, draft.mode, draft.goal);
+      onSelectRun?.(created.id);
     } catch {
       // Preserved in store draft.error along with draft.goal & draft.pendingRequestId
     }
@@ -578,7 +730,7 @@ export function BotChatTab({
             </div>
           )}
 
-          {orderedRuns.length === 0 ? (
+          {orderedFeedEntries.length === 0 ? (
             <EmptyState
               icon={<MessageSquareText size={26} aria-hidden="true" />}
               title={t("bots.chat.emptyTitle")}
@@ -586,20 +738,33 @@ export function BotChatTab({
               <p className="bots-empty-desc">{t("bots.chat.emptyDesc")}</p>
             </EmptyState>
           ) : (
-            orderedRuns.map((run) => (
-              <BotDelegationCard
-                key={run.id}
-                profile={profile}
-                summary={summary}
-                run={run}
-                selected={run.id === selectedRunId}
-                providers={providers}
-                onOpenTask={onOpenTask}
-                onSendExcerptToMemory={onSendExcerptToMemory}
-                onReopenInComposer={handleReopenInComposer}
-                canSendToMemory={canSendToMemory}
-              />
-            ))
+            orderedFeedEntries.map((entry) =>
+              entry.kind === "full" ? (
+                <BotDelegationCard
+                  key={entry.id}
+                  profile={profile}
+                  summary={summary}
+                  run={entry.run}
+                  selected={entry.id === selectedRunId}
+                  providers={providers}
+                  onOpenTask={onOpenTask}
+                  onSendExcerptToMemory={onSendExcerptToMemory}
+                  onReopenInComposer={handleReopenInComposer}
+                  canSendToMemory={canSendToMemory}
+                />
+              ) : (
+                <BotDelegationSummaryPlaceholder
+                  key={entry.id}
+                  runSummary={entry.runSummary}
+                  selected={entry.id === selectedRunId}
+                  loading={Boolean(runLoadingById[entry.id])}
+                  error={runErrorById[entry.id] ?? null}
+                  onRetry={() =>
+                    void loadRunDetail(entry.id).catch(() => undefined)
+                  }
+                />
+              ),
+            )
           )}
         </div>
       </ScrollArea>

@@ -185,37 +185,21 @@ export function BotsView({
   }, [effectiveRunId, runsById, loadRunDetail]);
 
   // 3-second active-run polling fallback; stops completely when idle.
+  // `refreshSummaries` automatically reconciles stale/active/selected run details.
   useEffect(() => {
     if (!enableAutoPolling || !hasActiveRuns) return;
     const timer = window.setInterval(() => {
       void refreshSummaries().catch(() => undefined);
-      if (effectiveRunId) {
-        const current = useBotsStore.getState().runsById[effectiveRunId];
-        if (current && isBotRunActiveStatus(current.status)) {
-          void loadRunDetail(effectiveRunId).catch(() => undefined);
-        }
-      }
     }, BOT_ACTIVE_POLL_INTERVAL_MS);
     return () => window.clearInterval(timer);
-  }, [
-    enableAutoPolling,
-    hasActiveRuns,
-    effectiveRunId,
-    refreshSummaries,
-    loadRunDetail,
-  ]);
+  }, [enableAutoPolling, hasActiveRuns, refreshSummaries]);
 
-  // Deduplicated refresh when window regains focus or visibility.
+  // Deduplicated refresh when window regains focus or visibility (when standalone).
   useEffect(() => {
+    if (!enableAutoPolling) return;
     const handleResume = () => {
       if (document.visibilityState === "hidden") return;
       void refreshSummaries().catch(() => undefined);
-      if (effectiveRunId) {
-        const current = useBotsStore.getState().runsById[effectiveRunId];
-        if (current && isBotRunActiveStatus(current.status)) {
-          void loadRunDetail(effectiveRunId).catch(() => undefined);
-        }
-      }
     };
     window.addEventListener("focus", handleResume);
     document.addEventListener("visibilitychange", handleResume);
@@ -223,7 +207,7 @@ export function BotsView({
       window.removeEventListener("focus", handleResume);
       document.removeEventListener("visibilitychange", handleResume);
     };
-  }, [effectiveRunId, refreshSummaries, loadRunDetail]);
+  }, [enableAutoPolling, refreshSummaries]);
 
   const selectedSummary = useMemo(
     () => summaries.find((item) => item.id === effectiveBotId),
@@ -540,6 +524,7 @@ export function BotsView({
                     profile={selectedProfile}
                     summary={selectedSummary}
                     selectedRunId={effectiveRunId}
+                    onSelectRun={handleSelectRun}
                     providers={providers}
                     onOpenTask={onOpenTask}
                     onSendExcerptToMemory={handleSendExcerptToMemory}

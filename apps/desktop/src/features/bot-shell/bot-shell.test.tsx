@@ -18,6 +18,7 @@ import {
 } from "../../app/commands";
 import { ToastViewport, TooltipProvider } from "../../components/ui";
 import { api } from "../../lib/ipc";
+import { createMockApi } from "../../lib/ipc/mock";
 import { createSeedState } from "../../lib/ipc/mock/seed";
 import { useApprovalsStore } from "../../stores/approvals";
 import { useAttentionPrefsStore } from "../../stores/attention-prefs";
@@ -34,8 +35,10 @@ import {
 } from "../../stores/workspaces";
 import { ApprovalBadge, ApprovalInbox } from "../approvals";
 import { Sidebar } from "../sidebar";
+import { BotWorkspaceHost } from "./BotWorkspaceHost";
 import { openTaskFromBotRun } from "./navigation";
 import { BOTS_SIDEBAR_GROUP_ID } from "./SidebarBotsSection";
+import { createBotShellSyncController } from "./sync";
 
 async function readLocalText(relativePath: string): Promise<string> {
   const modName = "node:fs";
@@ -752,5 +755,129 @@ describe("WP-160 AppShell mounting, commands, bidirectional jump & missing Task 
     fireEvent.click(inboxBtn);
     const inbox = await screen.findByRole("region", { name: "审批收件箱" });
     expect(within(inbox).getByText("运行普通命令：pnpm lint")).toBeTruthy();
+  });
+
+  test("BUG-01 host integration: BotWorkspaceHost syncs selectedBotRunId on startRun, renders async plan without events, and syncs terminal state after switching away and back", async () => {
+    const mock = createMockApi({
+      bots: {
+        seedDefault: false,
+        asyncTransitionDelayMs: null,
+        emitAsyncTaskEvents: false,
+      },
+    });
+    const workspaces = await mock.workspaceList();
+    const providers = await mock.providerList();
+    const bot = await mock.botSave({
+      id: null,
+      expectedRevision: null,
+      name: "主机同步检查员",
+      avatar: "clipboardCheck",
+      purpose: "Verify BotWorkspaceHost + sync controller end-to-end",
+      rules: "",
+      workspaceId: "ws-braid",
+      coordinator: { key: "coordinator", provider: "agy" },
+      workers: [{ key: "reviewer", provider: "codex" }],
+      limits: {
+        maxWorkers: 2,
+        maxParallel: 1,
+        timeoutMinutes: 15,
+        dailySteps: 20,
+        dailyTokens: null,
+      },
+      enabled: true,
+      archived: false,
+    });
+
+    useWorkspacesStore.setState({ workspaces });
+    useProvidersStore.setState({ providers });
+    useBotsStore.getState().setApi(mock);
+    useUiStore.setState({
+      view: "bots",
+      selectedBotId: bot.id,
+      selectedBotRunId: null,
+      selectedBotTab: "chat",
+    });
+
+    const controller = createBotShellSyncController({
+      client: mock,
+      pollIntervalMs: 40,
+      eventCoalesceMs: 15,
+    });
+    controller.start();
+
+    const { rerender } = render(
+      <TooltipProvider>
+        <BotWorkspaceHost />
+        <ToastViewport />
+      </TooltipProvider>,
+    );
+
+    await screen.findByRole("heading", { level: 1, name: "主机同步检查员" });
+    expect(useUiStore.getState().selectedBotRunId).toBeNull();
+
+    // Start async split-plan delegation -> ui.selectedBotRunId immediately synchronizes!
+    fireEvent.click(screen.getByRole("button", { name: "拆分任务" }));
+    fireEvent.change(screen.getByLabelText("委托目标"), {
+      target: {
+        value:
+          "[mock:async-plan] [mock:async-exec] [mock:silent-async] 主机联调",
+      },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "发起委托" }));
+
+    await waitFor(() => {
+      expect(useUiStore.getState().selectedBotRunId).not.toBeNull();
+    });
+    const runId = useUiStore.getState().selectedBotRunId as string;
+    expect(useBotsStore.getState().selectedRunId).toBe(runId);
+
+    // Advance async transition -> .bots-plan-card renders automatically!
+    act(() => {
+      expect(mock.advanceAsyncTransitions(runId)).toBe(1);
+    });
+    await waitFor(() => {
+      expect(document.querySelector(".bots-plan-card")).not.toBeNull();
+    });
+
+    // Confirm plan -> navigate away to main view (unmounting BotWorkspaceHost) while executing!
+    fireEvent.click(screen.getByRole("button", { name: /确认并派发/ }));
+    await waitFor(() => {
+      expect(useBotsStore.getState().runsById[runId]?.status).toBe("executing");
+    });
+
+    act(() => {
+      useUiStore.getState().setView("main");
+    });
+    rerender(
+      <TooltipProvider>
+        <div data-testid="other-view">Main View</div>
+        <ToastViewport />
+      </TooltipProvider>,
+    );
+
+    // Run settles to review while user is away -> background sync updates cache and stops polling!
+    act(() => {
+      expect(mock.advanceAsyncTransitions(runId)).toBe(1);
+    });
+    await waitFor(() => {
+      expect(useBotsStore.getState().runsById[runId]?.status).toBe("review");
+      expect(controller.getDebugState().hasPollTimer).toBe(false);
+    });
+
+    // Switch back to Bots workspace -> completed review result renders immediately!
+    act(() => {
+      useUiStore.getState().openBots(bot.id, runId, "chat");
+    });
+    rerender(
+      <TooltipProvider>
+        <BotWorkspaceHost />
+        <ToastViewport />
+      </TooltipProvider>,
+    );
+    expect(
+      await screen.findByRole("button", { name: "标记已验收" }),
+    ).toBeTruthy();
+
+    controller.dispose();
   });
 });
