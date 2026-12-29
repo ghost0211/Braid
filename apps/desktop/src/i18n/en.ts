@@ -5024,6 +5024,7 @@ export const en: Record<MessageKey, string> = {
   "bots.chat.goalTooLong":
     "Goal is {used} bytes, exceeding the {max}-byte UTF-8 limit. Shorten it before sending.",
   "bots.chat.loadEarlier": "Load earlier delegations",
+  "bots.chat.loadingRunDetail": "Loading delegation details…",
   "bots.chat.reopenInComposer": "Reopen in Composer",
   "bots.chat.reopenedToast":
     "Copied goal into the composer. Review and start a fresh delegation.",
@@ -5038,6 +5039,29 @@ export const en: Record<MessageKey, string> = {
   "bots.chat.reconcilingTitle": "Stop or Recovery Unverified (Slot Held)",
   "bots.chat.reconcilingDesc":
     "Could not verify that the process or remote session stopped. Braid will not falsely report stopped or auto-retry—inspect linked tasks and worktrees manually.",
+  "bots.reconcile.reprobeButton": "Re-check Status",
+  "bots.reconcile.reprobing": "Checking…",
+  "bots.reconcile.openSessionButton": "Open Session",
+  "bots.reconcile.noLinkedSession":
+    "No linked session available to open. Inspect worktrees and remote processes manually.",
+  "bots.reconcile.confirmStoppedButton": "Confirm Stopped & Release Slot",
+  "bots.reconcile.confirmingStopped": "Releasing slot…",
+  "bots.reconcile.reprobeStillPending":
+    "Re-check completed, but process exit is still unverified (slot remains held). Open the linked session or inspect the host before confirming stopped.",
+  "bots.reconcile.reprobeStillPendingToast":
+    "Still unverified after re-check; execution slot remains held.",
+  "bots.reconcile.reprobeSettledToast":
+    "Re-check verified stop and released the execution slot.",
+  "bots.reconcile.confirmedStoppedToast":
+    "Confirmed stopped and released the execution slot. You can start a new delegation now.",
+  "bots.reconcile.confirmDialogTitle": "Confirm Stopped & Release Slot?",
+  "bots.reconcile.confirmDialogDesc":
+    "This exits the unverified slot-holding state, preserves completed steps and evidence, and marks unverified steps as interrupted.",
+  "bots.reconcile.confirmDialogWarning":
+    "Please confirm that the remote SSH host or child process has already stopped. This action only marks the delegation as interrupted/partial inside Braid and releases the execution slot—it will NOT terminate orphan remote processes and will NOT automatically clean up isolated Git worktrees.",
+  "bots.reconcile.confirmDialogWorktreesLabel":
+    "Related isolated worktrees (not auto-cleaned; inspect manually):",
+  "bots.reconcile.confirmDialogAction": "Confirm & Release Slot",
   "bots.chat.acceptRun": "Accept Result",
   "bots.chat.accepting": "Accepting…",
   "bots.chat.acceptedRecord": "Explicitly accepted by user at {time}",

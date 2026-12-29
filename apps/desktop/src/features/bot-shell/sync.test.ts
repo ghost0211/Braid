@@ -1,7 +1,14 @@
-import type { BotSummary, Task, TaskEventEnvelope } from "@braid/protocol-ts";
+import type {
+  BotRun,
+  BotSummary,
+  Task,
+  TaskEvent,
+  TaskEventEnvelope,
+} from "@braid/protocol-ts";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { createMockApi } from "../../lib/ipc/mock";
 import { BOT_ACTIVE_POLL_INTERVAL_MS, useBotsStore } from "../../stores/bots";
+import { useUiStore } from "../../stores/ui";
 import { createBotShellSyncController } from "./sync";
 
 function makeSummary(
@@ -339,5 +346,218 @@ describe("BotShellSyncController anti-leak, coalescing, sleep/wake & error backo
     expect(controller.getDebugState().disposed).toBe(true);
     expect(controller.getDebugState().hasPollTimer).toBe(false);
     expect(controller.getDebugState().hasCoalesceTimer).toBe(false);
+  });
+
+  test("BUG-08c: ignores 50 high-frequency streaming delta events (0 botList calls) and refreshes only on milestone events or task status transitions", async () => {
+    const mockApi = createMockApi({ bots: { seedDefault: false } });
+    const eventListeners = new Set<(env: TaskEventEnvelope) => void>();
+    const updateListeners = new Set<(task: Task) => void>();
+
+    const stubClient = {
+      onTaskEvent: (cb: (env: TaskEventEnvelope) => void) => {
+        eventListeners.add(cb);
+        return () => {
+          eventListeners.delete(cb);
+        };
+      },
+      onTaskUpdated: (cb: (task: Task) => void) => {
+        updateListeners.add(cb);
+        return () => {
+          updateListeners.delete(cb);
+        };
+      },
+    };
+
+    const botListSpy = vi
+      .spyOn(mockApi, "botList")
+      .mockResolvedValue([makeSummary("executing", ["task-bot-sync-1"])]);
+
+    useBotsStore.getState().setApi(mockApi);
+
+    const controller = createBotShellSyncController({
+      client: stubClient,
+      pollIntervalMs: BOT_ACTIVE_POLL_INTERVAL_MS,
+      eventCoalesceMs: 80,
+    });
+    controller.start();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(botListSpy).toHaveBeenCalledTimes(1);
+    botListSpy.mockClear();
+
+    // Send 50 consecutive streaming delta events -> ZERO botList calls!
+    const deltaTypes = [
+      "agentMessageDelta",
+      "messageDelta",
+      "thinkingDelta",
+      "reasoningDelta",
+      "toolOutputDelta",
+      "rawChunk",
+    ] as const;
+    for (let i = 1; i <= 50; i += 1) {
+      const eventType = deltaTypes[(i - 1) % deltaTypes.length];
+      for (const cb of eventListeners) {
+        cb({
+          taskId: "task-bot-sync-1",
+          seq: i,
+          ts: Date.now(),
+          turnId: "turn-stream",
+          event: {
+            type: eventType,
+            itemId: "m-stream",
+            text: `delta-${i}`,
+          } as unknown as TaskEvent,
+        });
+      }
+    }
+
+    // Advance below the 3s fallback poll window -> strictly 0 event-driven refreshes!
+    await vi.advanceTimersByTimeAsync(2_500);
+    expect(botListSpy).toHaveBeenCalledTimes(0);
+
+    // Milestone event: permissionRequested -> triggers 1 coalesced refresh.
+    for (const cb of eventListeners) {
+      cb({
+        taskId: "task-bot-sync-1",
+        seq: 51,
+        ts: Date.now(),
+        turnId: "turn-stream",
+        event: {
+          type: "permissionRequested",
+          requestId: "perm-1",
+          itemId: "item-1",
+          title: "Run test",
+          detail: null,
+          options: [],
+        },
+      });
+    }
+    await vi.advanceTimersByTimeAsync(80);
+    expect(botListSpy).toHaveBeenCalledTimes(1);
+
+    // Milestone event: turnCompleted -> triggers 1 coalesced refresh.
+    for (const cb of eventListeners) {
+      cb({
+        taskId: "task-bot-sync-1",
+        seq: 52,
+        ts: Date.now(),
+        turnId: "turn-stream",
+        event: {
+          type: "turnCompleted",
+          turnId: "turn-stream",
+          stopReason: "endTurn",
+          usage: null,
+          durationMs: 100,
+        },
+      });
+    }
+    await vi.advanceTimersByTimeAsync(80);
+    expect(botListSpy).toHaveBeenCalledTimes(2);
+
+    controller.dispose();
+  });
+
+  test("BUG-01 & BUG-08b: arms polling immediately on startRun without selectedBotRunId, syncs async plan & cross-page terminal state, and stops polling cleanly when settled", async () => {
+    const mockApi = createMockApi({
+      bots: {
+        seedDefault: false,
+        asyncTransitionDelayMs: null,
+        emitAsyncTaskEvents: false,
+      },
+    });
+    const bot = await mockApi.botSave({
+      id: null,
+      expectedRevision: null,
+      name: "Silent Poll Bot",
+      avatar: "bot",
+      purpose: "Verify silent polling sync",
+      rules: "",
+      workspaceId: "ws-braid",
+      coordinator: { key: "coordinator", provider: "agy" },
+      workers: [{ key: "reviewer", provider: "codex" }],
+      limits: {
+        maxWorkers: 2,
+        maxParallel: 1,
+        timeoutMinutes: 15,
+        dailySteps: 20,
+        dailyTokens: null,
+      },
+      enabled: true,
+      archived: false,
+    });
+
+    const botListSpy = vi.spyOn(mockApi, "botList");
+    useBotsStore.getState().setApi(mockApi);
+    useUiStore.setState({
+      view: "bots",
+      selectedBotId: bot.id,
+      selectedBotRunId: null,
+    });
+
+    const controller = createBotShellSyncController({
+      client: mockApi,
+      pollIntervalMs: BOT_ACTIVE_POLL_INTERVAL_MS,
+    });
+    controller.start();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(controller.getDebugState().hasPollTimer).toBe(false);
+
+    // Start silent async plan while ui.selectedBotRunId is null.
+    const started = await useBotsStore
+      .getState()
+      .startRun(
+        bot.id,
+        "plan",
+        "[mock:async-plan] [mock:async-exec] [mock:silent-async] Silent poll repro",
+      );
+    expect(started.status).toBe("planning");
+    // Store update immediately arms fallback polling!
+    expect(controller.getDebugState().hasPollTimer).toBe(true);
+
+    // Advance backend to awaitingPlan with ZERO task events.
+    expect(mockApi.advanceAsyncTransitions(started.id)).toBe(1);
+    await vi.advanceTimersByTimeAsync(BOT_ACTIVE_POLL_INTERVAL_MS);
+
+    const syncedPlan = useBotsStore.getState().runsById[started.id];
+    expect(syncedPlan?.status).toBe("awaitingPlan");
+    expect(syncedPlan?.plan?.items).toHaveLength(2);
+
+    // Confirm plan -> executing, then navigate AWAY to main view before run settles!
+    await useBotsStore.getState().confirmPlan(
+      started.id,
+      syncedPlan?.revision as number,
+      (syncedPlan?.plan?.items ?? []).map((i) => ({
+        id: i.id,
+        title: i.title,
+        targetKey: i.targetKey,
+        prompt: i.prompt,
+      })),
+    );
+    useUiStore.setState({ view: "main", selectedBotRunId: null });
+
+    expect(mockApi.advanceAsyncTransitions(started.id)).toBe(1);
+    await vi.advanceTimersByTimeAsync(BOT_ACTIVE_POLL_INTERVAL_MS);
+
+    // Terminal state synced even while user is away from Bots view, and poll timer stopped!
+    expect(useBotsStore.getState().runsById[started.id]?.status).toBe("review");
+    expect(controller.getDebugState().hasPollTimer).toBe(false);
+
+    const callsAtSettled = botListSpy.mock.calls.length;
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(botListSpy.mock.calls.length).toBe(callsAtSettled);
+
+    // Even if a stale cached detail remains `executing`, authoritative summaries keep poll stopped.
+    useBotsStore.setState((state) => ({
+      runsById: {
+        ...state.runsById,
+        [started.id]: {
+          ...(state.runsById[started.id] as BotRun),
+          status: "executing",
+          revision: 1,
+        },
+      },
+    }));
+    expect(controller.getDebugState().hasPollTimer).toBe(false);
+
+    controller.dispose();
   });
 });

@@ -1572,6 +1572,77 @@
   line-height: 1.45;
 }
 
+/* Reconciling Recovery Banner & Risk Dialog */
+.bots-reconcile-banner {
+  gap: 10px;
+}
+
+.bots-reconcile-feedback {
+  margin: 0;
+  padding: 6px 8px;
+  border-radius: var(--radius-control);
+  background: var(--bg-panel);
+  color: var(--text-secondary);
+  font-size: var(--text-xs);
+  line-height: 1.45;
+}
+
+.bots-reconcile-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  padding-top: 2px;
+}
+
+.bots-reconcile-dialog-body {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin-top: 10px;
+}
+
+.bots-reconcile-worktrees {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.bots-reconcile-worktree-list {
+  margin: 0;
+  padding: 8px 10px 8px 24px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-control);
+  background: var(--bg-subtle);
+  color: var(--text-secondary);
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+/* Lightweight Summary / Loading Placeholder Card for Paginated Chat History */
+.bots-run-card--placeholder {
+  border-style: dashed;
+  background: var(--bg-subtle);
+}
+
+.bots-run-placeholder-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  font-size: var(--text-xs);
+  color: var(--text-secondary);
+}
+
+.bots-run-placeholder-status {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--text-tertiary);
+  font-size: var(--text-xs);
+}
+
 /* Narrow-screen button hidden on wide desktop */
 .bots-narrow-only-btn {
   display: none;

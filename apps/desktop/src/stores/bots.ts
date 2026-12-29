@@ -7,6 +7,7 @@ import {
   type BotPlanConfirmItem,
   type BotProfile,
   type BotReasonCode,
+  type BotReconcileAction,
   type BotRun,
   type BotRunCursor,
   type BotRunId,
@@ -287,6 +288,62 @@ function mergeRunSummaryList(
   return sortRunSummariesDesc([...byId.values()]);
 }
 
+function sameStringList(a: readonly string[], b: readonly string[]): boolean {
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i += 1) {
+    if (a[i] !== b[i]) return false;
+  }
+  return true;
+}
+
+function isRunSummaryFresher(
+  existing: BotRunSummary,
+  incoming: BotRunSummary,
+): boolean {
+  if (incoming.revision !== existing.revision) {
+    return incoming.revision > existing.revision;
+  }
+  return (
+    incoming.status !== existing.status ||
+    incoming.updatedAt > existing.updatedAt ||
+    incoming.stepCount !== existing.stepCount ||
+    incoming.completedStepCount !== existing.completedStepCount ||
+    incoming.pendingCount !== existing.pendingCount ||
+    incoming.pendingKind !== existing.pendingKind ||
+    incoming.acceptedAt !== existing.acceptedAt ||
+    !sameStringList(existing.activeTaskIds, incoming.activeTaskIds) ||
+    !sameStringList(existing.taskIds, incoming.taskIds)
+  );
+}
+
+function isCachedRunStale(cached: BotRun, summaryRun: BotRunSummary): boolean {
+  if (cached.revision < summaryRun.revision) return true;
+  if (cached.status !== summaryRun.status) return true;
+  if (cached.updatedAt < summaryRun.updatedAt) return true;
+  const cachedSummary = buildRunSummaryFromRun(cached);
+  return isRunSummaryFresher(cachedSummary, summaryRun);
+}
+
+function shouldReplaceSummaryCurrentRun(
+  current: BotRunSummary | null | undefined,
+  incoming: BotRunSummary,
+): boolean {
+  if (!current) return true;
+  if (current.id === incoming.id) {
+    return incoming.revision >= current.revision;
+  }
+  if (isBotRunActiveStatus(incoming.status)) {
+    return true;
+  }
+  if (isBotRunActiveStatus(current.status)) {
+    return false;
+  }
+  if (incoming.createdAt !== current.createdAt) {
+    return incoming.createdAt > current.createdAt;
+  }
+  return incoming.id > current.id;
+}
+
 function appendMemoryExcerpt(base: string, excerpt: string): string {
   const trimmedExcerpt = excerpt.trim();
   if (!trimmedExcerpt) return base;
@@ -327,6 +384,7 @@ export interface BotsState {
   confirmingRunIds: Record<BotRunId, boolean>;
   cancellingRunIds: Record<BotRunId, boolean>;
   acceptingRunIds: Record<BotRunId, boolean>;
+  reconcilingRunIds: Record<BotRunId, boolean>;
   savingBotIds: Record<string, boolean>;
   stoppingAll: boolean;
   lastStopReport: BotStopReport | null;
@@ -341,6 +399,15 @@ export interface BotsState {
   loadSummaries: (includeArchived?: boolean) => Promise<BotSummary[]>;
   /** Deduplicated summary refresh; discards out-of-order stale responses. */
   refreshSummaries: (includeArchived?: boolean) => Promise<BotSummary[]>;
+  /**
+   * Synchronizes cached Run details against authoritative Bot summaries:
+   * - Fetches details for stale cached runs or the currently selected Bot's currentRun.
+   * - Pulls terminal details for any locally cached active Run that exited `summary.currentRun`.
+   */
+  syncActiveAndStaleRunDetails: (context?: {
+    selectedBotId?: BotId | null;
+    selectedRunId?: BotRunId | null;
+  }) => Promise<void>;
 
   selectBot: (botId: BotId | null) => void;
   selectRun: (runId: BotRunId | null) => void;
@@ -383,6 +450,11 @@ export interface BotsState {
   cancelRun: (runId: BotRunId) => Promise<BotRun>;
   stopAll: () => Promise<BotStopReport>;
   acceptRun: (runId: BotRunId, expectedRevision: number) => Promise<BotRun>;
+  reconcileRun: (
+    runId: BotRunId,
+    expectedRevision: number,
+    action: BotReconcileAction,
+  ) => Promise<BotRun>;
   clearRunActionError: (runId: BotRunId) => void;
 }
 
@@ -412,6 +484,7 @@ const initialStateData = () => ({
   confirmingRunIds: {} as Record<BotRunId, boolean>,
   cancellingRunIds: {} as Record<BotRunId, boolean>,
   acceptingRunIds: {} as Record<BotRunId, boolean>,
+  reconcilingRunIds: {} as Record<BotRunId, boolean>,
   savingBotIds: {} as Record<string, boolean>,
   stoppingAll: false,
   lastStopReport: null as BotStopReport | null,
@@ -443,6 +516,11 @@ export const useBotsStore = create<BotsState>((set, get) => {
   const inflightConfirms = new Map<BotRunId, Promise<BotRun>>();
   const inflightCancels = new Map<BotRunId, Promise<BotRun>>();
   const inflightAccepts = new Map<BotRunId, Promise<BotRun>>();
+  const inflightReconciles = new Map<BotRunId, Promise<BotRun>>();
+  const inflightSyncDetails = new Map<
+    BotRunId,
+    { targetRevision: number; promise: Promise<BotRun | null> }
+  >();
   let inflightStopAll: Promise<BotStopReport> | null = null;
 
   function clearInternalTracking() {
@@ -460,6 +538,8 @@ export const useBotsStore = create<BotsState>((set, get) => {
     inflightConfirms.clear();
     inflightCancels.clear();
     inflightAccepts.clear();
+    inflightReconciles.clear();
+    inflightSyncDetails.clear();
     inflightStopAll = null;
   }
 
@@ -484,10 +564,32 @@ export const useBotsStore = create<BotsState>((set, get) => {
             error: null,
           };
 
+      let nextSummaries = state.summaries;
+      const summaryIdx = state.summaries.findIndex(
+        (item) => item.id === run.botId,
+      );
+      if (summaryIdx >= 0) {
+        const currentSummary = state.summaries[summaryIdx];
+        if (
+          shouldReplaceSummaryCurrentRun(currentSummary.currentRun, nextSummary)
+        ) {
+          const activeNow = isBotRunActiveStatus(run.status);
+          const updatedSummary: BotSummary = {
+            ...currentSummary,
+            currentRun: nextSummary,
+            activeTaskIds: activeNow ? nextSummary.activeTaskIds : [],
+            updatedAt: Math.max(currentSummary.updatedAt, run.updatedAt),
+          };
+          nextSummaries = state.summaries.slice();
+          nextSummaries[summaryIdx] = updatedSummary;
+        }
+      }
+
       const shouldSelect =
         selectIfCurrentBot && state.selectedBotId === run.botId;
 
       return {
+        summaries: nextSummaries,
         runsById: {
           ...state.runsById,
           [run.id]: run,
@@ -573,13 +675,35 @@ export const useBotsStore = create<BotsState>((set, get) => {
             return nextSummary;
           });
 
+          let nextRunsPagesByBot = state.runsPagesByBot;
+          for (const summary of reconciled) {
+            const cur = summary.currentRun;
+            if (!cur) continue;
+            const existingPage = nextRunsPagesByBot[summary.id];
+            if (!existingPage) continue;
+            const existingItem = existingPage.items.find(
+              (item) => item.id === cur.id,
+            );
+            if (!existingItem || isRunSummaryFresher(existingItem, cur)) {
+              if (nextRunsPagesByBot === state.runsPagesByBot) {
+                nextRunsPagesByBot = { ...state.runsPagesByBot };
+              }
+              nextRunsPagesByBot[summary.id] = {
+                ...existingPage,
+                items: mergeRunSummaryList(existingPage.items, [cur]),
+              };
+            }
+          }
+
           return {
             summaries: reconciled,
+            runsPagesByBot: nextRunsPagesByBot,
             summariesReady: true,
             summariesLoading: false,
             summariesError: null,
           };
         });
+        void get().syncActiveAndStaleRunDetails();
         return get().summaries;
       })
       .catch((error: unknown) => {
@@ -597,12 +721,16 @@ export const useBotsStore = create<BotsState>((set, get) => {
         }
       });
 
-    inflightSummaries = {
-      includeArchived,
-      seq,
-      mutationGen: genAtStart,
-      promise,
-    };
+    if (deduplicate) {
+      inflightSummaries = {
+        includeArchived,
+        seq,
+        mutationGen: genAtStart,
+        promise,
+      };
+    } else {
+      inflightSummaries = null;
+    }
     return promise;
   }
 
@@ -635,6 +763,88 @@ export const useBotsStore = create<BotsState>((set, get) => {
     refreshSummaries: (includeArchived) => {
       const targetInclude = includeArchived ?? get().includeArchived;
       return fetchSummariesInternal(targetInclude, true);
+    },
+
+    syncActiveAndStaleRunDetails: async (context) => {
+      const epoch = storeEpoch;
+      const state = get();
+      const selectedBotIds = new Set<BotId>();
+      if (state.selectedBotId) selectedBotIds.add(state.selectedBotId);
+      if (context?.selectedBotId) selectedBotIds.add(context.selectedBotId);
+
+      const targets = new Map<BotRunId, number>();
+      const currentRunByBot = new Map<BotId, BotRunSummary>();
+
+      for (const summary of state.summaries) {
+        const cur = summary.currentRun;
+        if (!cur) continue;
+        currentRunByBot.set(summary.id, cur);
+
+        const cached = state.runsById[cur.id];
+        if (cached) {
+          if (isCachedRunStale(cached, cur)) {
+            targets.set(cur.id, cur.revision);
+          }
+        } else if (selectedBotIds.has(summary.id)) {
+          targets.set(cur.id, cur.revision);
+        }
+      }
+
+      // Always pull terminal/latest detail for locally cached active runs, even
+      // when they have already left `summary.currentRun` or the user switched views.
+      for (const run of Object.values(state.runsById)) {
+        if (!run || !isBotRunActiveStatus(run.status)) continue;
+        const cur = currentRunByBot.get(run.botId);
+        if (!cur || cur.id !== run.id || !isBotRunActiveStatus(cur.status)) {
+          if (!targets.has(run.id)) {
+            targets.set(run.id, run.revision + 1);
+          }
+        } else if (isCachedRunStale(run, cur)) {
+          targets.set(run.id, cur.revision);
+        }
+      }
+
+      const selectedRunId = context?.selectedRunId ?? state.selectedRunId;
+      if (selectedRunId) {
+        const selectedRun = state.runsById[selectedRunId];
+        if (selectedRun && isBotRunActiveStatus(selectedRun.status)) {
+          const cur = currentRunByBot.get(selectedRun.botId);
+          if (
+            cur &&
+            cur.id === selectedRunId &&
+            isCachedRunStale(selectedRun, cur)
+          ) {
+            targets.set(selectedRunId, cur.revision);
+          }
+        }
+      }
+
+      if (targets.size === 0) return;
+
+      const promises: Promise<unknown>[] = [];
+      for (const [runId, targetRevision] of targets) {
+        const inflight = inflightSyncDetails.get(runId);
+        if (inflight && inflight.targetRevision >= targetRevision) {
+          promises.push(inflight.promise);
+          continue;
+        }
+        const fetchPromise = get()
+          .loadRunDetail(runId)
+          .catch(() => null)
+          .finally(() => {
+            if (inflightSyncDetails.get(runId)?.promise === fetchPromise) {
+              inflightSyncDetails.delete(runId);
+            }
+          });
+        inflightSyncDetails.set(runId, {
+          targetRevision,
+          promise: fetchPromise,
+        });
+        promises.push(fetchPromise);
+      }
+
+      await Promise.allSettled(promises);
+      if (epoch !== storeEpoch) return;
     },
 
     selectBot: (botId) => {
@@ -1415,6 +1625,53 @@ export const useBotsStore = create<BotsState>((set, get) => {
       return promise;
     },
 
+    reconcileRun: (runId, expectedRevision, action) => {
+      const existingInflight = inflightReconciles.get(runId);
+      if (existingInflight) {
+        return existingInflight;
+      }
+
+      const epoch = storeEpoch;
+      set((state) => ({
+        reconcilingRunIds: { ...state.reconcilingRunIds, [runId]: true },
+        runActionErrorById: { ...state.runActionErrorById, [runId]: null },
+      }));
+
+      const promise = client
+        .botRunReconcile({ runId, expectedRevision, action })
+        .then((run) => {
+          if (epoch !== storeEpoch) return run;
+          applyRunSnapshot(run, false);
+          bumpMutationAndRefreshSummaries();
+          return run;
+        })
+        .catch((error: unknown) => {
+          if (epoch === storeEpoch) {
+            set((state) => ({
+              runActionErrorById: {
+                ...state.runActionErrorById,
+                [runId]: parseBotError(error),
+              },
+            }));
+          }
+          throw error;
+        })
+        .finally(() => {
+          if (inflightReconciles.get(runId) === promise) {
+            inflightReconciles.delete(runId);
+          }
+          if (epoch === storeEpoch) {
+            set((state) => {
+              const { [runId]: _done, ...rest } = state.reconcilingRunIds;
+              return { reconcilingRunIds: rest };
+            });
+          }
+        });
+
+      inflightReconciles.set(runId, promise);
+      return promise;
+    },
+
     clearRunActionError: (runId) => {
       set((state) => ({
         runActionErrorById: { ...state.runActionErrorById, [runId]: null },
@@ -1493,16 +1750,23 @@ export function selectTotalPendingCount(state: BotsState): number {
 
 /**
  * Returns `true` while any Bot has an active slot-occupying Run.
- * WP-160 and BotsView use this to drive the 3-second polling fallback and pause when idle.
+ * Authoritatively driven by `summaries` so stale cached details can never keep polling alive;
+ * falls back to `runsById` only for Bots not yet present in `summaries`.
  */
 export function selectHasActiveBotRuns(state: BotsState): boolean {
+  const summaryByBot = new Map<BotId, BotSummary>();
   for (const summary of state.summaries) {
+    summaryByBot.set(summary.id, summary);
     if (summary.currentRun && isBotRunActiveStatus(summary.currentRun.status)) {
       return true;
     }
   }
   for (const run of Object.values(state.runsById)) {
-    if (run && isBotRunActiveStatus(run.status)) {
+    if (
+      run &&
+      isBotRunActiveStatus(run.status) &&
+      !summaryByBot.has(run.botId)
+    ) {
       return true;
     }
   }
