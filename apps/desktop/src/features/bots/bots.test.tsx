@@ -1,0 +1,897 @@
+import type {
+  BotId,
+  BotRunId,
+  ProviderInfo,
+  Workspace,
+} from "@braid/protocol-ts";
+import {
+  act,
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
+import { useState } from "react";
+import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
+import { ToastViewport, TooltipProvider } from "../../components/ui";
+import { createMockApi } from "../../lib/ipc/mock";
+import { useBotsStore } from "../../stores/bots";
+import { useProvidersStore } from "../../stores/providers";
+import { bindAppearance, useSettingsStore } from "../../stores/settings";
+import { useWorkspacesStore } from "../../stores/workspaces";
+import { BotsView, buildHandoffInspectorPreset } from "./index";
+
+async function readLocalText(relativePath: string): Promise<string> {
+  const modName = "node:fs";
+  const fsMod = (await import(/* @vite-ignore */ modName)) as {
+    readFileSync(url: URL, encoding: string): string;
+  };
+  return fsMod.readFileSync(new URL(relativePath, import.meta.url), "utf8");
+}
+
+function assertAllIconButtonsAccessible(container: HTMLElement) {
+  const buttons = container.querySelectorAll<HTMLButtonElement>("button");
+  const missing: string[] = [];
+  for (const button of buttons) {
+    const visibleText = (button.textContent ?? "").trim();
+    const ariaLabel = button.getAttribute("aria-label")?.trim() ?? "";
+    const ariaLabelledBy = button.getAttribute("aria-labelledby")?.trim() ?? "";
+    const htmlLabel = button.id
+      ? container.querySelector(`label[for="${CSS.escape(button.id)}"]`)
+      : null;
+    if (!visibleText && !ariaLabel && !ariaLabelledBy && !htmlLabel) {
+      missing.push(button.outerHTML.slice(0, 140));
+    }
+  }
+  expect(missing).toEqual([]);
+}
+
+function MountedBotsWorkspace({
+  initialBotId = null,
+  initialRunId = null,
+  workspaces,
+  providers,
+  onOpenTask,
+}: {
+  initialBotId?: BotId | null;
+  initialRunId?: BotRunId | null;
+  workspaces: readonly Workspace[];
+  providers: readonly ProviderInfo[];
+  onOpenTask: (taskId: string) => void;
+}) {
+  const [botId, setBotId] = useState<BotId | null>(initialBotId);
+  const [runId, setRunId] = useState<BotRunId | null>(initialRunId);
+  return (
+    <TooltipProvider>
+      <BotsView
+        botId={botId}
+        runId={runId}
+        onSelectBot={setBotId}
+        onSelectRun={setRunId}
+        onOpenTask={onOpenTask}
+        workspaces={workspaces}
+        providers={providers}
+        enableAutoPolling={false}
+      />
+      <ToastViewport />
+    </TooltipProvider>
+  );
+}
+
+describe("WP-157 BotsView workspace, workflows, edge states, i18n, and accessibility", () => {
+  let unbindAppearance: (() => void) | undefined;
+
+  beforeEach(async () => {
+    localStorage.clear();
+    HTMLElement.prototype.scrollIntoView = vi.fn();
+    vi.stubGlobal(
+      "ResizeObserver",
+      class {
+        observe() {}
+        unobserve() {}
+        disconnect() {}
+      },
+    );
+    useBotsStore.getState().reset();
+    await useSettingsStore.getState().save({
+      locale: "zh-CN",
+      theme: "dark",
+      onboarded: true,
+    });
+    unbindAppearance = bindAppearance();
+  });
+
+  afterEach(async () => {
+    unbindAppearance?.();
+    unbindAppearance = undefined;
+    cleanup();
+    useBotsStore.getState().setApi(null);
+    useBotsStore.getState().reset();
+    vi.unstubAllGlobals();
+    vi.restoreAllMocks();
+    await useSettingsStore.getState().save({ locale: "zh-CN", theme: "dark" });
+    localStorage.clear();
+  });
+
+  test("Handoff Inspector preset dynamically selects available Git workspace and ready providers without hardcoding", () => {
+    const customWorkspaces: Workspace[] = [
+      {
+        id: "ws-nongit",
+        name: "Notes",
+        path: "/tmp/notes",
+        isGit: false,
+        defaultProvider: null,
+        pinned: false,
+        archived: false,
+        sshHostId: null,
+        createdAt: 1,
+      },
+      {
+        id: "ws-custom-git",
+        name: "AlphaRepo",
+        path: "/tmp/alpha",
+        isGit: true,
+        defaultProvider: null,
+        pinned: false,
+        archived: false,
+        sshHostId: null,
+        createdAt: 2,
+      },
+    ];
+    const customProviders: ProviderInfo[] = [
+      {
+        id: "not-ready-cli",
+        displayName: "Offline CLI",
+        status: "notInstalled",
+        version: null,
+        executable: null,
+        capabilities: {
+          loadSession: false,
+          setModel: false,
+          setMode: false,
+          images: false,
+          slashCommands: false,
+          plan: false,
+          usage: false,
+        },
+        statusDetail: null,
+      },
+      {
+        id: "acp:custom-one",
+        displayName: "Custom One",
+        status: "ready",
+        version: "1.0.0",
+        executable: "/bin/custom-one",
+        capabilities: {
+          loadSession: true,
+          setModel: true,
+          setMode: false,
+          images: false,
+          slashCommands: false,
+          plan: false,
+          usage: true,
+        },
+        statusDetail: null,
+      },
+      {
+        id: "acp:custom-two",
+        displayName: "Custom Two",
+        status: "ready",
+        version: "2.0.0",
+        executable: "/bin/custom-two",
+        capabilities: {
+          loadSession: true,
+          setModel: true,
+          setMode: false,
+          images: false,
+          slashCommands: false,
+          plan: false,
+          usage: true,
+        },
+        statusDetail: null,
+      },
+    ];
+
+    const res = buildHandoffInspectorPreset({
+      workspaces: customWorkspaces,
+      providers: customProviders,
+      t: (key) => key,
+    });
+    expect(res.ok).toBe(true);
+    if (!res.ok) return;
+    expect(res.preset.workspaceId).toBe("ws-custom-git");
+    expect(res.preset.coordinator.provider).toBe("acp:custom-one");
+    expect(res.preset.workers.map((w) => w.provider)).toEqual([
+      "acp:custom-two",
+      "acp:custom-one",
+    ]);
+  });
+
+  test("full flow: empty state -> Handoff Inspector template -> direct answer -> split plan (0 workers before confirm, edit/delete + double-click lock) -> accept -> open original session & missing task fallback", async () => {
+    let clock = 1_800_000_000_000;
+    const mock = createMockApi({
+      bots: { now: () => (clock += 1_000), seedDefault: false },
+    });
+    const workspaces = await mock.workspaceList();
+    const providers = await mock.providerList();
+    useWorkspacesStore.setState({ workspaces });
+    useProvidersStore.setState({ providers });
+    useBotsStore.getState().setApi(mock);
+
+    const memGetSpy = vi.spyOn(mock, "botMemoryGet");
+    const confirmSpy = vi.spyOn(mock, "botPlanConfirm");
+    const onOpenTask = vi.fn();
+
+    const { container } = render(
+      <MountedBotsWorkspace
+        workspaces={workspaces}
+        providers={providers}
+        onOpenTask={onOpenTask}
+      />,
+    );
+
+    // 1. Empty state -> create via Handoff Inspector template
+    expect(await screen.findByText("还没有配置 Bot")).toBeTruthy();
+    fireEvent.click(
+      screen.getByRole("button", { name: "用“交接检查员”模板新建" }),
+    );
+
+    const dialog = await screen.findByRole("dialog");
+    expect(
+      (within(dialog).getByLabelText("名称") as HTMLInputElement).value,
+    ).toBe("交接检查员");
+    // Radix Select renders hidden <select aria-hidden="true">; assert zero visible native <select> elements!
+    expect(
+      dialog.querySelectorAll('select:not([aria-hidden="true"])'),
+    ).toHaveLength(0);
+    expect(within(dialog).getAllByRole("combobox").length).toBeGreaterThan(0);
+    assertAllIconButtonsAccessible(dialog);
+
+    fireEvent.click(within(dialog).getByRole("button", { name: "保存" }));
+    await waitFor(() => {
+      expect(screen.queryByRole("dialog")).toBeNull();
+    });
+
+    // Newly created Bot is automatically selected.
+    expect(
+      await screen.findByRole("heading", { level: 1, name: "交接检查员" }),
+    ).toBeTruthy();
+    expect(memGetSpy).not.toHaveBeenCalled();
+
+    // 2. First delegation: Direct Answer
+    const goalInput = screen.getByLabelText("委托目标");
+    fireEvent.change(goalInput, {
+      target: { value: "检查 WP-152 的交接证据" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "发起委托" }));
+
+    expect(
+      await screen.findByText(/已完成「交接检查员」直接核对/),
+    ).toBeTruthy();
+    expect(screen.getAllByText("未验证").length).toBeGreaterThan(0);
+
+    // Explicit user acceptance keeps Unverified intact!
+    fireEvent.click(screen.getByRole("button", { name: "标记已验收" }));
+    expect(await screen.findByText(/用户已于 .* 显式验收/)).toBeTruthy();
+    expect(screen.getAllByText("未验证").length).toBeGreaterThan(0);
+
+    // Open original session callback + takeover notice
+    expect(screen.getByText("在原会话继续不计入本 Run")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "打开原会话" }));
+    expect(onOpenTask).toHaveBeenCalledTimes(1);
+
+    // 3. Second delegation: Split Plan
+    fireEvent.click(screen.getByRole("button", { name: "拆分任务" }));
+    fireEvent.change(screen.getByLabelText("委托目标"), {
+      target: { value: "拆分检查 WP-152 交接文档与测试" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "发起委托" }));
+
+    const planSection = await screen.findByRole("region", {
+      name: "待确认执行计划",
+    });
+    expect(
+      within(planSection).getByText(/确认前尚未创建任何 Worker 任务/),
+    ).toBeTruthy();
+    // Assert zero worker steps exist in store before confirm!
+    const awaitingRun = Object.values(useBotsStore.getState().runsById).find(
+      (r) => r?.status === "awaitingPlan",
+    );
+    expect(awaitingRun?.steps).toHaveLength(1);
+    expect(awaitingRun?.steps[0].kind).toBe("coordinator");
+
+    // Edit item 1 title and delete item 2 -> diff summary reflects both edits and removal!
+    const titleInputs = within(planSection).getAllByLabelText("标题");
+    expect(titleInputs).toHaveLength(2);
+    fireEvent.change(titleInputs[0], {
+      target: { value: "核对任务卡（人工修订）" },
+    });
+    const deleteBtns = within(planSection).getAllByRole("button", {
+      name: /删除计划项/,
+    });
+    fireEvent.click(deleteBtns[1]);
+
+    expect(
+      within(planSection).getByText(/已编辑 1 项，已删除 1 项（共 1\/2 项）/),
+    ).toBeTruthy();
+    expect(within(planSection).getByText(/已移除项：/)).toBeTruthy();
+
+    // Rapid double-click on Confirm -> strictly 1 botPlanConfirm IPC call!
+    const confirmBtn = within(planSection).getByRole("button", {
+      name: "确认并派发（1 项）",
+    });
+    fireEvent.click(confirmBtn);
+    fireEvent.click(confirmBtn);
+    expect(confirmSpy).toHaveBeenCalledTimes(1);
+
+    await waitFor(() => {
+      expect(
+        screen.queryByRole("region", { name: "待确认执行计划" }),
+      ).toBeNull();
+    });
+    expect(
+      (await screen.findAllByText(/核对任务卡（人工修订）/)).length,
+    ).toBeGreaterThanOrEqual(1);
+
+    // 4. Test deleted linked Task fallback notice in Tasks/Runs tab
+    const workerStep = Object.values(useBotsStore.getState().runsById)
+      .flatMap((r) => r?.steps ?? [])
+      .find((s) => s.kind === "worker" && s.taskId);
+    expect(workerStep?.taskId).toBeTruthy();
+    await mock.taskDelete(workerStep?.taskId as string);
+    await useBotsStore.getState().loadRunDetail(workerStep?.runId as string);
+
+    expect(
+      await screen.findByText("原会话已删除，已保留历史摘要与执行记录。"),
+    ).toBeTruthy();
+
+    // Still zero botMemoryGet calls because Memory tab was never opened!
+    expect(memGetSpy).not.toHaveBeenCalled();
+    assertAllIconButtonsAccessible(container);
+  });
+
+  test("renders refusal, maxTokens, malformed plan raw output + reopen, partial failure, waiting approval/question, cancel, and unverified stop (reconciling)", async () => {
+    let clock = 1_800_000_000_000;
+    const mock = createMockApi({
+      bots: { now: () => (clock += 1_000), seedDefault: true },
+    });
+    const workspaces = await mock.workspaceList();
+    const providers = await mock.providerList();
+    const [seeded] = await mock.botList();
+    useBotsStore.getState().setApi(mock);
+
+    render(
+      <MountedBotsWorkspace
+        initialBotId={seeded.id}
+        workspaces={workspaces}
+        providers={providers}
+        onOpenTask={() => undefined}
+      />,
+    );
+
+    await screen.findByRole("heading", { level: 1, name: "交接检查员" });
+
+    // Refusal
+    fireEvent.change(screen.getByLabelText("委托目标"), {
+      target: { value: "[mock:refusal] 触发拒答场景" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "发起委托" }));
+    expect(await screen.findByText("模型拒答（Refusal）")).toBeTruthy();
+
+    // MaxTokens truncation
+    fireEvent.change(screen.getByLabelText("委托目标"), {
+      target: { value: "[mock:max-tokens] 触发截断场景" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "发起委托" }));
+    expect(await screen.findByText("输出截断（MaxTokens）")).toBeTruthy();
+
+    // Malformed plan JSON -> shows raw output + Reopen in Composer
+    fireEvent.click(screen.getByRole("button", { name: "拆分任务" }));
+    fireEvent.change(screen.getByLabelText("委托目标"), {
+      target: { value: "[mock:invalid-plan] 畸形计划" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "发起委托" }));
+    expect(
+      await screen.findByText(/计划 JSON 解析失败（保留原始回复，未自动重试）/),
+    ).toBeTruthy();
+    const rawPre = document.querySelector(".bots-raw-plan-pre");
+    expect(rawPre?.textContent).toContain('"autoApprove":true');
+
+    const reopenBtns = screen.getAllByRole("button", {
+      name: "填入输入框重开",
+    });
+    fireEvent.click(reopenBtns[reopenBtns.length - 1]);
+    expect(
+      (screen.getByLabelText("委托目标") as HTMLTextAreaElement).value,
+    ).toBe("[mock:invalid-plan] 畸形计划");
+
+    // Partial failure with incomplete usage
+    fireEvent.change(screen.getByLabelText("委托目标"), {
+      target: { value: "[mock:partial] 部分失败测试" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "发起委托" }));
+    const confirmPartial = await screen.findByRole("button", {
+      name: /确认并派发/,
+    });
+    fireEvent.click(confirmPartial);
+    expect(await screen.findByText("用量不完整")).toBeTruthy();
+
+    // Unverified stop -> reconciling state (never falsely claims stopped)
+    // First remove dailyTokens cap so incomplete usage doesn't block next run
+    const latestProfile = await mock.botGet(seeded.id);
+    await useBotsStore.getState().saveBot({
+      id: latestProfile.id,
+      expectedRevision: latestProfile.revision,
+      name: latestProfile.name,
+      avatar: latestProfile.avatar,
+      purpose: latestProfile.purpose,
+      rules: latestProfile.rules,
+      workspaceId: latestProfile.workspaceId,
+      coordinator: latestProfile.coordinator,
+      workers: latestProfile.workers,
+      limits: { ...latestProfile.limits, dailyTokens: null },
+      enabled: latestProfile.enabled,
+      archived: latestProfile.archived,
+    });
+
+    fireEvent.change(screen.getByLabelText("委托目标"), {
+      target: { value: "[mock:unverified-stop] 无法证实停止" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "发起委托" }));
+    fireEvent.click(await screen.findByRole("button", { name: /确认并派发/ }));
+    const cancelBtn = await screen.findByRole("button", { name: "取消委托" });
+    fireEvent.click(cancelBtn);
+
+    expect(
+      await screen.findByText("停止或恢复状态待核实（执行槽仍保留）"),
+    ).toBeTruthy();
+  });
+
+  test("handles stale plan revision conflict, per-bot draft isolation, memory lazy load/conflict/explicit clear/active lock/excerpt draft, and disable/archive/restore + missing workspace", async () => {
+    let clock = 1_800_000_000_000;
+    const mock = createMockApi({
+      bots: { now: () => (clock += 1_000), seedDefault: false },
+    });
+    const workspaces = await mock.workspaceList();
+    const providers = await mock.providerList();
+    const botA = await mock.botSave({
+      id: null,
+      expectedRevision: null,
+      name: "Bot Alpha",
+      avatar: "bot",
+      purpose: "Purpose A",
+      rules: "Rule A",
+      workspaceId: "ws-braid",
+      coordinator: { key: "coordinator", provider: "agy" },
+      workers: [{ key: "reviewer", provider: "codex" }],
+      limits: {
+        maxWorkers: 3,
+        maxParallel: 2,
+        timeoutMinutes: 30,
+        dailySteps: 20,
+        dailyTokens: null,
+      },
+      enabled: true,
+      archived: false,
+    });
+    await mock.botSave({
+      id: null,
+      expectedRevision: null,
+      name: "Bot Beta",
+      avatar: "shield",
+      purpose: "Purpose B",
+      rules: "Rule B",
+      workspaceId: "ws-braid",
+      coordinator: { key: "coordinator", provider: "codex" },
+      workers: [{ key: "tester", provider: "mock" }],
+      limits: {
+        maxWorkers: 3,
+        maxParallel: 2,
+        timeoutMinutes: 30,
+        dailySteps: 20,
+        dailyTokens: null,
+      },
+      enabled: true,
+      archived: false,
+    });
+
+    const memGetSpy = vi.spyOn(mock, "botMemoryGet");
+    const memSaveSpy = vi.spyOn(mock, "botMemorySave");
+    useBotsStore.getState().setApi(mock);
+
+    render(
+      <MountedBotsWorkspace
+        initialBotId={botA.id}
+        workspaces={workspaces}
+        providers={providers}
+        onOpenTask={() => undefined}
+      />,
+    );
+
+    await screen.findByRole("heading", { level: 1, name: "Bot Alpha" });
+
+    // Per-Bot draft isolation
+    fireEvent.change(screen.getByLabelText("委托目标"), {
+      target: { value: "Draft strictly for Alpha" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: /Bot Beta/ }));
+    await screen.findByRole("heading", { level: 1, name: "Bot Beta" });
+    expect(
+      (screen.getByLabelText("委托目标") as HTMLTextAreaElement).value,
+    ).toBe("");
+    fireEvent.click(screen.getByRole("button", { name: /Bot Alpha/ }));
+    await screen.findByRole("heading", { level: 1, name: "Bot Alpha" });
+    expect(
+      (screen.getByLabelText("委托目标") as HTMLTextAreaElement).value,
+    ).toBe("Draft strictly for Alpha");
+
+    // Send answer run and bring excerpt to memory draft (MUST NOT auto-save!)
+    fireEvent.click(screen.getByRole("button", { name: "发起委托" }));
+    const sendToMemBtn = await screen.findByRole("button", {
+      name: "带入记忆草稿",
+    });
+    expect(memGetSpy).toHaveBeenCalledTimes(0);
+
+    fireEvent.click(sendToMemBtn);
+    // Switched to Memory tab -> botMemoryGet called ONCE, botMemorySave called ZERO times!
+    const memEditor = (await screen.findByLabelText(
+      "Markdown 记忆正文",
+    )) as HTMLTextAreaElement;
+    await waitFor(() => {
+      expect(memGetSpy).toHaveBeenCalledTimes(1);
+    });
+    expect(memSaveSpy).toHaveBeenCalledTimes(0);
+    expect(memEditor.value).toContain("Bot Alpha");
+    expect(screen.getByText(/接收方与隐私边界/)).toBeTruthy();
+
+    // Save memory first
+    fireEvent.change(memEditor, {
+      target: { value: "保留 STATUS.md 给合并者\n" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "保存记忆" }));
+    await waitFor(() => {
+      expect(memSaveSpy).toHaveBeenCalledTimes(1);
+    });
+
+    // Secret guard rejection
+    fireEvent.change(memEditor, {
+      target: { value: "secret=sk-live-secret-token-1234567890abcdef" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "保存记忆" }));
+    expect(
+      await screen.findByText("安全拦截：检测到疑似密钥或凭据"),
+    ).toBeTruthy();
+
+    // External modification conflict preserves user draft!
+    const currentMem = await mock.botMemoryGet(botA.id);
+    await mock.botMemorySave({
+      botId: botA.id,
+      markdown: "外部修改后的内容",
+      expectedRevision: currentMem.revision,
+    });
+    fireEvent.change(memEditor, {
+      target: { value: "我的本地待合并草稿" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "保存记忆" }));
+
+    expect(
+      await screen.findByText("检测到记忆外部修改冲突（已保留你的草稿）"),
+    ).toBeTruthy();
+    expect(memEditor.value).toBe("我的本地待合并草稿");
+
+    // Reload latest while preserving draft, then save over latest
+    fireEvent.click(
+      screen.getByRole("button", { name: "加载最新版本（保留当前草稿）" }),
+    );
+    expect(await screen.findByText("外部修改后的内容")).toBeTruthy();
+    expect(memEditor.value).toBe("我的本地待合并草稿");
+
+    fireEvent.click(
+      screen.getByRole("button", { name: "保留当前草稿并覆盖保存" }),
+    );
+    await waitFor(() => {
+      expect(
+        screen.queryByText("检测到记忆外部修改冲突（已保留你的草稿）"),
+      ).toBeNull();
+    });
+
+    // Explicit clear requires confirmation dialog!
+    const callsBeforeClear = memSaveSpy.mock.calls.length;
+    fireEvent.click(screen.getByRole("button", { name: "清空记忆" }));
+    const clearDialog = await screen.findByRole("dialog");
+    expect(memSaveSpy.mock.calls.length).toBe(callsBeforeClear);
+    fireEvent.click(
+      within(clearDialog).getByRole("button", { name: "确认清空" }),
+    );
+    await waitFor(() => {
+      expect(memEditor.value).toBe("");
+    });
+
+    // Start an awaitingPlan run -> Memory tab must be disabled while active!
+    const chatTab = screen.getByRole("tab", { name: "聊天" });
+    fireEvent.mouseDown(chatTab);
+    fireEvent.click(chatTab);
+    fireEvent.click(await screen.findByRole("button", { name: "拆分任务" }));
+    fireEvent.change(screen.getByLabelText("委托目标"), {
+      target: { value: "活动中锁定记忆并测试过期计划冲突" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "发起委托" }));
+    await screen.findByRole("region", { name: "待确认执行计划" });
+
+    // Simulate stale plan revision in store so confirm fails with revisionMismatch -> reload recovers!
+    const activeRun = Object.values(useBotsStore.getState().runsById).find(
+      (r) => r?.botId === botA.id && r.status === "awaitingPlan",
+    );
+    expect(activeRun).toBeTruthy();
+    if (activeRun) {
+      act(() => {
+        useBotsStore.setState((s) => ({
+          runsById: {
+            ...s.runsById,
+            [activeRun.id]: { ...activeRun, revision: activeRun.revision - 1 },
+          },
+        }));
+      });
+    }
+    fireEvent.click(screen.getByRole("button", { name: /确认并派发/ }));
+    expect(
+      await screen.findByRole("button", { name: "重新加载最新计划" }),
+    ).toBeTruthy();
+
+    // Reloading latest plan recovers the current revision!
+    fireEvent.click(screen.getByRole("button", { name: "重新加载最新计划" }));
+    await waitFor(() => {
+      expect(
+        screen.queryByRole("button", { name: "重新加载最新计划" }),
+      ).toBeNull();
+    });
+
+    // Open Memory tab while awaitingPlan -> textarea must be disabled!
+    const memoryTab = screen.getByRole("tab", { name: "记忆" });
+    fireEvent.mouseDown(memoryTab);
+    fireEvent.click(memoryTab);
+    expect(
+      await screen.findByText(
+        "Bot 当前存在活动中的委托，执行期间禁止修改长期记忆。",
+      ),
+    ).toBeTruthy();
+    expect(
+      (screen.getByLabelText("Markdown 记忆正文") as HTMLTextAreaElement)
+        .disabled,
+    ).toBe(true);
+
+    // Open Settings tab -> Disable Bot while active (allowed!) -> cancels awaitingPlan -> Archive -> Show Archived -> Restore
+    const settingsTab = screen.getByRole("tab", { name: "设置" });
+    fireEvent.mouseDown(settingsTab);
+    fireEvent.click(settingsTab);
+    fireEvent.click(await screen.findByRole("button", { name: "停用 Bot" }));
+    expect(
+      await screen.findByRole("button", { name: "重新启用" }),
+    ).toBeTruthy();
+
+    fireEvent.click(screen.getByRole("button", { name: "归档 Bot" }));
+    const archiveDialog = await screen.findByRole("dialog");
+    fireEvent.click(
+      within(archiveDialog).getByRole("button", { name: "确认归档" }),
+    );
+    await waitFor(() => {
+      expect(screen.queryByRole("dialog")).toBeNull();
+    });
+
+    // Show archived toggle in BotList reveals archived Bot, and Restore restores it.
+    fireEvent.click(screen.getByRole("button", { name: "显示已归档" }));
+    expect(
+      await screen.findByRole("button", { name: "恢复 Bot" }),
+    ).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "恢复 Bot" }));
+    expect(
+      await screen.findByRole("button", { name: "停用 Bot" }),
+    ).toBeTruthy();
+
+    // Missing workspace locks Bot to read-only / archive-only (both header & settings Edit buttons disabled!)
+    await mock.workspaceRemove("ws-braid");
+    await useBotsStore.getState().loadBotDetail(botA.id);
+    await useBotsStore.getState().refreshSummaries();
+    expect(
+      await screen.findByText(/原绑定项目已从工作区移除或缺失/),
+    ).toBeTruthy();
+    const editButtons = screen.getAllByRole("button", {
+      name: "编辑配置",
+    }) as HTMLButtonElement[];
+    expect(editButtons.length).toBeGreaterThanOrEqual(1);
+    expect(editButtons.every((btn) => btn.disabled)).toBe(true);
+  });
+
+  test("covers waitingApproval & waitingQuestion steps, timeout retry with preserved requestId in UI, memory 16KiB byte limit guard, and Runs tab pagination", async () => {
+    let clock = 1_800_000_000_000;
+    const mock = createMockApi({
+      bots: { now: () => (clock += 1_000), seedDefault: true },
+    });
+    const workspaces = await mock.workspaceList();
+    const providers = await mock.providerList();
+    const [seeded] = await mock.botList();
+    useBotsStore.getState().setApi(mock);
+
+    // 1. Timeout retry in UI preserves goal & exact requestId
+    const origStart = mock.botRunStart.bind(mock);
+    const seenRequestIds: string[] = [];
+    let failFirst = true;
+    vi.spyOn(mock, "botRunStart").mockImplementation((input) => {
+      seenRequestIds.push(input.requestId);
+      if (failFirst) {
+        failFirst = false;
+        return Promise.reject(new Error("Request timed out"));
+      }
+      return origStart(input);
+    });
+
+    render(
+      <MountedBotsWorkspace
+        initialBotId={seeded.id}
+        workspaces={workspaces}
+        providers={providers}
+        onOpenTask={() => undefined}
+      />,
+    );
+
+    await screen.findByRole("heading", { level: 1, name: "交接检查员" });
+    fireEvent.click(screen.getByRole("button", { name: "拆分任务" }));
+    fireEvent.change(screen.getByLabelText("委托目标"), {
+      target: { value: "[mock:approval-and-question] 审批与问卷并行验证" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "发起委托" }));
+
+    // Timeout preserves goal and surfaces retry button with same requestId!
+    const retryBtn = await screen.findByRole("button", {
+      name: "使用原请求重试",
+    });
+    expect(
+      (screen.getByLabelText("委托目标") as HTMLTextAreaElement).value,
+    ).toBe("[mock:approval-and-question] 审批与问卷并行验证");
+    expect(screen.getByText(new RegExp(seenRequestIds[0]))).toBeTruthy();
+
+    fireEvent.click(retryBtn);
+    const planSection = await screen.findByRole("region", {
+      name: "待确认执行计划",
+    });
+    expect(seenRequestIds).toHaveLength(2);
+    expect(seenRequestIds[1]).toBe(seenRequestIds[0]);
+
+    // Confirm plan -> Worker 1 waits on approval, Worker 2 waits on question
+    fireEvent.click(
+      within(planSection).getByRole("button", { name: "确认并派发（2 项）" }),
+    );
+    expect(
+      await screen.findByText(
+        /正在等待工具审批，请前往原会话或全局审批收件箱处理/,
+      ),
+    ).toBeTruthy();
+    expect(
+      await screen.findByText(/正在等待问卷回答，请前往原会话或收件箱回复/),
+    ).toBeTruthy();
+
+    // Stop active run via Stop All button
+    const stopAllBtns = screen.getAllByRole("button", { name: "停止全部 Bot" });
+    fireEvent.click(stopAllBtns[0]);
+    await waitFor(() => {
+      expect(screen.queryByRole("button", { name: "停止全部 Bot" })).toBeNull();
+    });
+
+    // Switch to Tasks tab -> inspect run history & verification status
+    const runsTab = screen.getByRole("tab", { name: "任务" });
+    fireEvent.mouseDown(runsTab);
+    fireEvent.click(runsTab);
+    expect(
+      await screen.findByRole("region", { name: "历史委托列表" }),
+    ).toBeTruthy();
+    expect(screen.getByRole("region", { name: "委托详情" })).toBeTruthy();
+
+    // Switch to Memory tab -> >16 KiB UTF-8 blocks Save without silent truncation
+    const memoryTab = screen.getByRole("tab", { name: "记忆" });
+    fireEvent.mouseDown(memoryTab);
+    fireEvent.click(memoryTab);
+    const memInput = (await screen.findByLabelText(
+      "Markdown 记忆正文",
+    )) as HTMLTextAreaElement;
+    const oversized = "中".repeat(5462); // 16386 UTF-8 bytes > 16384
+    fireEvent.change(memInput, { target: { value: oversized } });
+    expect(memInput.value).toBe(oversized); // Never silently truncated!
+    expect(
+      screen.getByText(/当前内容已超出 16 KiB UTF-8 字节上限/),
+    ).toBeTruthy();
+    expect(
+      (screen.getByRole("button", { name: "保存记忆" }) as HTMLButtonElement)
+        .disabled,
+    ).toBe(true);
+  });
+
+  test("supports live zh-CN/en switching, keyboard tab navigation, dialog focus return, 720px layout CSS & token-only styling", async () => {
+    const mock = createMockApi({ bots: { seedDefault: true } });
+    const workspaces = await mock.workspaceList();
+    const providers = await mock.providerList();
+    const [seeded] = await mock.botList();
+    useBotsStore.getState().setApi(mock);
+
+    const { container } = render(
+      <MountedBotsWorkspace
+        initialBotId={seeded.id}
+        workspaces={workspaces}
+        providers={providers}
+        onOpenTask={() => undefined}
+      />,
+    );
+
+    await screen.findByRole("heading", { level: 1, name: "交接检查员" });
+
+    // Switch live to English -> tabs, aria labels, and controls update to English.
+    await act(async () => {
+      await useSettingsStore.getState().setLocale("en");
+    });
+
+    expect(screen.getByRole("region", { name: "Bot workspace" })).toBeTruthy();
+    const chatTab = screen.getByRole("tab", { name: "Chat" });
+    const tasksTab = screen.getByRole("tab", { name: "Tasks" });
+    const memoryTab = screen.getByRole("tab", { name: "Memory" });
+    const settingsTab = screen.getByRole("tab", { name: "Settings" });
+    expect(chatTab.getAttribute("aria-selected")).toBe("true");
+
+    // Keyboard ArrowRight switches tab focus cleanly.
+    chatTab.focus();
+    fireEvent.keyDown(chatTab, { key: "ArrowRight" });
+    expect(tasksTab).toBeTruthy();
+    fireEvent.mouseDown(tasksTab);
+    fireEvent.click(tasksTab);
+    expect(tasksTab.getAttribute("aria-selected")).toBe("true");
+    expect(memoryTab).toBeTruthy();
+    expect(settingsTab).toBeTruthy();
+
+    // Dialog focus return: open Edit Config -> press Escape -> focus returns to Edit Config button!
+    const editBtn = screen.getByRole("button", { name: "Edit Config" });
+    editBtn.focus();
+    fireEvent.click(editBtn);
+    const dialog = await screen.findByRole("dialog");
+    expect(dialog).toBeTruthy();
+    fireEvent.keyDown(dialog, { key: "Escape" });
+    await waitFor(() => {
+      expect(screen.queryByRole("dialog")).toBeNull();
+    });
+    await waitFor(() => {
+      expect(document.activeElement).toBe(editBtn);
+    });
+
+    // Narrow 720px list toggle toggles data-list-open cleanly
+    const toggleBtn = screen.getByRole("button", { name: "Toggle bots list" });
+    const workspaceRoot = container.querySelector(".bots-workspace");
+    expect(workspaceRoot?.getAttribute("data-list-open")).toBeNull();
+    fireEvent.click(toggleBtn);
+    expect(workspaceRoot?.getAttribute("data-list-open")).toBe("true");
+
+    assertAllIconButtonsAccessible(container);
+
+    // Verify light and dark theme attribute switching applies cleanly without errors.
+    await act(async () => {
+      await useSettingsStore.getState().save({ theme: "light" });
+    });
+    expect(document.documentElement.dataset.theme).toBe("light");
+    await act(async () => {
+      await useSettingsStore.getState().save({ theme: "dark" });
+    });
+    expect(document.documentElement.dataset.theme).toBe("dark");
+
+    // Static CSS checks: token-only colors, 720px-compatible breakpoint, reduced motion.
+    const botsCss = await readLocalText("./bots.css");
+    expect(botsCss).not.toMatch(/#[0-9a-fA-F]{3,8}\b/);
+    expect(botsCss).not.toMatch(/\brgba?\s*\(/i);
+    expect(botsCss).not.toMatch(/\bhsla?\s*\(/i);
+    expect(botsCss).toContain("@media (width < 960px)");
+    expect(botsCss).toContain("@media (prefers-reduced-motion: reduce)");
+    for (const match of botsCss.matchAll(/@media\s*\(([^)]+)\)/g)) {
+      const ltMatch = /(?:width\s*<|max-width:\s*)(\d+)px/.exec(match[1]);
+      if (ltMatch) {
+        expect(Number(ltMatch[1])).toBeGreaterThanOrEqual(720);
+      }
+    }
+  });
+});

@@ -1,0 +1,537 @@
+import {
+  BOT_EMPTY_MEMORY_REVISION,
+  type BotProfile,
+  type BotRun,
+  type BotSaveInput,
+  type BotSummary,
+} from "@braid/protocol-ts";
+import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
+import { createMockApi } from "../lib/ipc/mock";
+import {
+  EMPTY_COMPOSER_DRAFT,
+  parseBotError,
+  selectActiveBotCount,
+  selectActiveBotTaskIds,
+  selectBotOnlyPendingActions,
+  selectBotRuntimeSummary,
+  selectEnabledBotCount,
+  selectHasActiveBotRuns,
+  selectPendingActions,
+  selectTotalPendingCount,
+  useBotsStore,
+  utf8ByteLength,
+} from "./bots";
+
+function createDeferred<T>() {
+  let resolve!: (value: T) => void;
+  let reject!: (reason?: unknown) => void;
+  const promise = new Promise<T>((res, rej) => {
+    resolve = res;
+    reject = rej;
+  });
+  return { promise, resolve, reject };
+}
+
+function makeBotInput(overrides?: Partial<BotSaveInput>): BotSaveInput {
+  return {
+    id: null,
+    expectedRevision: null,
+    name: "Inspector Alpha",
+    avatar: "clipboardCheck",
+    purpose: "Check handoff docs and test evidence",
+    rules: "Never edit STATUS.md",
+    workspaceId: "ws-braid",
+    coordinator: {
+      key: "coordinator",
+      label: "Coordinator",
+      provider: "agy",
+      model: "gemini-4-neon",
+      effort: "high",
+    },
+    workers: [
+      {
+        key: "reviewer",
+        label: "Reviewer",
+        provider: "codex",
+        model: "gpt-5.3-codex",
+        effort: "high",
+      },
+      {
+        key: "tester",
+        label: "Tester",
+        provider: "mock",
+        model: "mock-fast",
+        effort: "medium",
+      },
+    ],
+    limits: {
+      maxWorkers: 3,
+      maxParallel: 2,
+      timeoutMinutes: 30,
+      dailySteps: 20,
+      dailyTokens: null,
+    },
+    enabled: true,
+    archived: false,
+    ...overrides,
+  };
+}
+
+describe("useBotsStore", () => {
+  beforeEach(() => {
+    useBotsStore.getState().setApi(null);
+    useBotsStore.getState().reset();
+  });
+
+  afterEach(() => {
+    useBotsStore.getState().setApi(null);
+    useBotsStore.getState().reset();
+    vi.restoreAllMocks();
+  });
+
+  test("deduplicates concurrent refreshSummaries calls, discards out-of-order stale responses, and never calls botMemoryGet", async () => {
+    const mock = createMockApi({ bots: { seedDefault: true } });
+    const memSpy = vi.spyOn(mock, "botMemoryGet");
+
+    const firstDeferred = createDeferred<BotSummary[]>();
+    const secondDeferred = createDeferred<BotSummary[]>();
+    let callCount = 0;
+
+    const listSpy = vi.spyOn(mock, "botList").mockImplementation(() => {
+      callCount += 1;
+      if (callCount === 1) return firstDeferred.promise;
+      if (callCount === 2) return secondDeferred.promise;
+      return Promise.resolve([]);
+    });
+
+    useBotsStore.getState().setApi(mock);
+
+    // Concurrent calls with identical includeArchived coalesce into 1 IPC call.
+    const p1 = useBotsStore.getState().refreshSummaries(false);
+    const p2 = useBotsStore.getState().refreshSummaries(false);
+    expect(listSpy).toHaveBeenCalledTimes(1);
+
+    // Trigger a newer call with includeArchived = true while p1/p2 are still inflight.
+    const p3 = useBotsStore.getState().loadSummaries(true);
+    expect(listSpy).toHaveBeenCalledTimes(2);
+
+    const freshSummary: BotSummary = {
+      id: "bot-fresh",
+      revision: 3,
+      name: "Fresh Bot",
+      avatar: "bot",
+      purpose: "Fresh",
+      workspaceId: "ws-braid",
+      workspaceName: "Braid",
+      workspaceMissing: false,
+      coordinatorProvider: "agy",
+      workerCount: 1,
+      enabled: true,
+      archived: true,
+      memoryRevision: BOT_EMPTY_MEMORY_REVISION,
+      pendingCount: 0,
+      pendingActions: [],
+      activeTaskIds: [],
+      dailyUsage: {
+        utcDay: "2026-12-29",
+        resetsAt: 1_800_000_000_000,
+        stepsUsed: 0,
+        stepsLimit: 20,
+        tokensUsed: 0,
+        tokenCompleteness: "complete",
+      },
+      createdAt: 1000,
+      updatedAt: 2000,
+    };
+    const staleSummary: BotSummary = {
+      ...freshSummary,
+      id: "bot-stale",
+      revision: 1,
+      name: "Stale Bot",
+      archived: false,
+    };
+
+    // Newer call resolves FIRST.
+    secondDeferred.resolve([freshSummary]);
+    await p3;
+    expect(useBotsStore.getState().summaries.map((s) => s.id)).toEqual([
+      "bot-fresh",
+    ]);
+
+    // Older call resolves LATER -> must be discarded!
+    firstDeferred.resolve([staleSummary]);
+    await Promise.all([p1, p2]);
+    expect(useBotsStore.getState().summaries.map((s) => s.id)).toEqual([
+      "bot-fresh",
+    ]);
+    expect(memSpy).not.toHaveBeenCalled();
+  });
+
+  test("rapidly switching bots discards stale bot detail/runs without clobbering active selection or lower revisions", async () => {
+    const mock = createMockApi({ bots: { seedDefault: false } });
+    const botA = await mock.botSave(makeBotInput({ name: "Bot A" }));
+    const botB = await mock.botSave(makeBotInput({ name: "Bot B" }));
+    const runA = await mock.botRunStart({
+      botId: botA.id,
+      requestId: "req-a",
+      mode: "answer",
+      goal: "Run on A",
+      expectedProfileRevision: botA.revision,
+      expectedMemoryRevision: botA.memoryRevision,
+    });
+    const runB = await mock.botRunStart({
+      botId: botB.id,
+      requestId: "req-b",
+      mode: "answer",
+      goal: "Run on B",
+      expectedProfileRevision: botB.revision,
+      expectedMemoryRevision: botB.memoryRevision,
+    });
+
+    const origRunList = mock.botRunList.bind(mock);
+    const runListADeferred =
+      createDeferred<Awaited<ReturnType<typeof origRunList>>>();
+    vi.spyOn(mock, "botRunList").mockImplementation((botId, cursor, limit) => {
+      if (botId === botA.id) return runListADeferred.promise;
+      return origRunList(botId, cursor, limit);
+    });
+
+    useBotsStore.getState().setApi(mock);
+    await useBotsStore.getState().loadSummaries();
+
+    // Select Bot A -> kick off slow runs load, then immediately switch to Bot B.
+    useBotsStore.getState().selectBot(botA.id);
+    const loadAPromise = useBotsStore.getState().loadRuns(botA.id, true);
+
+    useBotsStore.getState().selectBot(botB.id);
+    await useBotsStore.getState().loadRuns(botB.id, true);
+
+    expect(useBotsStore.getState().selectedBotId).toBe(botB.id);
+    expect(useBotsStore.getState().selectedRunId).toBe(runB.id);
+
+    // Now Bot A's slower response arrives -> must NOT overwrite selectedBotId or selectedRunId!
+    runListADeferred.resolve(await origRunList(botA.id, null, null));
+    await loadAPromise;
+
+    expect(useBotsStore.getState().selectedBotId).toBe(botB.id);
+    expect(useBotsStore.getState().selectedRunId).toBe(runB.id);
+    expect(useBotsStore.getState().runsPagesByBot[botA.id]?.items[0]?.id).toBe(
+      runA.id,
+    );
+
+    // Lower revision profile response is ignored if newer revision is already cached.
+    const updatedB = await mock.botSave(
+      makeBotInput({
+        id: botB.id,
+        expectedRevision: botB.revision,
+        name: "Bot B v2",
+      }),
+    );
+    const origBotGet = mock.botGet.bind(mock);
+    const staleProfileDef = createDeferred<BotProfile>();
+    let getCount = 0;
+    vi.spyOn(mock, "botGet").mockImplementation((id) => {
+      if (id === botB.id) {
+        getCount += 1;
+        if (getCount === 1) return staleProfileDef.promise;
+        return Promise.resolve(updatedB);
+      }
+      return origBotGet(id);
+    });
+
+    const slowGet = useBotsStore.getState().loadBotDetail(botB.id);
+    const fastGet = useBotsStore.getState().loadBotDetail(botB.id);
+    await fastGet;
+    expect(useBotsStore.getState().profilesById[botB.id]?.revision).toBe(2);
+
+    staleProfileDef.resolve({ ...botB, revision: 1, name: "Stale Bot B v1" });
+    await slowGet;
+    expect(useBotsStore.getState().profilesById[botB.id]?.revision).toBe(2);
+    expect(useBotsStore.getState().profilesById[botB.id]?.name).toBe(
+      "Bot B v2",
+    );
+  });
+
+  test("isolates drafts per bot and preserves requestId across timeout retries", async () => {
+    const mock = createMockApi({ bots: { seedDefault: false } });
+    const botA = await mock.botSave(makeBotInput({ name: "Bot A" }));
+    const botB = await mock.botSave(makeBotInput({ name: "Bot B" }));
+
+    useBotsStore.getState().setApi(mock);
+    await useBotsStore.getState().loadSummaries();
+
+    useBotsStore
+      .getState()
+      .setDraft(botA.id, { goal: "Goal only for A", mode: "answer" });
+    expect(useBotsStore.getState().draftsByBot[botB.id]).toBeUndefined();
+    expect(
+      (useBotsStore.getState().draftsByBot[botB.id] ?? EMPTY_COMPOSER_DRAFT)
+        .goal,
+    ).toBe("");
+
+    // First startRun fails with a timeout -> draft goal AND requestId are preserved.
+    const origStart = mock.botRunStart.bind(mock);
+    const seenRequestIds: string[] = [];
+    let attempt = 0;
+    vi.spyOn(mock, "botRunStart").mockImplementation((input) => {
+      seenRequestIds.push(input.requestId);
+      attempt += 1;
+      if (attempt === 1) {
+        return Promise.reject(new Error("Request timed out after 15000ms"));
+      }
+      return origStart(input);
+    });
+
+    await expect(
+      useBotsStore.getState().startRun(botA.id, "answer", "Goal only for A"),
+    ).rejects.toThrow(/timed out/i);
+
+    const draftAfterTimeout = useBotsStore.getState().draftsByBot[botA.id];
+    expect(draftAfterTimeout?.goal).toBe("Goal only for A");
+    expect(draftAfterTimeout?.pendingRequestId).toBe(seenRequestIds[0]);
+    expect(draftAfterTimeout?.error?.isTimeout).toBe(true);
+
+    // Retrying with same goal/mode reuses the EXACT same requestId.
+    const created = await useBotsStore
+      .getState()
+      .startRun(botA.id, "answer", "Goal only for A");
+    expect(seenRequestIds).toHaveLength(2);
+    expect(seenRequestIds[1]).toBe(seenRequestIds[0]);
+    expect(created.requestId).toBe(seenRequestIds[0]);
+    expect(useBotsStore.getState().draftsByBot[botA.id]?.goal).toBe("");
+    expect(
+      useBotsStore.getState().draftsByBot[botA.id]?.pendingRequestId,
+    ).toBeNull();
+  });
+
+  test("prevents duplicate plan confirmation on rapid double-click and surfaces stale revision errors", async () => {
+    const mock = createMockApi({ bots: { seedDefault: false } });
+    const bot = await mock.botSave(makeBotInput());
+    useBotsStore.getState().setApi(mock);
+    await useBotsStore.getState().loadSummaries();
+
+    const planned = await useBotsStore
+      .getState()
+      .startRun(bot.id, "plan", "Split verification");
+    expect(planned.status).toBe("awaitingPlan");
+    expect(planned.steps).toHaveLength(1);
+
+    const origConfirm = mock.botPlanConfirm.bind(mock);
+    const deferred = createDeferred<BotRun>();
+    const confirmSpy = vi
+      .spyOn(mock, "botPlanConfirm")
+      .mockImplementationOnce(() => deferred.promise)
+      .mockImplementation(origConfirm);
+
+    const items = (planned.plan?.items ?? []).map((item) => ({
+      id: item.id,
+      title: item.title,
+      targetKey: item.targetKey,
+      prompt: item.prompt,
+    }));
+
+    // Double-click synchronously -> strictly ONE IPC call!
+    const click1 = useBotsStore
+      .getState()
+      .confirmPlan(planned.id, planned.revision, items);
+    const click2 = useBotsStore
+      .getState()
+      .confirmPlan(planned.id, planned.revision, items);
+    expect(confirmSpy).toHaveBeenCalledTimes(1);
+    expect(useBotsStore.getState().confirmingRunIds[planned.id]).toBe(true);
+
+    const settled = await origConfirm({
+      runId: planned.id,
+      expectedRevision: planned.revision,
+      items,
+    });
+    deferred.resolve(settled);
+
+    const [r1, r2] = await Promise.all([click1, click2]);
+    expect(r1.id).toBe(r2.id);
+    expect(
+      useBotsStore.getState().confirmingRunIds[planned.id],
+    ).toBeUndefined();
+
+    // Test stale revision conflict error parsing on a second plan run.
+    const planned2 = await useBotsStore
+      .getState()
+      .startRun(bot.id, "plan", "Second split");
+    const items2 = (planned2.plan?.items ?? []).map((item) => ({
+      id: item.id,
+      title: item.title,
+      targetKey: item.targetKey,
+      prompt: item.prompt,
+    }));
+    await expect(
+      useBotsStore
+        .getState()
+        .confirmPlan(planned2.id, planned2.revision - 1, items2),
+    ).rejects.toMatchObject({ code: "conflict" });
+    expect(
+      useBotsStore.getState().runActionErrorById[planned2.id]?.reasonCode,
+    ).toBe("revisionMismatch");
+  });
+
+  test("lazy-loads memory, preserves draft on conflict, supports appendToMemoryDraft without auto-saving, and paginates runs", async () => {
+    let clock = 1_800_000_000_000;
+    const mock = createMockApi({
+      bots: { now: () => (clock += 1_000), seedDefault: false },
+    });
+    const bot = await mock.botSave(makeBotInput());
+    const memGetSpy = vi.spyOn(mock, "botMemoryGet");
+    const memSaveSpy = vi.spyOn(mock, "botMemorySave");
+
+    useBotsStore.getState().setApi(mock);
+    await useBotsStore.getState().loadSummaries();
+    useBotsStore.getState().selectBot(bot.id);
+    await useBotsStore.getState().loadBotDetail(bot.id);
+    await useBotsStore.getState().loadRuns(bot.id, true);
+
+    // Never loads memory until explicitly requested.
+    expect(memGetSpy).toHaveBeenCalledTimes(0);
+
+    // Appending a result excerpt before memory loads does NOT auto-save and combines on loadMemory.
+    useBotsStore.getState().appendToMemoryDraft(bot.id, "Lesson from run 1");
+    expect(memSaveSpy).toHaveBeenCalledTimes(0);
+
+    await mock.botMemorySave({
+      botId: bot.id,
+      markdown: "Existing rule",
+      expectedRevision: BOT_EMPTY_MEMORY_REVISION,
+    });
+    memSaveSpy.mockClear();
+
+    const loaded = await useBotsStore.getState().loadMemory(bot.id);
+    expect(memGetSpy).toHaveBeenCalledTimes(1);
+    expect(loaded?.markdown).toBe("Existing rule");
+    expect(useBotsStore.getState().memoryDraftByBot[bot.id]).toBe(
+      "Existing rule\n\nLesson from run 1\n",
+    );
+    expect(memSaveSpy).toHaveBeenCalledTimes(0);
+
+    // External edit creates a conflict -> user draft must be preserved!
+    await mock.botMemorySave({
+      botId: bot.id,
+      markdown: "External edit on disk",
+      expectedRevision: loaded?.revision as string,
+    });
+    await expect(
+      useBotsStore
+        .getState()
+        .saveMemory(bot.id, "My local conflict draft", loaded?.revision),
+    ).rejects.toMatchObject({ code: "conflict" });
+
+    expect(useBotsStore.getState().memoryConflictByBot[bot.id]).toBe(true);
+    expect(useBotsStore.getState().memoryDraftByBot[bot.id]).toBe(
+      "My local conflict draft",
+    );
+
+    // Reload latest while preserving draft -> updates base revision, keeps user draft.
+    const reloaded = await useBotsStore
+      .getState()
+      .loadMemory(bot.id, { preserveDraft: true });
+    expect(reloaded?.markdown).toBe("External edit on disk");
+    expect(useBotsStore.getState().memoryDraftByBot[bot.id]).toBe(
+      "My local conflict draft",
+    );
+
+    // Saving now uses the refreshed revision and succeeds.
+    const saved = await useBotsStore
+      .getState()
+      .saveMemory(bot.id, "Merged draft");
+    expect(saved.markdown).toBe("Merged draft");
+    expect(useBotsStore.getState().memoryConflictByBot[bot.id]).toBe(false);
+
+    // Pagination check: create 3 runs and page with limit=2.
+    await useBotsStore.getState().startRun(bot.id, "answer", "Run 1");
+    await useBotsStore.getState().startRun(bot.id, "answer", "Run 2");
+    await useBotsStore.getState().startRun(bot.id, "answer", "Run 3");
+
+    const p1 = await useBotsStore.getState().loadRuns(bot.id, true, 2);
+    expect(p1?.items).toHaveLength(2);
+    expect(p1?.hasMore).toBe(true);
+    const p2 = await useBotsStore.getState().loadMoreRuns(bot.id, 2);
+    expect(p2?.items).toHaveLength(1);
+    expect(p2?.hasMore).toBe(false);
+    expect(useBotsStore.getState().runsPagesByBot[bot.id]?.items).toHaveLength(
+      3,
+    );
+  });
+
+  test("exposes accurate WP-160 selectors, stopAll behavior, and UTF-8 / error helpers", async () => {
+    const mock = createMockApi({ bots: { seedDefault: false } });
+    const botA = await mock.botSave(makeBotInput({ name: "Bot A" }));
+    const botB = await mock.botSave(makeBotInput({ name: "Bot B" }));
+
+    useBotsStore.getState().setApi(mock);
+    await useBotsStore.getState().loadSummaries();
+
+    expect(selectEnabledBotCount(useBotsStore.getState())).toBe(2);
+    expect(selectActiveBotCount(useBotsStore.getState())).toBe(0);
+    expect(selectHasActiveBotRuns(useBotsStore.getState())).toBe(false);
+
+    // Bot A -> awaitingPlan (planConfirm pending)
+    const runA = await useBotsStore
+      .getState()
+      .startRun(botA.id, "plan", "Plan A");
+    // Bot B -> executing with approval + question
+    const planB = await useBotsStore
+      .getState()
+      .startRun(botB.id, "plan", "[mock:approval-and-question] Plan B");
+    await useBotsStore.getState().confirmPlan(
+      planB.id,
+      planB.revision,
+      (planB.plan?.items ?? []).map((i) => ({
+        id: i.id,
+        title: i.title,
+        targetKey: i.targetKey,
+        prompt: i.prompt,
+      })),
+    );
+    await useBotsStore.getState().refreshSummaries();
+
+    const state = useBotsStore.getState();
+    expect(selectActiveBotCount(state)).toBe(2);
+    expect(selectHasActiveBotRuns(state)).toBe(true);
+    expect(selectTotalPendingCount(state)).toBe(3); // 1 planConfirm + 1 approval + 1 question
+    expect(selectPendingActions(state)).toHaveLength(3);
+    expect(selectBotOnlyPendingActions(state)).toHaveLength(1);
+    expect(selectBotOnlyPendingActions(state)[0].kind).toBe("planConfirm");
+    expect(selectActiveBotTaskIds(state).length).toBeGreaterThanOrEqual(2);
+
+    const runtimeA = selectBotRuntimeSummary(state, botA.id);
+    expect(runtimeA).toMatchObject({
+      isActive: true,
+      status: "awaitingPlan",
+      pendingCount: 1,
+      pendingKind: "planConfirm",
+      enabled: true,
+      archived: false,
+    });
+
+    // stopAll cancels active Bot runs without touching ordinary user task-running.
+    const ordinaryBefore = await mock.taskGet("task-running");
+    expect(ordinaryBefore.status).toBe("running");
+
+    const report = await useBotsStore.getState().stopAll();
+    expect(report.requestedCount).toBe(2);
+    expect(report.unverifiedCount).toBe(0);
+    expect((await mock.taskGet("task-running")).status).toBe("running");
+
+    await useBotsStore.getState().refreshSummaries();
+    expect(selectActiveBotCount(useBotsStore.getState())).toBe(0);
+    expect(selectHasActiveBotRuns(useBotsStore.getState())).toBe(false);
+    expect(useBotsStore.getState().runsById[runA.id]?.status).toBe("cancelled");
+
+    // Utility checks
+    expect(utf8ByteLength("中文")).toBe(6);
+    expect(
+      parseBotError({ code: "conflict", message: "[secretDetected] blocked" }),
+    ).toMatchObject({
+      code: "conflict",
+      reasonCode: "secretDetected",
+      isTimeout: false,
+    });
+  });
+});
