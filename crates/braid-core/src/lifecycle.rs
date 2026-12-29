@@ -93,6 +93,7 @@ struct TaskLifecycleState {
     consecutive_crashes: u32,
     last_crashed_turn_id: Option<TurnId>,
     pending_context_summary: bool,
+    no_auto_retry_turn: Option<TurnId>,
 }
 
 /// Coordinates startup interrupted-task recovery, lazy-resume fallback summaries,
@@ -163,12 +164,42 @@ impl SessionLifecycle {
 
         let count = entry.consecutive_crashes;
         let breaker_tripped = count >= max;
+        let auto_retry_suppressed = entry
+            .no_auto_retry_turn
+            .as_deref()
+            .is_some_and(|managed| turn_id.is_none() || turn_id == Some(managed));
         CrashDecision {
             consecutive_crashes: count,
             max_consecutive_crashes: max,
             breaker_tripped,
-            can_auto_retry: !breaker_tripped,
+            can_auto_retry: !breaker_tripped && !auto_retry_suppressed,
         }
+    }
+
+    /// Disables implicit automatic crash retry for a managed Bot first turn.
+    pub(crate) fn disable_auto_retry_for_turn(&self, task_id: &str, turn_id: &str) {
+        let mut map = self.tasks.lock();
+        map.entry(task_id.to_owned())
+            .or_default()
+            .no_auto_retry_turn = Some(turn_id.to_owned());
+    }
+
+    /// Clears the per-turn automatic crash-retry suppression (e.g. after user takeover on a new turn).
+    pub(crate) fn clear_no_auto_retry(&self, task_id: &str) {
+        if let Some(entry) = self.tasks.lock().get_mut(task_id) {
+            entry.no_auto_retry_turn = None;
+        }
+    }
+
+    /// Returns `true` when implicit automatic retry is explicitly disabled for `task_id`
+    /// (and optionally the specific `turn_id`).
+    pub(crate) fn is_auto_retry_disabled(&self, task_id: &str, turn_id: Option<&str>) -> bool {
+        self.tasks.lock().get(task_id).is_some_and(|entry| {
+            entry
+                .no_auto_retry_turn
+                .as_deref()
+                .is_some_and(|managed| turn_id.is_none() || turn_id == Some(managed))
+        })
     }
 
     /// Resets the consecutive crash counter after a turn completes successfully.
@@ -194,7 +225,7 @@ impl SessionLifecycle {
 
     /// Returns `true` while automatic retry is still allowed for `task_id`.
     pub fn can_auto_retry(&self, task_id: &str) -> bool {
-        !self.is_crash_circuit_open(task_id)
+        !self.is_crash_circuit_open(task_id) && !self.is_auto_retry_disabled(task_id, None)
     }
 
     /// Marks that the next dispatched prompt for `task_id` should prepend a recent-history
@@ -750,5 +781,26 @@ mod tests {
             Duration::from_secs(60),
         );
         assert_eq!(candidates, vec!["expired-task".to_owned()]);
+    }
+
+    #[test]
+    fn managed_turn_suppresses_auto_retry_until_cleared_on_takeover() {
+        let lifecycle = SessionLifecycle::new(LifecycleConfig {
+            auto_retry_on_crash: true,
+            ..Default::default()
+        });
+        lifecycle.disable_auto_retry_for_turn("bot-task", "turn-managed");
+        assert!(!lifecycle.can_auto_retry("bot-task"));
+
+        let crash = lifecycle.record_crash("bot-task", Some("turn-managed"));
+        assert!(!crash.breaker_tripped);
+        assert!(!crash.can_auto_retry);
+
+        // User starts a follow-up turn -> clears suppression and allows normal crash policy.
+        lifecycle.clear_no_auto_retry("bot-task");
+        lifecycle.record_turn_success("bot-task");
+        assert!(lifecycle.can_auto_retry("bot-task"));
+        let crash2 = lifecycle.record_crash("bot-task", Some("turn-user-2"));
+        assert!(crash2.can_auto_retry);
     }
 }

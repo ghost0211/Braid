@@ -2,6 +2,7 @@
 
 pub mod approval;
 pub mod bot_context;
+pub mod bot_execution;
 pub mod cli_resume;
 pub mod compare;
 pub mod compare_verify;

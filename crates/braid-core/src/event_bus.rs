@@ -352,6 +352,14 @@ impl EventBus {
         }
     }
 
+    /// Returns the currently tracked active turn ID for `task_id`, if any.
+    pub(crate) fn active_turn_id(&self, task_id: &str) -> Option<TurnId> {
+        self.task_meta
+            .lock()
+            .get(task_id)
+            .and_then(|entry| entry.active_turn_id.clone())
+    }
+
     /// Publishes a user prompt saved before provider startup and suppresses the provider's echo.
     pub(crate) fn broadcast_prepared_turn(&self, envelope: TaskEventEnvelope, turn_id: TurnId) {
         self.task_meta
