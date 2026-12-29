@@ -142,3 +142,69 @@
 - **最终发布结论**：
   - **对 WP-154–WP-161 集成合入 `main`**：**建议通过（就绪）**——B1–B6 全部自动化门槛与全量 `pnpm check` 均绿，变更边界清晰。
   - **对 v0.9.0 正式对外发版（打 Tag / 发布安装包）**：**暂缓至完成真机冒烟补验（或按明确平台范围发布）**——在正式公开发布 v0.9.0 前，建议由发布者在真实桌面环境（含 Windows 主力平台 + 至少 1 台真实已登录本机 CLI 如 `agy`/`codex` + 如有条件配 1 台真实 OpenSSH 主机）执行一次 `braid-desktop` 手工冒烟与 `real_cli_and_ssh_handoff_inspector_manual_smoke`，确认真实 WebView IPC、Windows 路径/重解析点与外接 CLI 行为符合预期后再正式挂签发版；并在发布说明中与实测证据严格对齐。
+
+---
+
+## 9. v0.9.0 审核缺陷修复复验（WP-162A / WP-162 – WP-165）
+
+> **范围声明**：本节记录对 Astra 独立审核（基线 `5e92fde`）指出的 8 项缺陷（6 项实机复现缺陷 + 2 项代码确认缺陷）在集成 WP-162A、WP-162、WP-163、WP-164 后的全量回归固化与复验结果。仍严格区分 **(A) Mock 浏览器 E2E（`mockApi` / `pnpm dev:web`）**、**(B) 真实 Rust 离线内核 + SQLite `0009` + 真实磁盘 `MEMORY.md` + 临时 Git 仓库集成测试** 与 **(C) 未实测真机范围**。
+
+### 9.1 修复复验基线与环境
+
+| 项 | 值 |
+|---|---|
+| 验收与回归固化工作包 | WP-165（集成回归、真实异步 Mock E2E 与 Astra 审核 8 项缺陷全量复验） |
+| 集成基线 SHA | `b2d7aed99544e3c1a20a63bceb15f482c2f6324e`（`bots/v0.9.0-fix-integration`，已合入 WP-162A / WP-162 / WP-163 / WP-164 全部修复） |
+| 验证分支 | `wp/165-bot-fix-verification` |
+| 复验日期 | 2026-12-29 |
+| 操作系统与工具链 | Linux `x86_64` · `rustc 1.98.0` / `node v22.23.2` / `pnpm 10.27.0` / `git 2.43.0` / `python3 sqlite3 3.45.1` |
+| 构建缓存配置 | `CARGO_TARGET_DIR=/tmp/braid-bots-fix-target`、`CARGO_PROFILE_DEV_DEBUG=0`、`CARGO_INCREMENTAL=0`、`CARGO_BUILD_JOBS=6`（worktree 内零独立 `target/` 目录） |
+| 契约版本 | `v1.67`（纯兼容追加第 13 条命令 `bot_run_reconcile` 与 `BotReconcileAction` / `BotRunReconcileInput`，未改动 `BotReasonCode` 与 `BotAuditAction`） |
+
+### 9.2 Astra 审核 8 项缺陷逐条复验对照表（BUG-01 ～ BUG-08）
+
+| 缺陷编号 | 级别 | 归属修复包 | 审核复现/修复前问题 | 修复后实测行为 | 永久自动化回归测试名 | 验收截图 / 证据 |
+|---|---|---|---|---|---|---|
+| **BUG-01** | P0 | WP-162A + WP-162 | 真实命令先返回 `planning` 且初始 `selectedBotRunId === null` 时，无事件纯轮询场景下 6.7s 后 `botRunGet` 仍为 `0` 次，聊天页永久卡在 `planning` 不显示 `.bots-plan-card` | 从空态新建 Bot 发起 `[mock:async-plan] [mock:silent-async]` 先渲染 `planning`，无需手动刷新即由纯轮询自动调用 `botRunGet` 并呈现 `.bots-plan-card`；确认 `[mock:async-exec]` 执行中切往设置页与聊天页再返回 Bots，终态 `review` 准确同步且停止轮询 | `e2e/bots.spec.ts` → `BUG-01 真实异步无事件纯轮询自动呈现计划卡与执行中切换视图终态同步`；Vitest：`bots.test.tsx` (`BUG-01: async [mock:async-plan] & [mock:async-exec] ...`)、`sync.test.ts`、`stores/bots.test.ts`、`bot-shell.test.tsx` | [wp165-01-async-plan-auto-sync.png](../handoff/assets/wp165-01-async-plan-auto-sync.png) |
+| **BUG-02** | P0 | WP-164（+ WP-163 兜底） | 模拟密钥 `sk-ant-api03-CANARYSECRET998877665544332211` 在助手回复落盘 `bot_steps.summary` 与 Provider `TurnError` 经 `bot_run_get` 返回前端均出现明文泄露 | 统一脱敏入口覆盖 `sk-*` 与通用 `api_key=...` 赋值；先脱敏再截断，直接查询 SQLite `braid.db` 的 `bot_steps`、`bot_runs`、`bot_audit` 原始列及 `bot_run_get` / `bot_run_list` / `bot_list` IPC 返回体全链路零模拟密钥原文，统一落盘占位符 `[已脱敏：检测到疑似密钥片段]` | `bots_integration.rs` → `wp165_bug02_secret_zero_leakage_across_raw_sqlite_and_ipc`；`bot_execution.rs` (`bug02_assistant_reply_and_coordinator_plan_secrets_never_persist_to_sqlite`, `bug02_provider_turn_error_and_bot_execution_error_redact_secrets_in_sqlite_and_ipc`)；`bot_runner::aggregate` 3 项单测；`bot_context` 脱敏单测 | 真实 SQLite `SELECT *` + IPC JSON 双层零泄露断言通过 |
+| **BUG-03** | P0 | WP-163 | `max_parallel = 1` 时 Worker 1 超时且忽略取消进入 `Reconciling` 后释放了并发信号量，导致启动第 2 个 Worker（`launches = 2`），突破并发上限 | Worker 1 返回 `NeedsReconciliation` 时执行 `permit.forget()` 保留并发容量，通过 `halt_tx(ReconciliationPending)` 原子阻断剩余未启动 Worker 为 `Blocked(ReconciliationPending)` 并释放其未用步数预留；实测 `launches == 1`、`W1 = Reconciling(StopUnverified)`、`W2 = Blocked(ReconciliationPending)`、`steps_used == 2` | `bots_integration.rs` → `wp165_bug03_max_parallel_cap_holds_when_worker_times_out_unverified`；`bot_runner_recovery.rs` → `wp163_bug03_worker_timeout_unverified_never_exceeds_max_parallel` | 真实核心 + `step_timeout_override` 实测 `launches == 1` |
+| **BUG-04** | P1 | WP-162A + WP-162 + WP-163 | SSH 断连或未证实停止进入 `Reconciling` 后，重复 `bot_run_cancel` 保持 `Reconciling` 且新委托报 `ActiveRunExists`，缺少人工核实解除占槽路径导致 Bot 永久锁死 | 契约 `v1.67` 新增第 13 条命令 `bot_run_reconcile(reprobe \| confirmStopped)` 并接入桌面端 `AppState` 与 `<BotReconcileBanner />`：重复取消继续保活不绕过、`Reprobe` 未证实时递增 `revision` 并提示反馈、补齐终态后自动结算释放、`ConfirmStopped` 弹出显式风险确认弹窗（声明不终止孤儿远端进程且不自动清理 Worktree）后保留已完成步结为 `Partial`/`Interrupted`、写脱敏审计、立即释放槽位并可发起新委托 | `bots_integration.rs` → `wp165_bug04_ssh_reconciling_manual_verify_and_reprobe_recovery_loop`；`e2e/bots.spec.ts` → `BUG-04 人工核实解除 Reconciling 占槽闭环与重新核实自动结算`；`bot_runner_recovery.rs` (`wp163_bug04_...`)；`bots_store.rs`；`braid-desktop` (`all_13_frozen_bot_commands_...`、`desktop_app_state_drives_all_13_bot_commands_...`)；`bots.test.tsx` (`BUG-04 UI`) | [wp165-02-reconciling-banner-reprobe.png](../handoff/assets/wp165-02-reconciling-banner-reprobe.png)、[wp165-03-reconcile-confirm-dialog.png](../handoff/assets/wp165-03-reconcile-confirm-dialog.png) |
+| **BUG-05** | P1 | WP-163 | 3 个串行 Worker 执行时删除首个活动 Task，调度器未中止后续步骤，继续启动 W2、W3（`launches = 3`） | 在释放并发槽前触发 `halt_tx(TaskDeleted / TaskTakenOver)` 并原子调用 `block_unstarted_steps` 将未启动的 `Reserved` 步骤标记为 `Blocked` 并释放未用步数预留，保留已完成步结果；实测删 Task 与原会话接管均严格 `launches == 1`、`W2/W3 = Blocked`、`steps_used == 2` | `bots_integration.rs` → `wp165_bug05_deleting_active_worker_task_or_takeover_halts_remaining_workers`；`bot_runner.rs` → `wp163_bug05_delete_and_takeover_halt_unstarted_workers_and_bug06_partial_cancel` | 真实核心 3 串行 Worker 实测 `launches == 1` |
+| **BUG-06** | P1 | WP-163 | 协调步骤或尾步已 `Completed` 但尚未 `finalize_run` / `record_plan_draft` 时收到 `bot_run_cancel`，结果被误覆写为 `Cancelled` 丢失已完成产出 | `request_run_cancel_in` 识别已全部终态步骤返回 `already_finished: true` 而不改状态，由 `settle_already_finished_run` 在 `run_settle_locks` 保护下按真实结果收尾为 `Review` 或解析草稿进入 `AwaitingPlan`；存在已完成步且取消未启动步时结为 `Partial` | `bots_integration.rs` → `wp165_bug06_late_cancel_before_finalize_preserves_completed_results`；`bot_runner_recovery.rs` → `wp163_bug06_late_cancel_after_step_completed_before_finalize_preserves_outcome`；`bot_runner.rs` Part D；`bots_store.rs` | 真实核心故障钩子注入汇总前取消，保留 `Review`/`AwaitingPlan` |
+| **BUG-07** | P1（代码确认） | WP-164 | 非 Unix（Windows）平台记忆文件硬链接计数与文件身份校验为占位 stub，缺少 NTFS 硬链接 / 重解析点句柄级校验与 TOCTOU 防护 | 引入跨平台 `FileIdentity`（Unix `dev/ino` + Windows `volume_serial/index_high/index_low`），在 `#[cfg(windows)]` 下使用 `FILE_FLAG_OPEN_REPARSE_POINT` + `GetFileInformationByHandle` 校验重解析点、目录/设备、`nNumberOfLinks > 1` 与替换前身份一致；非 Unix/Windows 平台默认 fail-closed；Linux 下通过纯判定逻辑单测与 Unix 同内容换 inode TOCTOU 拒绝测试覆盖 | `braid-core` 单元/集成测试：`bot_context::memory::tests::file_identity_matches_unix_and_windows_variants_strictly`、`windows_handle_info_validation_detects_reparse_points_hardlinks_and_non_regular_files`、`pre_replace_recheck_rejects_toctou_identity_swap_even_with_identical_content`、`bot_context_sanitize_secret_text_and_generic_assignments_and_file_identity` | Linux 自动化逻辑与 TOCTOU 覆盖通过；`windows-sys-0.61.2` 签名已静态核对；**Windows 真机编译与 NTFS 实测仍属未验证范围（见 §9.5）** |
+| **BUG-08** | P2（代码确认） | WP-162 | (a) `BotChatTab` 硬编码 `.slice(0, 6)` 截断更早历史；(b) 过期 `runsById` 缓存导致轮询不停；(c) 高频流式增量事件触发 `botList` 风暴 | (a) 移除 6 条截断并以并发上限 4 按需加载全部已分页历史，未就绪展示占位卡；(b) `selectHasActiveBotRuns` 以权威 `summaries` 为准，Run 结束后轮询立即清零；(c) `sync.ts` 仅监听里程碑事件白名单 + `seq` 缺口，50 条高频 delta 触发 `0` 次 `botList` | `e2e/bots.spec.ts` → `BUG-08 历史分页完整加载并渲染全部更早条目（不被 6 条截断）`（23 条跨 2 页完整渲染）；Vitest：`bots.test.tsx` (`BUG-08a`)、`sync.test.ts` (`BUG-01 & BUG-08b`, `BUG-08c`) | 真实浏览器 23 条历史全渲染 + Vitest 50 条流式事件 `0` 次 `botList` |
+
+### 9.3 修复复验全量命令与门禁实测数据
+
+| # | 验证层级 | 执行命令 | 结果 | 通过 / 失败 / 跳过 | 耗时 / 备注 |
+|---|---|---|---|---|---|
+| 1 | Mock 浏览器 E2E（Chromium） | `pnpm e2e bots` | 通过 | `6 / 0 / 0` | 1.4m（原有 WP-161 3 项 + 新增 WP-165 3 项）；0 console errors、0 page errors、零横向溢出、退出后零残留 `vite`/`playwright` 进程 |
+| 2 | 真实 Rust 离线核心综合集成回归 | `cargo test -p braid-core --test bots_integration -- --nocapture` | 通过 | `10 / 0 / 1` | 0.94s（原有 WP-161 5 项 + 新增 WP-165 5 项）；1 项 `#[ignore]` 为真机外部 CLI/SSH 手工冒烟 |
+| 3 | Tauri 桌面端 13 条命令与 `AppState` | `cargo test -p braid-desktop` | 通过 | `29 / 0 / 0` | 5.70s（含 13 条冻结 Bot 命令映射与 `AppState` 端到端闭环验证） |
+| 4 | 远控网关与 CLI/MCP 回归 | `cargo test -p braid-server` | 通过 | `29 / 0 / 0` | 单元 19 + `gateway_e2e` 10；零新增 Bot 管理路由/工具 |
+| 5 | 全仓门禁：`pnpm check`（总退出码 `0`） | `pnpm check` | 通过 | 全绿（3m11s） | `biome ci .`（450 文件 0 errors，1 条既有 `reef-surface.ts:8` warning）、`pnpm typecheck`（`protocol-ts` 77ms + `desktop` 1.2s）、Vitest（`97 文件 822 / 0 / 0`，51.86s）、`check:types`（`up to date`）、`cargo fmt --all --check`（0 差异）、`cargo clippy --workspace --all-targets -- -D warnings`（0 警告）、`cargo test --workspace`（`77 套件 863 / 0 / 26`）、`pnpm build --debug`（前端 1.11s + Rust 11.72s，产物 `/tmp/braid-bots-fix-target/debug/braid-desktop`） |
+
+### 9.4 修复复验脱敏截图清单（`docs/handoff/assets/wp165-*.png`）
+
+全部 3 张截图均由 `pnpm e2e bots` 在 `1440×900` 深色中文视口下生成并经人工视觉核验（0 console errors、0 page errors、零横向溢出、零敏感数据）：
+
+| 截图路径 | 对应缺陷 | 核验内容 |
+|---|---|---|
+| [wp165-01-async-plan-auto-sync.png](../handoff/assets/wp165-01-async-plan-auto-sync.png) | BUG-01 | 从空态新建 Bot 发送 `[mock:async-plan] [mock:silent-async]` 后，无任务事件、未点击刷新，纯轮询自动拉取并渲染 `.bots-plan-card`（「待确认执行计划」+ 确认前 0 Worker 提示 + 占槽提示） |
+| [wp165-02-reconciling-banner-reprobe.png](../handoff/assets/wp165-02-reconciling-banner-reprobe.png) | BUG-04 | `[mock:unverified-stop]` 取消进入 `Reconciling` 后点击「重新核实状态」：保留红色 `<BotReconcileBanner />`、展示内联核实未证实反馈与 Toast、展示「重新核实状态 / 打开关联会话 / 确认已停止并释放槽位」三操作并锁定输入框 |
+| [wp165-03-reconcile-confirm-dialog.png](../handoff/assets/wp165-03-reconcile-confirm-dialog.png) | BUG-04 | 点击「确认已停止并释放槽位」后弹出的显式风险确认对话框：明确声明「不会终止孤儿远端进程」「不会自动清理独立 Git Worktree」，列出受影响独立 Worktree 路径，并提供「取消 / 确认释放槽位」显式动作 |
+
+### 9.5 未验证真机范围声明（继续诚实保留）
+
+本轮修复与 WP-165 全量复验运行在 Linux `x86_64` 离线测试环境，以下真机范围**尚未实测**，发布前仍须诚实声明并按需补验：
+1. **Windows 真机编译与 NTFS 实测（BUG-07 重点）**：本机未安装 `x86_64-pc-windows-gnu` / MSVC 交叉编译工具链，亦未在真实 Windows 10/11 主机上编译 `#[cfg(windows)]` 路径的 `GetFileInformationByHandle` 调用或实测 NTFS 硬链接（`mklink /H`）与目录联接/重解析点（`mklink /J` / `mklink /D`）拒绝行为（仅完成了 `windows-sys-0.61.2` 源码签名核对与平台无关判定逻辑单测）。
+2. **真实已登录外部 CLI Agent 真机执行**：未在真实登录账号下运行 `agy`、`codex`、`claude`、`opencode`、`pi` 等外部 CLI 进程（`cargo test --workspace` 中 26 项 `#[ignore]` 用例保持跳过）。
+3. **真实远端 OpenSSH 主机端到端执行**：未连接真实远端 OpenSSH 服务器验证真实网络中断、远端孤儿进程核查与 `bot_run_reconcile` 人工确认恢复。
+4. **macOS 真机与真实桌面 Tauri WebView 图形界面点测**：`pnpm e2e bots` 运行于 Chromium + `mockApi`（`pnpm dev:web`），尚未在真机桌面窗口内执行真实 WebView ↔ Tauri IPC 人工点测。
+
+### 9.6 本轮缺陷修复复验结论
+
+- **Astra 审核 8 项缺陷闭环状态**：BUG-01 ～ BUG-08 已全部在对应工作包修复并在 WP-165 建立永久自动化回归覆盖，未发现新增回归或修复遗漏；全仓 `pnpm check` 与 4 组专项回归均 100% 通过。
+- **合并与发布建议**：
+  - **合入主干**：具备合入条件（待人工审阅后由合并者处理）。
+  - **v0.9.0 正式发版前**：建议在 Windows 真机（重点验证 BUG-07 `GetFileInformationByHandle` 编译与 NTFS 硬链接/重解析点测试 + 真实 Tauri WebView 启动）及真实本机 CLI / 可选 OpenSSH 环境下补跑一次真机冒烟后再打 Tag 发版。
