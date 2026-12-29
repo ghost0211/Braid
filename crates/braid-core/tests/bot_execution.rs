@@ -13,14 +13,15 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use braid_core::bot_context::{
-    CoordinatorPromptInput, WorkerPromptInput, assemble_coordinator_prompt, assemble_worker_prompt,
-    parse_coordinator_plan,
+    BOT_REDACTED_SECRET_PLACEHOLDER, CoordinatorPromptInput, WorkerPromptInput,
+    assemble_coordinator_prompt, assemble_worker_prompt, parse_coordinator_plan,
 };
 use braid_core::bot_execution::{
     BotExecutionError, BotExecutionRuntime, BotExecutionRuntimeConfig, BotStepExecutionResult,
     ExecuteBotStepRequest, ManagedCancelOutcome, ManagedTurnActivity, PersistedStepOutcome,
     verify_managed_session_isolation,
 };
+use braid_core::bot_runner::{RunSettlementDecision, classify_and_aggregate_run};
 use braid_core::error::Result;
 use braid_core::lifecycle::LifecycleConfig;
 use braid_core::provider::{EventSink, Provider, ProviderSession, SessionSpec};
@@ -3916,4 +3917,485 @@ async fn real_agent_cli_bot_step_manual_smoke() {
         detail: "manual real-agent smoke test placeholder".into(),
     };
     assert_eq!(err.reason_code(), Some(BotReasonCode::TargetUnavailable));
+}
+
+#[tokio::test]
+async fn bug02_assistant_reply_and_coordinator_plan_secrets_never_persist_to_sqlite() {
+    let temp = tempfile::tempdir().unwrap();
+    let repo_dir = temp.path().join("repo-bug02-a");
+    let wt_root = temp.path().join("wt-bug02-a");
+    let store_dir = temp.path().join("store-bug02-a");
+    let base_commit = init_git_repo(&repo_dir);
+
+    let store = Store::open_in(&store_dir).await.unwrap();
+    let git = Git::detect().await.unwrap();
+    let clock = Arc::new(ManualBotClock::new(1_798_560_000_000));
+    let runtime = BotExecutionRuntime::new(
+        store.clone(),
+        Some(git.clone()),
+        BotExecutionRuntimeConfig {
+            worktree_root: Some(wt_root.clone()),
+            liveness_poll_interval: Duration::from_millis(50),
+            ..Default::default()
+        },
+        Some(Arc::clone(&clock) as _),
+    );
+
+    let leaked_plan_key = "sk-ant-api03-CANARYSECRET998877665544332211";
+    let leaked_tail_token = "api_key=tail_secret_past_4k_boundary_99887766";
+    let coord_plan_json = serde_json::json!({
+        "version": 1,
+        "items": [
+            {
+                "title": "含密钥计划",
+                "targetKey": "worker",
+                "prompt": format!("use {leaked_plan_key}")
+            }
+        ]
+    })
+    .to_string();
+
+    // Turn 1: coordinator plan JSON carrying a simulated Anthropic key.
+    // Turn 2: long answer reply with a secret placed PAST BOT_MAX_SUMMARY_BYTES to prove
+    //         redaction executes BEFORE truncation.
+    let provider = ScriptedProvider::new(
+        "secret-coord",
+        TurnBehavior::Complete {
+            messages: vec![("m1".into(), coord_plan_json.clone())],
+            usage: Some(TokenUsage {
+                input: 40,
+                output: 25,
+                cached: None,
+                reasoning: None,
+            }),
+            write_file: None,
+            suggest_title: None,
+            emit_reasoning_only: None,
+        },
+    );
+    let long_tail_reply = format!(
+        "{} {leaked_tail_token}",
+        "a".repeat(BOT_MAX_SUMMARY_BYTES + 64)
+    );
+    provider.set_turn_behavior(
+        2,
+        TurnBehavior::Complete {
+            messages: vec![("m2".into(), long_tail_reply)],
+            usage: Some(TokenUsage {
+                input: 50,
+                output: 30,
+                cached: None,
+                reasoning: None,
+            }),
+            write_file: None,
+            suggest_title: None,
+            emit_reasoning_only: None,
+        },
+    );
+    runtime.register_provider(Arc::new(ScriptedProviderHandle(Arc::clone(&provider))));
+
+    let ws = runtime
+        .workspaces()
+        .add(repo_dir.to_str().unwrap())
+        .await
+        .unwrap();
+    let coord_target = sample_target("coordinator", "secret-coord");
+    let worker_target = sample_target("worker", "secret-coord");
+
+    // --- Part A1: Direct executor run in Plan mode ---
+    let (_profile, plan_run) = seed_bot_and_run(
+        &store,
+        &clock,
+        &ws.id,
+        &base_commit,
+        coord_target.clone(),
+        vec![worker_target.clone()],
+        BotRunMode::Plan,
+        "bug02-plan-step",
+    )
+    .await;
+    let plan_step = &plan_run.steps[0];
+    let exec_res = runtime
+        .executor()
+        .execute_step(ExecuteBotStepRequest::new(
+            plan_step.id.clone(),
+            plan_run.id.clone(),
+            ws.id.clone(),
+            None,
+            base_commit.clone(),
+            "协调计划步骤".into(),
+            "生成计划".into(),
+        ))
+        .await
+        .unwrap();
+
+    let settled = match exec_res {
+        BotStepExecutionResult::Settled(s) => s,
+        other => panic!("expected Settled, got {other:?}"),
+    };
+    assert_eq!(settled.step.status, BotStepStatus::Completed);
+    assert_eq!(
+        settled.step.summary.as_deref(),
+        Some(BOT_REDACTED_SECRET_PLACEHOLDER)
+    );
+    assert!(settled.step.error.is_none());
+
+    // In-memory `raw_assistant_text` is preserved so strict plan parsing detects and rejects the secret!
+    let raw_plan = settled
+        .raw_assistant_text
+        .as_deref()
+        .expect("raw_assistant_text kept in memory for coordinator plan parsing");
+    let parse_err =
+        parse_coordinator_plan(raw_plan, std::slice::from_ref(&worker_target), 3).unwrap_err();
+    assert_eq!(parse_err.reason_code(), Some(BotReasonCode::SecretDetected));
+
+    // Direct SQLite reads MUST contain ZERO simulated secret plaintext!
+    let db_step = store
+        .bots()
+        .get_step(&plan_step.id)
+        .await
+        .unwrap()
+        .expect("persisted step");
+    let db_run = store
+        .bots()
+        .get_run(&plan_run.id)
+        .await
+        .unwrap()
+        .expect("persisted run");
+    assert_eq!(
+        db_step.summary.as_deref(),
+        Some(BOT_REDACTED_SECRET_PLACEHOLDER)
+    );
+    assert!(
+        !serde_json::to_string(&db_step)
+            .unwrap()
+            .contains(leaked_plan_key),
+        "SQLite bot_steps row must never store secret plaintext"
+    );
+    assert!(
+        !serde_json::to_string(&db_run)
+            .unwrap()
+            .contains(leaked_plan_key),
+        "SQLite BotRun row must never store secret plaintext"
+    );
+
+    // --- Part A2: Long reply with secret past 4 KiB truncation boundary ---
+    let (_profile2, ans_run) = seed_bot_and_run(
+        &store,
+        &clock,
+        &ws.id,
+        &base_commit,
+        coord_target.clone(),
+        vec![worker_target.clone()],
+        BotRunMode::Answer,
+        "bug02-long-reply",
+    )
+    .await;
+    let ans_step = &ans_run.steps[0];
+    let ans_res = runtime
+        .executor()
+        .execute_step(ExecuteBotStepRequest::new(
+            ans_step.id.clone(),
+            ans_run.id.clone(),
+            ws.id.clone(),
+            None,
+            base_commit,
+            "长回复脱敏步骤".into(),
+            "回答问题".into(),
+        ))
+        .await
+        .unwrap();
+    let settled_ans = match ans_res {
+        BotStepExecutionResult::Settled(s) => s,
+        other => panic!("expected Settled, got {other:?}"),
+    };
+    assert_eq!(
+        settled_ans.step.summary.as_deref(),
+        Some(BOT_REDACTED_SECRET_PLACEHOLDER)
+    );
+    let db_ans_step = store.bots().get_step(&ans_step.id).await.unwrap().unwrap();
+    assert_eq!(
+        db_ans_step.summary.as_deref(),
+        Some(BOT_REDACTED_SECRET_PLACEHOLDER)
+    );
+    assert!(
+        !serde_json::to_string(&db_ans_step)
+            .unwrap()
+            .contains("tail_secret_past_4k_boundary_99887766")
+    );
+
+    runtime.shutdown().await;
+
+    // --- Part A3: Full BraidCore Plan-mode flow (Astra BUG-02 repro) ---
+    let core = BraidCore::with_worktree_root(store.clone(), Some(git), wt_root);
+    let plan_provider = ScriptedProvider::new(
+        "secret-coord-core",
+        TurnBehavior::Complete {
+            messages: vec![("m3".into(), coord_plan_json)],
+            usage: Some(TokenUsage {
+                input: 40,
+                output: 25,
+                cached: None,
+                reasoning: None,
+            }),
+            write_file: None,
+            suggest_title: None,
+            emit_reasoning_only: None,
+        },
+    );
+    core.register_provider(Arc::new(ScriptedProviderHandle(plan_provider)));
+    let bot = core
+        .bot_save(BotSaveInput {
+            id: None,
+            expected_revision: None,
+            name: "计划密钥脱敏 Bot".into(),
+            avatar: BotAvatar::Shield,
+            purpose: "核对计划密钥不落盘".into(),
+            rules: "".into(),
+            workspace_id: ws.id.clone(),
+            coordinator: sample_target("coordinator", "secret-coord-core"),
+            workers: vec![sample_target("worker", "secret-coord-core")],
+            limits: BotLimits::default(),
+            enabled: true,
+            archived: false,
+        })
+        .await
+        .unwrap();
+    let started = core
+        .bot_run_start(braid_protocol::BotRunStartInput {
+            bot_id: bot.id.clone(),
+            request_id: "bug02-plan-core".into(),
+            mode: BotRunMode::Plan,
+            goal: "测试计划密钥拦截与落盘脱敏".into(),
+            expected_profile_revision: bot.revision,
+            expected_memory_revision: BOT_EMPTY_MEMORY_REVISION.to_owned(),
+        })
+        .await
+        .unwrap();
+    let finished = timeout(Duration::from_secs(10), async {
+        loop {
+            let cur = core.bot_run_get(&started.id).await.unwrap();
+            if cur.status.has_released_slot() {
+                break cur;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(finished.status, braid_protocol::BotRunStatus::Failed);
+    assert_eq!(finished.reason_code, Some(BotReasonCode::SecretDetected));
+    assert!(finished.raw_plan_output.is_none());
+    let raw_stored = store.bots().get_run(&started.id).await.unwrap().unwrap();
+    assert!(
+        !serde_json::to_string(&raw_stored)
+            .unwrap()
+            .contains(leaked_plan_key),
+        "raw SQLite BotRun must never contain leaked coordinator plan key"
+    );
+    assert!(
+        !serde_json::to_string(&finished)
+            .unwrap()
+            .contains(leaked_plan_key),
+        "IPC bot_run_get must never contain leaked coordinator plan key"
+    );
+    core.shutdown().await;
+}
+
+#[tokio::test]
+async fn bug02_provider_turn_error_and_bot_execution_error_redact_secrets_in_sqlite_and_ipc() {
+    let temp = tempfile::tempdir().unwrap();
+    let repo_dir = temp.path().join("repo-bug02-b");
+    let wt_root = temp.path().join("wt-bug02-b");
+    let store_dir = temp.path().join("store-bug02-b");
+    let base_commit = init_git_repo(&repo_dir);
+
+    let store = Store::open_in(&store_dir).await.unwrap();
+    let git = Git::detect().await.unwrap();
+    let clock = Arc::new(ManualBotClock::new(1_798_561_000_000));
+
+    let leaked_err_key = "sk-ant-api03-CANARYSECRET998877665544332211";
+    let leaked_exec_key = "ghp_CANARYEXECERROR1234567890abcdefgh";
+
+    // 1. Verify BotExecutionError::safe_error_text() & to_braid_error() redact secrets first.
+    let exec_err = BotExecutionError::Internal {
+        detail: format!("provider auth failed for {leaked_exec_key}"),
+    };
+    assert_eq!(exec_err.safe_error_text(), BOT_REDACTED_SECRET_PLACEHOLDER);
+    assert!(!exec_err.to_braid_error().message.contains(leaked_exec_key));
+
+    // 2. Provider throws TaskEvent::Error containing simulated key.
+    let err_provider = ScriptedProvider::new(
+        "err-provider",
+        TurnBehavior::CrashWithError {
+            message: format!("provider error {leaked_err_key}"),
+            recoverable: false,
+        },
+    );
+
+    let runtime = BotExecutionRuntime::new(
+        store.clone(),
+        Some(git.clone()),
+        BotExecutionRuntimeConfig {
+            worktree_root: Some(wt_root.clone()),
+            liveness_poll_interval: Duration::from_millis(50),
+            ..Default::default()
+        },
+        Some(Arc::clone(&clock) as _),
+    );
+    runtime.register_provider(Arc::new(ScriptedProviderHandle(Arc::clone(&err_provider))));
+
+    let ws = runtime
+        .workspaces()
+        .add(repo_dir.to_str().unwrap())
+        .await
+        .unwrap();
+    let coord_target = sample_target("coordinator", "err-provider");
+    let worker_target = sample_target("worker", "err-provider");
+
+    // --- Part B1: Direct executor settlement + direct SQLite & aggregation check ---
+    let (_profile, run) = seed_bot_and_run(
+        &store,
+        &clock,
+        &ws.id,
+        &base_commit,
+        coord_target.clone(),
+        vec![worker_target.clone()],
+        BotRunMode::Answer,
+        "bug02-err-direct",
+    )
+    .await;
+    let step = &run.steps[0];
+    let res = runtime
+        .executor()
+        .execute_step(ExecuteBotStepRequest::new(
+            step.id.clone(),
+            run.id.clone(),
+            ws.id.clone(),
+            None,
+            base_commit,
+            "错误脱敏步骤".into(),
+            "触发错误".into(),
+        ))
+        .await
+        .unwrap();
+    let settled = match res {
+        BotStepExecutionResult::Settled(s) => s,
+        other => panic!("expected Settled, got {other:?}"),
+    };
+    assert_eq!(settled.step.status, BotStepStatus::Failed);
+    assert_eq!(settled.step.reason_code, Some(BotReasonCode::TurnError));
+    assert_eq!(
+        settled.step.error.as_deref(),
+        Some(BOT_REDACTED_SECRET_PLACEHOLDER)
+    );
+
+    let db_step = store.bots().get_step(&step.id).await.unwrap().unwrap();
+    assert_eq!(
+        db_step.error.as_deref(),
+        Some(BOT_REDACTED_SECRET_PLACEHOLDER)
+    );
+    assert!(
+        !serde_json::to_string(&db_step)
+            .unwrap()
+            .contains(leaked_err_key),
+        "SQLite bot_steps.error must never store secret plaintext"
+    );
+
+    let db_run = store.bots().get_run(&run.id).await.unwrap().unwrap();
+    assert!(
+        !serde_json::to_string(&db_run)
+            .unwrap()
+            .contains(leaked_err_key),
+        "SQLite BotRun must never store secret plaintext"
+    );
+
+    match classify_and_aggregate_run(&db_run, 1_798_561_005_000) {
+        RunSettlementDecision::Finalize { error, result, .. } => {
+            assert_eq!(error.as_deref(), Some(BOT_REDACTED_SECRET_PLACEHOLDER));
+            assert_eq!(
+                result.items[0].error.as_deref(),
+                Some(BOT_REDACTED_SECRET_PLACEHOLDER)
+            );
+            assert!(
+                !serde_json::to_string(&result)
+                    .unwrap()
+                    .contains(leaked_err_key)
+            );
+        }
+        other => panic!("expected Finalize(Failed), got {other:?}"),
+    }
+    runtime.shutdown().await;
+
+    // --- Part B2: Full BraidCore BotRunner flow -> bot_run_get (redact_bot_run_secrets) ---
+    let core = BraidCore::with_worktree_root(store.clone(), Some(git), wt_root);
+    core.register_provider(Arc::new(ScriptedProviderHandle(Arc::clone(&err_provider))));
+    let bot = core
+        .bot_save(BotSaveInput {
+            id: None,
+            expected_revision: None,
+            name: "错误脱敏 Bot".into(),
+            avatar: BotAvatar::Shield,
+            purpose: "测试错误全链路脱敏".into(),
+            rules: "".into(),
+            workspace_id: ws.id.clone(),
+            coordinator: coord_target,
+            workers: vec![worker_target],
+            limits: BotLimits::default(),
+            enabled: true,
+            archived: false,
+        })
+        .await
+        .unwrap();
+
+    let started = core
+        .bot_run_start(braid_protocol::BotRunStartInput {
+            bot_id: bot.id.clone(),
+            request_id: "bug02-ipc-err".into(),
+            mode: BotRunMode::Answer,
+            goal: "触发 provider 报错".into(),
+            expected_profile_revision: bot.revision,
+            expected_memory_revision: BOT_EMPTY_MEMORY_REVISION.to_owned(),
+        })
+        .await
+        .unwrap();
+
+    let finished = timeout(Duration::from_secs(10), async {
+        loop {
+            let cur = core.bot_run_get(&started.id).await.unwrap();
+            if cur.status.has_released_slot() {
+                break cur;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .unwrap();
+
+    assert_eq!(finished.status, braid_protocol::BotRunStatus::Failed);
+    assert_eq!(
+        finished.error.as_deref(),
+        Some(BOT_REDACTED_SECRET_PLACEHOLDER)
+    );
+    let result = finished.result.as_ref().expect("result aggregated");
+    assert_eq!(
+        result.items[0].error.as_deref(),
+        Some(BOT_REDACTED_SECRET_PLACEHOLDER)
+    );
+    assert!(
+        !serde_json::to_string(&finished)
+            .unwrap()
+            .contains(leaked_err_key),
+        "bot_run_get IPC DTO must never leak secret plaintext"
+    );
+
+    let raw_stored_run = store.bots().get_run(&started.id).await.unwrap().unwrap();
+    assert!(
+        !serde_json::to_string(&raw_stored_run)
+            .unwrap()
+            .contains(leaked_err_key),
+        "raw SQLite BotRun must never contain secret plaintext"
+    );
+
+    core.shutdown().await;
 }

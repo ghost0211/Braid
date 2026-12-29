@@ -8,6 +8,7 @@ import type {
   TaskId,
 } from "@braid/protocol-ts";
 import {
+  AlertTriangle,
   ArrowLeft,
   CheckCheck,
   ListChecks,
@@ -27,6 +28,7 @@ import { formatDateTime, formatNumber, useI18n } from "../../i18n";
 import { isBotRunActiveStatus, useBotsStore } from "../../stores/bots";
 import { BotRunStatusBadge, BotVerificationBadge } from "./BotAvatarIcon";
 import { BotPlanConfirmCard } from "./BotPlanConfirmCard";
+import { BotReconcileBanner } from "./BotReconcileBanner";
 import { BotStepList } from "./BotStepList";
 import {
   formatBotActionError,
@@ -350,9 +352,26 @@ export function BotRunsTab({
                 <p>{selectedRun.goal}</p>
               </div>
 
+              {selectedRun.status === "reconciling" && (
+                <BotReconcileBanner run={selectedRun} onOpenTask={onOpenTask} />
+              )}
+
               {actionError && (
                 <div className="bots-banner" data-tone="danger" role="alert">
-                  <span>{formatBotActionError(actionError, t)}</span>
+                  <AlertTriangle size={14} aria-hidden="true" />
+                  <div className="bots-banner-body">
+                    <span>{formatBotActionError(actionError, t)}</span>
+                    {actionError.reasonCode === "revisionMismatch" && (
+                      <Button
+                        type="button"
+                        variant="default"
+                        onClick={() => void loadRunDetail(selectedRun.id)}
+                      >
+                        <RefreshCw size={12} aria-hidden="true" />
+                        <span>{t("bots.chat.refreshRun")}</span>
+                      </Button>
+                    )}
+                  </div>
                 </div>
               )}
 

@@ -1,4 +1,4 @@
-//! Domain types, frozen limits, structured reason codes, and IPC DTOs for Braid Bots (contract v1.66).
+//! Domain types, frozen limits, structured reason codes, and IPC DTOs for Braid Bots (contract v1.66, extended in v1.67).
 
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
@@ -203,6 +203,11 @@ impl BotRunStatus {
     /// Returns `true` only when explicit user acceptance (`bot_run_accept`) is permitted.
     pub const fn can_accept(self) -> bool {
         matches!(self, Self::Review)
+    }
+
+    /// Returns `true` only when explicit reconciliation (`bot_run_reconcile`, v1.67) is permitted.
+    pub const fn can_reconcile(self) -> bool {
+        matches!(self, Self::Reconciling)
     }
 }
 
@@ -1095,6 +1100,25 @@ impl BotRunPage {
 pub struct BotRunAcceptInput {
     pub run_id: BotRunId,
     pub expected_revision: u64,
+}
+
+/// Explicit reconciliation action requested by the user for a [`BotRun`] stuck in `reconciling` (v1.67).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub enum BotReconcileAction {
+    /// Re-probe live session/process state and persisted events; settles and releases the slot if proven stopped.
+    Reprobe,
+    /// User manually confirms the remote/child process has stopped; forces settlement out of `reconciling` and releases the execution slot with a redacted audit entry.
+    ConfirmStopped,
+}
+
+/// Input payload for reconciling a Run stuck in `reconciling` status (`bot_run_reconcile`, v1.67).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct BotRunReconcileInput {
+    pub run_id: BotRunId,
+    pub expected_revision: u64,
+    pub action: BotReconcileAction,
 }
 
 /// One active Run targeted by `bot_stop_all`.

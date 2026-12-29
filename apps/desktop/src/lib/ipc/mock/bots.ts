@@ -21,6 +21,7 @@ import {
   type BotRunCursor,
   type BotRunId,
   type BotRunPage,
+  type BotRunReconcileInput,
   type BotRunStartInput,
   type BotRunStatus,
   type BotRunSummary,
@@ -53,12 +54,27 @@ import { ulid } from "ulid";
 import type { BraidApi, BraidError } from "../types";
 import type { TaskDiffStore } from "./seed";
 
+/** Default delay (ms) before `[mock:async-*]` Bot transitions auto-settle. */
+export const DEFAULT_BOT_ASYNC_TRANSITION_DELAY_MS = 300;
+
 /** Options for configuring the in-memory Bot mock engine (primarily in tests). */
 export interface MockBotsOptions {
   /** Deterministic clock returning epoch milliseconds. Defaults to `Date.now`. */
   now?: () => number;
   /** Whether to pre-seed the canonical "交接检查员" Bot and sample runs. Defaults to `true`. */
   seedDefault?: boolean;
+  /**
+   * Delay in milliseconds before `[mock:async-*]` transitions auto-fire.
+   * Defaults to `300`. Pass `null` (or `Infinity`) to disable timers so tests
+   * drive transitions strictly via `advanceAsyncTransitions()`.
+   */
+  asyncTransitionDelayMs?: number | null;
+  /**
+   * Whether `[mock:async-*]` transitions emit `taskEvent` / `taskUpdated` notifications.
+   * Defaults to `true`. Pass `false` (or include `[mock:silent-async]` in the goal) to test
+   * pure polling fallback without task push events.
+   */
+  emitAsyncTaskEvents?: boolean;
 }
 
 /** Provider readiness & host resolution supplied by the enclosing mock API. */
@@ -89,7 +105,7 @@ export interface MockBotsHostContext {
   options?: MockBotsOptions;
 }
 
-/** The 12 Bot commands on {@link BraidApi}. */
+/** The 13 Bot commands on {@link BraidApi}. */
 export type BotApiMethods = Pick<
   BraidApi,
   | "botList"
@@ -104,12 +120,17 @@ export type BotApiMethods = Pick<
   | "botRunCancel"
   | "botStopAll"
   | "botRunAccept"
+  | "botRunReconcile"
 >;
 
-/** In-memory Bot mock controller with lifecycle hooks and deterministic reset. */
+/** In-memory Bot mock controller with lifecycle hooks, async transition control, and deterministic reset. */
 export interface MockBotsModule {
   api: BotApiMethods;
   reset: () => void;
+  /** Deterministically executes queued `[mock:async-*]` transitions (optionally scoped to one Run) and returns the count executed. */
+  advanceAsyncTransitions: (runId?: BotRunId) => number;
+  /** Returns the number of currently queued `[mock:async-*]` transitions. */
+  pendingAsyncTransitionCount: () => number;
   getManagedTurnId: (taskId: TaskId) => TurnId | null;
   onApprovalResolved: (
     taskId: TaskId,
@@ -538,10 +559,30 @@ interface StoredRunRecord {
   requestFingerprint: string;
 }
 
+interface PendingAsyncTransition {
+  runId: BotRunId;
+  stage: "planning" | "executing";
+  timer: ReturnType<typeof setTimeout> | null;
+  execute: () => void;
+}
+
+function resolveAsyncTransitionDelayMs(
+  option: number | null | undefined,
+): number | null {
+  if (option === null) return null;
+  if (option === undefined) return DEFAULT_BOT_ASYNC_TRANSITION_DELAY_MS;
+  if (!Number.isFinite(option)) return null;
+  return Math.max(0, Math.floor(option));
+}
+
 /** Creates an isolated, resettable in-memory Bot mock engine integrated with {@link MockBotsHostContext}. */
 export function createMockBotsModule(ctx: MockBotsHostContext): MockBotsModule {
   const now = ctx.options?.now ?? (() => Date.now());
   const seedDefault = ctx.options?.seedDefault ?? true;
+  const asyncTransitionDelayMs = resolveAsyncTransitionDelayMs(
+    ctx.options?.asyncTransitionDelayMs,
+  );
+  const emitAsyncTaskEventsDefault = ctx.options?.emitAsyncTaskEvents ?? true;
 
   const bots = new Map<BotId, BotProfile>();
   const memories = new Map<BotId, StoredBotMemory>();
@@ -552,6 +593,81 @@ export function createMockBotsModule(ctx: MockBotsHostContext): MockBotsModule {
     { runId: BotRunId; stepId: string }
   >();
   const managedTaskIds = new Set<TaskId>();
+  const pendingAsyncTransitions = new Map<BotRunId, PendingAsyncTransition>();
+
+  function shouldEmitAsyncEvents(goal: string): boolean {
+    if (!emitAsyncTaskEventsDefault) return false;
+    return !goal.includes("[mock:silent-async]");
+  }
+
+  function cancelAsyncTransition(runId: BotRunId): void {
+    const pending = pendingAsyncTransitions.get(runId);
+    if (!pending) return;
+    if (pending.timer !== null) {
+      globalThis.clearTimeout(pending.timer);
+    }
+    pendingAsyncTransitions.delete(runId);
+  }
+
+  function clearAllAsyncTransitions(): void {
+    for (const pending of pendingAsyncTransitions.values()) {
+      if (pending.timer !== null) {
+        globalThis.clearTimeout(pending.timer);
+      }
+    }
+    pendingAsyncTransitions.clear();
+  }
+
+  function scheduleAsyncTransition(
+    runId: BotRunId,
+    stage: "planning" | "executing",
+    execute: () => void,
+  ): void {
+    cancelAsyncTransition(runId);
+    const entry: PendingAsyncTransition = {
+      runId,
+      stage,
+      timer: null,
+      execute,
+    };
+    pendingAsyncTransitions.set(runId, entry);
+    if (asyncTransitionDelayMs !== null) {
+      entry.timer = globalThis.setTimeout(() => {
+        const current = pendingAsyncTransitions.get(runId);
+        if (current !== entry) return;
+        pendingAsyncTransitions.delete(runId);
+        entry.timer = null;
+        entry.execute();
+      }, asyncTransitionDelayMs);
+    }
+  }
+
+  function advanceAsyncTransitions(runId?: BotRunId): number {
+    const targets: PendingAsyncTransition[] = [];
+    if (runId !== undefined) {
+      const single = pendingAsyncTransitions.get(runId);
+      if (single) targets.push(single);
+    } else {
+      targets.push(...pendingAsyncTransitions.values());
+    }
+    let count = 0;
+    for (const entry of targets) {
+      const current = pendingAsyncTransitions.get(entry.runId);
+      if (current !== entry) continue;
+      if (entry.timer !== null) {
+        globalThis.clearTimeout(entry.timer);
+        entry.timer = null;
+      }
+      pendingAsyncTransitions.delete(entry.runId);
+      entry.execute();
+      count += 1;
+    }
+    return count;
+  }
+
+  function pendingAsyncTransitionCount(): number {
+    return pendingAsyncTransitions.size;
+  }
 
   function getMemoryRecord(botId: BotId): StoredBotMemory {
     return (
@@ -1135,16 +1251,583 @@ export function createMockBotsModule(ctx: MockBotsHostContext): MockBotsModule {
     run.updatedAt = nowMs;
   }
 
+  function settleReconcilingRun(params: {
+    run: BotRun;
+    nowMs: number;
+    manualConfirm: boolean;
+  }): void {
+    const { run, nowMs, manualConfirm } = params;
+    const fallbackReason: BotReasonCode =
+      run.reasonCode === "interruptedOnRestart" ||
+      (!manualConfirm && run.reasonCode === "reconciliationPending")
+        ? "interruptedOnRestart"
+        : run.reasonCode === "stopUnverified"
+          ? "stopUnverified"
+          : "userCancelled";
+
+    for (const step of run.steps) {
+      if (!stepIsActive(step.status)) continue;
+      const stepReason: BotReasonCode =
+        step.reasonCode === "interruptedOnRestart" ||
+        (!manualConfirm && step.reasonCode === "reconciliationPending")
+          ? "interruptedOnRestart"
+          : step.reasonCode === "stopUnverified"
+            ? "stopUnverified"
+            : fallbackReason;
+      if (step.taskId) {
+        ctx.clearPendingForTask(step.taskId);
+        const task = ctx.tasks.get(step.taskId);
+        if (
+          task &&
+          (task.status === "starting" ||
+            task.status === "running" ||
+            task.status === "awaitingApproval")
+        ) {
+          task.status = "cancelled";
+          task.updatedAt = nowMs;
+          ctx.emitTaskUpdated(task);
+        }
+      }
+      step.status = "interrupted";
+      step.reasonCode = stepReason;
+      step.error = manualConfirm
+        ? "已人工确认远端或子进程已停止，保留关联任务与 Worktree 供检查。"
+        : "重新核实确认进程已停止且未产出完整结果，保留关联任务与 Worktree 供检查。";
+      step.waitingRequestId = undefined;
+      step.finishedAt = nowMs;
+    }
+
+    const workers = run.steps.filter((s) => s.kind === "worker");
+    const deliverableSteps = workers.length > 0 ? workers : run.steps;
+    const completedCount = deliverableSteps.filter(
+      (s) => s.status === "completed",
+    ).length;
+
+    if (
+      deliverableSteps.length > 0 &&
+      completedCount === deliverableSteps.length
+    ) {
+      run.status = "review";
+      run.reasonCode = undefined;
+      run.error = undefined;
+      run.result = buildResultFromSteps(
+        "succeeded",
+        `核实完成：全部 ${completedCount} 项已完成（未运行验收脚本，等待审阅）`,
+        run.steps,
+        nowMs,
+        "已释放执行槽，未执行项目验收脚本，请人工核对后决定是否验收。",
+      );
+    } else if (completedCount > 0) {
+      run.status = "partial";
+      run.reasonCode = fallbackReason;
+      run.error = manualConfirm
+        ? "已人工确认停止并释放执行槽：保留已完成子任务与证据，其余待核实步骤记为已中断。"
+        : "重新核实已结算并释放执行槽：保留已完成子任务与证据，其余步骤记为已中断。";
+      run.result = buildResultFromSteps(
+        "partial",
+        `部分完成（${manualConfirm ? "人工确认已停止" : "核实已结算"}）：${completedCount} 项完成，${deliverableSteps.length - completedCount} 项中断`,
+        run.steps,
+        nowMs,
+        "已释放执行槽，未执行项目验收脚本。",
+      );
+    } else {
+      run.status = "interrupted";
+      run.reasonCode = fallbackReason;
+      run.error = manualConfirm
+        ? "已人工确认停止并释放执行槽，未自动重发；请人工检查遗留 Worktree。"
+        : "重新核实确认已停止并释放执行槽，未自动重发；请人工检查遗留 Worktree。";
+      run.result = buildResultFromSteps(
+        "interrupted",
+        manualConfirm
+          ? "已人工确认停止并释放执行槽（请检查遗留 Worktree）"
+          : "核实确认已停止并释放执行槽（请检查遗留 Worktree）",
+        run.steps,
+        nowMs,
+        "已释放执行槽，未执行项目验收脚本。",
+      );
+    }
+
+    run.revision += 1;
+    run.updatedAt = nowMs;
+  }
+
+  function completeAnswerCoordinatorStep(params: {
+    bot: BotProfile;
+    memoryRevision: string;
+    run: BotRun;
+    coordStep: BotStep;
+    task: Task;
+    turnId: TurnId;
+    nowMs: number;
+    emitEvents: boolean;
+  }): void {
+    const {
+      bot,
+      memoryRevision,
+      run,
+      coordStep,
+      task,
+      turnId,
+      nowMs,
+      emitEvents,
+    } = params;
+    const goal = run.goal;
+
+    if (goal.includes("[mock:refusal]")) {
+      finishManagedStepTurn({
+        task,
+        step: coordStep,
+        turnId,
+        replyText: "抱歉，无法完成该请求。",
+        stopReason: "refusal",
+        usage: { input: 900, output: 45, cached: 0, reasoning: null },
+        usageKnown: true,
+        stepStatus: "incomplete",
+        reasonCode: "turnRefusal",
+        errorText: "模型拒答（stopReason=refusal），未标为成功。",
+        nowMs,
+        emitEvents,
+      });
+      run.status = "failed";
+      run.reasonCode = "turnRefusal";
+      run.error = coordStep.error;
+      run.result = buildResultFromSteps(
+        "failed",
+        "协调回合拒答，未取得可用结果",
+        run.steps,
+        nowMs,
+      );
+    } else if (goal.includes("[mock:max-tokens]")) {
+      finishManagedStepTurn({
+        task,
+        step: coordStep,
+        turnId,
+        replyText: "检查结论（在输出中途被截断）...",
+        stopReason: "maxTokens",
+        usage: { input: 1800, output: 4096, cached: 200, reasoning: null },
+        usageKnown: true,
+        stepStatus: "incomplete",
+        reasonCode: "turnMaxTokens",
+        errorText: "输出因 MaxTokens 截断，记为未完成。",
+        nowMs,
+        emitEvents,
+      });
+      run.status = "failed";
+      run.reasonCode = "turnMaxTokens";
+      run.error = coordStep.error;
+      run.result = buildResultFromSteps(
+        "failed",
+        "协调回合达到 MaxTokens 截断，未完成",
+        run.steps,
+        nowMs,
+      );
+    } else if (goal.includes("[mock:error]")) {
+      finishManagedStepTurn({
+        task,
+        step: coordStep,
+        turnId,
+        replyText: null,
+        stopReason: "error",
+        usage: null,
+        usageKnown: false,
+        stepStatus: "failed",
+        reasonCode: "turnError",
+        errorText: "协调 Agent 进程返回协议错误。",
+        nowMs,
+        emitEvents,
+      });
+      run.status = "failed";
+      run.reasonCode = "turnError";
+      run.error = coordStep.error;
+      run.result = buildResultFromSteps(
+        "failed",
+        "协调回合执行失败",
+        run.steps,
+        nowMs,
+      );
+    } else {
+      const answerText = `已完成「${bot.name}」直接核对（基线 ${DEFAULT_BASE_COMMIT.slice(0, 7)}，应用记忆版本 ${memoryRevision.slice(0, 8)}）：\n1. 已逐条核对目标「${truncateGoalPreview(goal)}」。\n2. 未修改 docs/STATUS.md；未运行验收脚本（标注未验证）。`;
+      finishManagedStepTurn({
+        task,
+        step: coordStep,
+        turnId,
+        replyText: answerText,
+        stopReason: "endTurn",
+        usage: { input: 1420, output: 380, cached: 512, reasoning: 120 },
+        usageKnown: true,
+        stepStatus: "completed",
+        nowMs,
+        emitEvents,
+      });
+      run.status = "review";
+      run.result = buildResultFromSteps(
+        "succeeded",
+        "直接答复已完成（未运行验收脚本，等待用户审阅）",
+        run.steps,
+        nowMs,
+        "未执行项目验收脚本，请人工核对后决定是否验收。",
+      );
+    }
+    run.revision += 1;
+    run.updatedAt = nowMs;
+  }
+
+  function completePlanCoordinatorStep(params: {
+    bot: BotProfile;
+    run: BotRun;
+    coordStep: BotStep;
+    task: Task;
+    turnId: TurnId;
+    nowMs: number;
+    emitEvents: boolean;
+  }): void {
+    const { bot, run, coordStep, task, turnId, nowMs, emitEvents } = params;
+    const goal = run.goal;
+
+    if (goal.includes("[mock:invalid-plan]")) {
+      const rawInvalid =
+        '好的，我建议这样执行：\n{"version":1,"autoApprove":true,"items":[]}';
+      finishManagedStepTurn({
+        task,
+        step: coordStep,
+        turnId,
+        replyText: rawInvalid,
+        stopReason: "endTurn",
+        usage: { input: 1120, output: 95, cached: 256, reasoning: null },
+        usageKnown: true,
+        stepStatus: "failed",
+        reasonCode: "planParseFailed",
+        errorText:
+          "协调器输出包含额外文本与未知字段，计划解析已拒绝（不自动重试）。",
+        nowMs,
+        emitEvents,
+      });
+      run.status = "failed";
+      run.reasonCode = "planParseFailed";
+      run.error = coordStep.error;
+      run.rawPlanOutput = rawInvalid;
+      run.result = buildResultFromSteps(
+        "failed",
+        "计划解析失败：保留原始回复供检查与重开",
+        run.steps,
+        nowMs,
+      );
+      run.revision += 1;
+      run.updatedAt = nowMs;
+      return;
+    }
+
+    if (bot.workers.length === 0) {
+      finishManagedStepTurn({
+        task,
+        step: coordStep,
+        turnId,
+        replyText: '{"version":1,"items":[]}',
+        stopReason: "endTurn",
+        usage: { input: 980, output: 40, cached: 120, reasoning: null },
+        usageKnown: true,
+        stepStatus: "failed",
+        reasonCode: "planUnauthorizedTarget",
+        errorText:
+          "当前 Bot 未配置任何可用 Worker 白名单目标，无法生成可执行计划。",
+        nowMs,
+        emitEvents,
+      });
+      run.status = "failed";
+      run.reasonCode = "planUnauthorizedTarget";
+      run.error = coordStep.error;
+      run.result = buildResultFromSteps(
+        "failed",
+        "无可用 Worker 白名单目标，计划被拒绝",
+        run.steps,
+        nowMs,
+      );
+      run.revision += 1;
+      run.updatedAt = nowMs;
+      return;
+    }
+
+    const targetA = bot.workers[0];
+    const targetB = bot.workers[1] ?? bot.workers[0];
+    const draftItems: BotPlanItem[] = [
+      {
+        id: ulid(),
+        title: "核对任务卡与交接证据",
+        targetKey: targetA.key,
+        prompt: `围绕目标「${truncateGoalPreview(goal)}」逐条核对任务卡验收标准与交接证据，列出缺失项。`,
+        resolvedTarget: structuredClone(targetA),
+      },
+      {
+        id: ulid(),
+        title: "核对测试覆盖与回归记录",
+        targetKey: targetB.key,
+        prompt: `围绕目标「${truncateGoalPreview(goal)}」检查测试覆盖与回归命令结果，列出未验证边界。`,
+        resolvedTarget: structuredClone(targetB),
+      },
+    ];
+    const planItems = draftItems.slice(
+      0,
+      Math.min(draftItems.length, bot.limits.maxWorkers),
+    );
+    const plan: BotPlan = {
+      version: BOT_PLAN_SCHEMA_VERSION,
+      items: planItems,
+    };
+    const rawPlanJson = JSON.stringify({
+      version: BOT_PLAN_SCHEMA_VERSION,
+      items: planItems.map(({ title, targetKey, prompt }) => ({
+        title,
+        targetKey,
+        prompt,
+      })),
+    });
+
+    finishManagedStepTurn({
+      task,
+      step: coordStep,
+      turnId,
+      replyText: rawPlanJson,
+      stopReason: "endTurn",
+      usage: { input: 1580, output: 240, cached: 440, reasoning: 95 },
+      usageKnown: true,
+      stepStatus: "completed",
+      nowMs,
+      emitEvents,
+    });
+    coordStep.summary = `已建议 ${planItems.length} 项子任务，等待用户删改并确认（确认前零 Worker）。`;
+    run.plan = plan;
+    run.status = "awaitingPlan";
+    run.revision += 1;
+    run.updatedAt = nowMs;
+  }
+
+  function finalizeWorkerStep(params: {
+    run: BotRun;
+    step: BotStep;
+    idx: number;
+    workerCount: number;
+    task: Task;
+    turnId: TurnId;
+    nowMs: number;
+    emitEvents: boolean;
+  }): void {
+    const { run, step, idx, workerCount, task, turnId, nowMs, emitEvents } =
+      params;
+    const goal = run.goal;
+
+    const pushPendingEvent = (event: TaskEvent) => {
+      if (emitEvents) {
+        const env = ctx.emitTaskEvent(task, turnId, event);
+        step.afterSeq = env.seq;
+      } else {
+        const seq = task.lastEventSeq + 1;
+        task.lastEventSeq = seq;
+        task.updatedAt = nowMs;
+        const env: TaskEventEnvelope = {
+          taskId: task.id,
+          seq,
+          ts: nowMs,
+          turnId,
+          event,
+        };
+        ctx.eventsByTask.get(task.id)?.push(env);
+        step.afterSeq = seq;
+      }
+    };
+
+    const needsApproval =
+      (goal.includes("[mock:approval]") ||
+        goal.includes("[mock:approval-and-question]")) &&
+      idx === 0;
+    const needsQuestion =
+      (goal.includes("[mock:question]") && idx === 0) ||
+      (goal.includes("[mock:approval-and-question]") && idx === 1);
+
+    if (needsApproval) {
+      const reqId = `perm-bot-${step.id}`;
+      step.status = "waitingApproval";
+      step.waitingRequestId = reqId;
+      task.status = "awaitingApproval";
+      task.updatedAt = nowMs;
+      const options = [
+        { id: "allow", label: "允许一次", kind: "allowOnce" as const },
+        { id: "deny", label: "拒绝", kind: "rejectOnce" as const },
+      ];
+      const pending: PendingApproval = {
+        taskId: task.id,
+        taskTitle: task.title,
+        provider: task.provider,
+        requestId: reqId,
+        title: `Bot 步骤「${step.title}」请求执行只读检查命令`,
+        detail: "git diff --stat HEAD",
+        options,
+        requestedAt: nowMs,
+      };
+      ctx.pendingApprovals.set(`${task.id}:${reqId}`, pending);
+      pushPendingEvent({
+        type: "permissionRequested",
+        requestId: reqId,
+        itemId: `tool-${step.id}`,
+        title: pending.title,
+        detail: pending.detail,
+        options,
+      });
+      if (emitEvents) {
+        ctx.emitTaskUpdated(task);
+      }
+      return;
+    }
+
+    if (needsQuestion) {
+      const reqId = `quest-bot-${step.id}`;
+      step.status = "waitingQuestion";
+      step.waitingRequestId = reqId;
+      task.status = "awaitingApproval";
+      task.updatedAt = nowMs;
+      const questions = [
+        {
+          id: "q1",
+          header: "核对范围",
+          prompt: "本次检查是否同时核对历史归档交接说明？",
+          options: [
+            {
+              id: "current_only",
+              label: "仅检查当前工作包",
+              description: "聚焦本次变更与验收证据",
+              recommended: true,
+            },
+            {
+              id: "include_prev",
+              label: "同时对比上一个交接",
+              description: "额外核对依赖链上下文",
+              recommended: false,
+            },
+          ],
+          multiSelect: false,
+          allowOther: true,
+          isSecret: false,
+        },
+      ];
+      const pendingQ: PendingQuestion = {
+        taskId: task.id,
+        taskTitle: task.title,
+        provider: task.provider,
+        requestId: reqId,
+        itemId: `qitem-${step.id}`,
+        title: `Bot 步骤「${step.title}」需要确认范围`,
+        mode: "blockingRpc",
+        questions,
+        requestedAt: nowMs,
+      };
+      ctx.pendingQuestions.set(`${task.id}:${reqId}`, pendingQ);
+      pushPendingEvent({
+        type: "questionRequested",
+        requestId: reqId,
+        itemId: pendingQ.itemId,
+        title: pendingQ.title,
+        mode: "blockingRpc",
+        questions,
+      });
+      if (emitEvents) {
+        ctx.emitTaskUpdated(task);
+      }
+      return;
+    }
+
+    if (
+      goal.includes("[mock:executing]") ||
+      goal.includes("[mock:unverified-stop]")
+    ) {
+      return;
+    }
+
+    if (goal.includes("[mock:partial]") && idx === workerCount - 1) {
+      finishManagedStepTurn({
+        task,
+        step,
+        turnId,
+        replyText: "检查未完整输出即到达上限...",
+        stopReason: "maxTokens",
+        usage: null,
+        usageKnown: false,
+        stepStatus: "incomplete",
+        reasonCode: "turnMaxTokens",
+        errorText:
+          "该 Worker 因达到 MaxTokens 截断未完成，且未上报 Token 用量。",
+        nowMs,
+        emitEvents,
+      });
+      return;
+    }
+
+    if (goal.includes("[mock:partial-error]") && idx === workerCount - 1) {
+      finishManagedStepTurn({
+        task,
+        step,
+        turnId,
+        replyText: null,
+        stopReason: "error",
+        usage: null,
+        usageKnown: false,
+        stepStatus: "failed",
+        reasonCode: "turnError",
+        errorText: "该 Worker 执行异常退出。",
+        nowMs,
+        emitEvents,
+      });
+      return;
+    }
+
+    finishManagedStepTurn({
+      task,
+      step,
+      turnId,
+      replyText: `子任务「${step.title}」已在独立 Worktree (${step.worktreeBranch}) 完成核对，未发现范围越界。`,
+      stopReason: "endTurn",
+      usage: {
+        input: 2000 + idx * 350,
+        output: 420 + idx * 80,
+        cached: 600,
+        reasoning: 100,
+      },
+      usageKnown: true,
+      stepStatus: "completed",
+      diff:
+        idx === 0
+          ? {
+              path: "docs/handoff/check-notes.md",
+              unified:
+                "--- a/docs/handoff/check-notes.md\n+++ b/docs/handoff/check-notes.md\n@@ -1,2 +1,4 @@\n # Check Notes\n+- 验收证据逐条对齐\n+- STATUS.md 保持未改动\n",
+              additions: 2,
+              deletions: 0,
+            }
+          : undefined,
+      nowMs,
+      emitEvents,
+    });
+  }
+
   function cancelRunInternal(
     run: BotRun,
     reasonCode: BotReasonCode,
     nowMs: number,
   ): { outcome: BotStopOutcome; affectedTaskIds: TaskId[] } {
+    cancelAsyncTransition(run.id);
     if (!runOccupiesSlot(run.status)) {
       return { outcome: "stopped", affectedTaskIds: [] };
     }
 
     const affectedTaskIds: TaskId[] = [];
+    // Repeated cancel/stopAll cannot escape `reconciling`; explicit `bot_run_reconcile` is required.
+    if (run.status === "reconciling" && reasonCode !== "workspaceMissing") {
+      for (const step of run.steps) {
+        if (stepIsActive(step.status) && step.taskId) {
+          affectedTaskIds.push(step.taskId);
+        }
+      }
+      return { outcome: "unverified", affectedTaskIds };
+    }
+
     if (
       run.goal.includes("[mock:unverified-stop]") &&
       (run.status === "executing" || run.status === "planning")
@@ -1157,7 +1840,11 @@ export function createMockBotsModule(ctx: MockBotsHostContext): MockBotsModule {
           step.status = "reconciling";
           step.reasonCode = "stopUnverified";
           step.error = "停止状态待核实，保留关联任务与 Worktree 供人工检查。";
-          if (step.taskId) affectedTaskIds.push(step.taskId);
+          step.waitingRequestId = undefined;
+          if (step.taskId) {
+            ctx.clearPendingForTask(step.taskId);
+            affectedTaskIds.push(step.taskId);
+          }
         }
       }
       run.revision += 1;
@@ -1208,6 +1895,7 @@ export function createMockBotsModule(ctx: MockBotsHostContext): MockBotsModule {
   }
 
   function seedInitialState(): void {
+    clearAllAsyncTransitions();
     bots.clear();
     memories.clear();
     runs.clear();
@@ -1909,222 +2597,88 @@ export function createMockBotsModule(ctx: MockBotsHostContext): MockBotsModule {
       }
 
       if (input.mode === "answer") {
-        if (goal.includes("[mock:refusal]")) {
-          finishManagedStepTurn({
-            task,
-            step: coordStep,
-            turnId,
-            replyText: "抱歉，无法完成该请求。",
-            stopReason: "refusal",
-            usage: { input: 900, output: 45, cached: 0, reasoning: null },
-            usageKnown: true,
-            stepStatus: "incomplete",
-            reasonCode: "turnRefusal",
-            errorText: "模型拒答（stopReason=refusal），未标为成功。",
-            nowMs,
-            emitEvents: true,
+        if (goal.includes("[mock:async-answer]")) {
+          scheduleAsyncTransition(runId, "planning", () => {
+            const currentRec = runs.get(runId);
+            if (currentRec?.run.status !== "planning") return;
+            const currentBot = bots.get(currentRec.run.botId);
+            const currentStep = currentRec.run.steps[0];
+            const currentTask = currentStep?.taskId
+              ? ctx.tasks.get(currentStep.taskId)
+              : undefined;
+            if (
+              !currentBot ||
+              !currentStep ||
+              currentStep.status !== "running" ||
+              !currentTask
+            ) {
+              return;
+            }
+            completeAnswerCoordinatorStep({
+              bot: currentBot,
+              memoryRevision: currentRec.run.memoryRevision,
+              run: currentRec.run,
+              coordStep: currentStep,
+              task: currentTask,
+              turnId: currentStep.turnId ?? turnId,
+              nowMs: now(),
+              emitEvents: shouldEmitAsyncEvents(currentRec.run.goal),
+            });
           });
-          run.status = "failed";
-          run.reasonCode = "turnRefusal";
-          run.error = coordStep.error;
-          run.result = buildResultFromSteps(
-            "failed",
-            "协调回合拒答，未取得可用结果",
-            run.steps,
-            nowMs,
-          );
-        } else if (goal.includes("[mock:max-tokens]")) {
-          finishManagedStepTurn({
-            task,
-            step: coordStep,
-            turnId,
-            replyText: "检查结论（在输出中途被截断）...",
-            stopReason: "maxTokens",
-            usage: { input: 1800, output: 4096, cached: 200, reasoning: null },
-            usageKnown: true,
-            stepStatus: "incomplete",
-            reasonCode: "turnMaxTokens",
-            errorText: "输出因 MaxTokens 截断，记为未完成。",
-            nowMs,
-            emitEvents: true,
-          });
-          run.status = "failed";
-          run.reasonCode = "turnMaxTokens";
-          run.error = coordStep.error;
-          run.result = buildResultFromSteps(
-            "failed",
-            "协调回合达到 MaxTokens 截断，未完成",
-            run.steps,
-            nowMs,
-          );
-        } else if (goal.includes("[mock:error]")) {
-          finishManagedStepTurn({
-            task,
-            step: coordStep,
-            turnId,
-            replyText: null,
-            stopReason: "error",
-            usage: null,
-            usageKnown: false,
-            stepStatus: "failed",
-            reasonCode: "turnError",
-            errorText: "协调 Agent 进程返回协议错误。",
-            nowMs,
-            emitEvents: true,
-          });
-          run.status = "failed";
-          run.reasonCode = "turnError";
-          run.error = coordStep.error;
-          run.result = buildResultFromSteps(
-            "failed",
-            "协调回合执行失败",
-            run.steps,
-            nowMs,
-          );
-        } else {
-          const answerText = `已完成「${bot.name}」直接核对（基线 ${DEFAULT_BASE_COMMIT.slice(0, 7)}，应用记忆版本 ${memory.revision.slice(0, 8)}）：\n1. 已逐条核对目标「${truncateGoalPreview(goal)}」。\n2. 未修改 docs/STATUS.md；未运行验收脚本（标注未验证）。`;
-          finishManagedStepTurn({
-            task,
-            step: coordStep,
-            turnId,
-            replyText: answerText,
-            stopReason: "endTurn",
-            usage: { input: 1420, output: 380, cached: 512, reasoning: 120 },
-            usageKnown: true,
-            stepStatus: "completed",
-            nowMs,
-            emitEvents: true,
-          });
-          run.status = "review";
-          run.result = buildResultFromSteps(
-            "succeeded",
-            "直接答复已完成（未运行验收脚本，等待用户审阅）",
-            run.steps,
-            nowMs,
-            "未执行项目验收脚本，请人工核对后决定是否验收。",
-          );
+          return structuredClone(run);
         }
-        run.revision += 1;
-        run.updatedAt = nowMs;
+        completeAnswerCoordinatorStep({
+          bot,
+          memoryRevision: memory.revision,
+          run,
+          coordStep,
+          task,
+          turnId,
+          nowMs,
+          emitEvents: true,
+        });
         return structuredClone(run);
       }
 
       // Plan mode
-      if (goal.includes("[mock:invalid-plan]")) {
-        const rawInvalid =
-          '好的，我建议这样执行：\n{"version":1,"autoApprove":true,"items":[]}';
-        finishManagedStepTurn({
-          task,
-          step: coordStep,
-          turnId,
-          replyText: rawInvalid,
-          stopReason: "endTurn",
-          usage: { input: 1120, output: 95, cached: 256, reasoning: null },
-          usageKnown: true,
-          stepStatus: "failed",
-          reasonCode: "planParseFailed",
-          errorText:
-            "协调器输出包含额外文本与未知字段，计划解析已拒绝（不自动重试）。",
-          nowMs,
-          emitEvents: true,
+      if (goal.includes("[mock:async-plan]")) {
+        scheduleAsyncTransition(runId, "planning", () => {
+          const currentRec = runs.get(runId);
+          if (currentRec?.run.status !== "planning") return;
+          const currentBot = bots.get(currentRec.run.botId);
+          const currentStep = currentRec.run.steps[0];
+          const currentTask = currentStep?.taskId
+            ? ctx.tasks.get(currentStep.taskId)
+            : undefined;
+          if (
+            !currentBot ||
+            !currentStep ||
+            currentStep.status !== "running" ||
+            !currentTask
+          ) {
+            return;
+          }
+          completePlanCoordinatorStep({
+            bot: currentBot,
+            run: currentRec.run,
+            coordStep: currentStep,
+            task: currentTask,
+            turnId: currentStep.turnId ?? turnId,
+            nowMs: now(),
+            emitEvents: shouldEmitAsyncEvents(currentRec.run.goal),
+          });
         });
-        run.status = "failed";
-        run.reasonCode = "planParseFailed";
-        run.error = coordStep.error;
-        run.rawPlanOutput = rawInvalid;
-        run.result = buildResultFromSteps(
-          "failed",
-          "计划解析失败：保留原始回复供检查与重开",
-          run.steps,
-          nowMs,
-        );
-        run.revision += 1;
-        run.updatedAt = nowMs;
         return structuredClone(run);
       }
-
-      if (bot.workers.length === 0) {
-        finishManagedStepTurn({
-          task,
-          step: coordStep,
-          turnId,
-          replyText: '{"version":1,"items":[]}',
-          stopReason: "endTurn",
-          usage: { input: 980, output: 40, cached: 120, reasoning: null },
-          usageKnown: true,
-          stepStatus: "failed",
-          reasonCode: "planUnauthorizedTarget",
-          errorText:
-            "当前 Bot 未配置任何可用 Worker 白名单目标，无法生成可执行计划。",
-          nowMs,
-          emitEvents: true,
-        });
-        run.status = "failed";
-        run.reasonCode = "planUnauthorizedTarget";
-        run.error = coordStep.error;
-        run.result = buildResultFromSteps(
-          "failed",
-          "无可用 Worker 白名单目标，计划被拒绝",
-          run.steps,
-          nowMs,
-        );
-        run.revision += 1;
-        run.updatedAt = nowMs;
-        return structuredClone(run);
-      }
-
-      const targetA = bot.workers[0];
-      const targetB = bot.workers[1] ?? bot.workers[0];
-      const draftItems: BotPlanItem[] = [
-        {
-          id: ulid(),
-          title: "核对任务卡与交接证据",
-          targetKey: targetA.key,
-          prompt: `围绕目标「${truncateGoalPreview(goal)}」逐条核对任务卡验收标准与交接证据，列出缺失项。`,
-          resolvedTarget: structuredClone(targetA),
-        },
-        {
-          id: ulid(),
-          title: "核对测试覆盖与回归记录",
-          targetKey: targetB.key,
-          prompt: `围绕目标「${truncateGoalPreview(goal)}」检查测试覆盖与回归命令结果，列出未验证边界。`,
-          resolvedTarget: structuredClone(targetB),
-        },
-      ];
-      const planItems = draftItems.slice(
-        0,
-        Math.min(draftItems.length, bot.limits.maxWorkers),
-      );
-      const plan: BotPlan = {
-        version: BOT_PLAN_SCHEMA_VERSION,
-        items: planItems,
-      };
-      const rawPlanJson = JSON.stringify({
-        version: BOT_PLAN_SCHEMA_VERSION,
-        items: planItems.map(({ title, targetKey, prompt }) => ({
-          title,
-          targetKey,
-          prompt,
-        })),
-      });
-
-      finishManagedStepTurn({
+      completePlanCoordinatorStep({
+        bot,
+        run,
+        coordStep,
         task,
-        step: coordStep,
         turnId,
-        replyText: rawPlanJson,
-        stopReason: "endTurn",
-        usage: { input: 1580, output: 240, cached: 440, reasoning: 95 },
-        usageKnown: true,
-        stepStatus: "completed",
         nowMs,
         emitEvents: true,
       });
-      coordStep.summary = `已建议 ${planItems.length} 项子任务，等待用户删改并确认（确认前零 Worker）。`;
-      run.plan = plan;
-      run.status = "awaitingPlan";
-      run.revision += 1;
-      run.updatedAt = nowMs;
       return structuredClone(run);
     },
 
@@ -2429,174 +2983,55 @@ export function createMockBotsModule(ctx: MockBotsHostContext): MockBotsModule {
           emitEvents: true,
         });
 
-        if (
-          goal.includes("[mock:executing]") ||
-          goal.includes("[mock:unverified-stop]")
-        ) {
+        if (goal.includes("[mock:async-exec]")) {
           continue;
         }
 
-        const needsApproval =
-          (goal.includes("[mock:approval]") ||
-            goal.includes("[mock:approval-and-question]")) &&
-          idx === 0;
-        const needsQuestion =
-          (goal.includes("[mock:question]") && idx === 0) ||
-          (goal.includes("[mock:approval-and-question]") && idx === 1);
-
-        if (needsApproval) {
-          const reqId = `perm-bot-${step.id}`;
-          step.status = "waitingApproval";
-          step.waitingRequestId = reqId;
-          task.status = "awaitingApproval";
-          const options = [
-            { id: "allow", label: "允许一次", kind: "allowOnce" as const },
-            { id: "deny", label: "拒绝", kind: "rejectOnce" as const },
-          ];
-          const pending: PendingApproval = {
-            taskId: task.id,
-            taskTitle: task.title,
-            provider: task.provider,
-            requestId: reqId,
-            title: `Bot 步骤「${step.title}」请求执行只读检查命令`,
-            detail: "git diff --stat HEAD",
-            options,
-            requestedAt: nowMs,
-          };
-          ctx.pendingApprovals.set(`${task.id}:${reqId}`, pending);
-          ctx.emitTaskEvent(task, turnId, {
-            type: "permissionRequested",
-            requestId: reqId,
-            itemId: `tool-${step.id}`,
-            title: pending.title,
-            detail: pending.detail,
-            options,
-          });
-          ctx.emitTaskUpdated(task);
-          continue;
-        }
-
-        if (needsQuestion) {
-          const reqId = `quest-bot-${step.id}`;
-          step.status = "waitingQuestion";
-          step.waitingRequestId = reqId;
-          task.status = "awaitingApproval";
-          const questions = [
-            {
-              id: "q1",
-              header: "核对范围",
-              prompt: "本次检查是否同时核对历史归档交接说明？",
-              options: [
-                {
-                  id: "current_only",
-                  label: "仅检查当前工作包",
-                  description: "聚焦本次变更与验收证据",
-                  recommended: true,
-                },
-                {
-                  id: "include_prev",
-                  label: "同时对比上一个交接",
-                  description: "额外核对依赖链上下文",
-                  recommended: false,
-                },
-              ],
-              multiSelect: false,
-              allowOther: true,
-              isSecret: false,
-            },
-          ];
-          const pendingQ: PendingQuestion = {
-            taskId: task.id,
-            taskTitle: task.title,
-            provider: task.provider,
-            requestId: reqId,
-            itemId: `qitem-${step.id}`,
-            title: `Bot 步骤「${step.title}」需要确认范围`,
-            mode: "blockingRpc",
-            questions,
-            requestedAt: nowMs,
-          };
-          ctx.pendingQuestions.set(`${task.id}:${reqId}`, pendingQ);
-          ctx.emitTaskEvent(task, turnId, {
-            type: "questionRequested",
-            requestId: reqId,
-            itemId: pendingQ.itemId,
-            title: pendingQ.title,
-            mode: "blockingRpc",
-            questions,
-          });
-          ctx.emitTaskUpdated(task);
-          continue;
-        }
-
-        if (goal.includes("[mock:partial]") && idx === workerSteps.length - 1) {
-          finishManagedStepTurn({
-            task,
-            step,
-            turnId,
-            replyText: "检查未完整输出即到达上限...",
-            stopReason: "maxTokens",
-            usage: null,
-            usageKnown: false,
-            stepStatus: "incomplete",
-            reasonCode: "turnMaxTokens",
-            errorText:
-              "该 Worker 因达到 MaxTokens 截断未完成，且未上报 Token 用量。",
-            nowMs,
-            emitEvents: true,
-          });
-          continue;
-        }
-
-        if (
-          goal.includes("[mock:partial-error]") &&
-          idx === workerSteps.length - 1
-        ) {
-          finishManagedStepTurn({
-            task,
-            step,
-            turnId,
-            replyText: null,
-            stopReason: "error",
-            usage: null,
-            usageKnown: false,
-            stepStatus: "failed",
-            reasonCode: "turnError",
-            errorText: "该 Worker 执行异常退出。",
-            nowMs,
-            emitEvents: true,
-          });
-          continue;
-        }
-
-        // Standard clean completion
-        finishManagedStepTurn({
-          task,
+        finalizeWorkerStep({
+          run,
           step,
+          idx,
+          workerCount: workerSteps.length,
+          task,
           turnId,
-          replyText: `子任务「${step.title}」已在独立 Worktree (${step.worktreeBranch}) 完成核对，未发现范围越界。`,
-          stopReason: "endTurn",
-          usage: {
-            input: 2000 + idx * 350,
-            output: 420 + idx * 80,
-            cached: 600,
-            reasoning: 100,
-          },
-          usageKnown: true,
-          stepStatus: "completed",
-          diff:
-            idx === 0
-              ? {
-                  path: "docs/handoff/check-notes.md",
-                  unified:
-                    "--- a/docs/handoff/check-notes.md\n+++ b/docs/handoff/check-notes.md\n@@ -1,2 +1,4 @@\n # Check Notes\n+- 验收证据逐条对齐\n+- STATUS.md 保持未改动\n",
-                  additions: 2,
-                  deletions: 0,
-                }
-              : undefined,
           nowMs,
           emitEvents: true,
         });
+      }
+
+      if (
+        goal.includes("[mock:async-exec]") &&
+        workerSteps.some((s) => s.status === "running")
+      ) {
+        scheduleAsyncTransition(run.id, "executing", () => {
+          const currentRec = runs.get(run.id);
+          if (currentRec?.run.status !== "executing") return;
+          const currentWorkers = currentRec.run.steps.filter(
+            (s) => s.kind === "worker",
+          );
+          const stepNow = now();
+          const emit = shouldEmitAsyncEvents(currentRec.run.goal);
+          for (let wIdx = 0; wIdx < currentWorkers.length; wIdx += 1) {
+            const wStep = currentWorkers[wIdx];
+            if (wStep.status !== "running") continue;
+            const wTask = wStep.taskId
+              ? ctx.tasks.get(wStep.taskId)
+              : undefined;
+            if (!wTask) continue;
+            finalizeWorkerStep({
+              run: currentRec.run,
+              step: wStep,
+              idx: wIdx,
+              workerCount: currentWorkers.length,
+              task: wTask,
+              turnId: wStep.turnId ?? `turn-bot-${wStep.id}`,
+              nowMs: stepNow,
+              emitEvents: emit,
+            });
+          }
+          settleRunIfAllWorkersFinished(currentRec.run, stepNow);
+        });
+        return structuredClone(run);
       }
 
       settleRunIfAllWorkersFinished(run, nowMs);
@@ -2672,6 +3107,55 @@ export function createMockBotsModule(ctx: MockBotsHostContext): MockBotsModule {
       run.updatedAt = nowMs;
       // Preserve run.result and verificationStatus unchanged (user acceptance != script verification).
       return structuredClone(run);
+    },
+
+    botRunReconcile: async (input: BotRunReconcileInput): Promise<BotRun> => {
+      const rec = requireRun(input.runId);
+      const run = rec.run;
+      if (run.status !== "reconciling") {
+        throw makeBotError(
+          "conflict",
+          "invalidStateTransition",
+          `仅待核实（reconciling）状态的委托允许执行核实操作，当前状态为 '${run.status}'。`,
+        );
+      }
+      if (input.expectedRevision !== run.revision) {
+        throw makeBotError(
+          "conflict",
+          "revisionMismatch",
+          `Run 版本已变更（期望 ${input.expectedRevision}，当前 ${run.revision}），请刷新后再执行核实操作。`,
+        );
+      }
+
+      cancelAsyncTransition(run.id);
+      const nowMs = now();
+
+      if (input.action === "reprobe") {
+        const canAutoSettle =
+          run.goal.includes("[mock:reprobe-settled]") ||
+          run.steps.every((step) => !stepIsActive(step.status));
+        if (!canAutoSettle) {
+          run.reasonCode = run.reasonCode ?? "stopUnverified";
+          run.error =
+            "已重新核实，仍无法证实远端或子进程已停止（执行槽保持占用）；请人工确认进程已退出后执行「确认已停止」以释放执行槽。";
+          run.revision += 1;
+          run.updatedAt = nowMs;
+          return structuredClone(run);
+        }
+        settleReconcilingRun({ run, nowMs, manualConfirm: false });
+        return structuredClone(run);
+      }
+
+      if (input.action === "confirmStopped") {
+        settleReconcilingRun({ run, nowMs, manualConfirm: true });
+        return structuredClone(run);
+      }
+
+      throw makeBotError(
+        "conflict",
+        "validationFailed",
+        `不支持的核实动作：${String(input.action)}`,
+      );
     },
   };
 
@@ -2828,6 +3312,8 @@ export function createMockBotsModule(ctx: MockBotsHostContext): MockBotsModule {
   return {
     api,
     reset: seedInitialState,
+    advanceAsyncTransitions,
+    pendingAsyncTransitionCount,
     getManagedTurnId,
     onApprovalResolved,
     onQuestionResolved,

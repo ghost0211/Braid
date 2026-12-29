@@ -17,9 +17,10 @@ use braid_protocol::{
     BOT_MAX_PURPOSE_BYTES, BOT_MAX_REQUEST_ID_BYTES, BOT_MAX_RULES_BYTES, BOT_MAX_SUMMARY_BYTES,
     BOT_MAX_TARGET_KEY_BYTES, BOT_MAX_WORKER_TARGETS, BOT_MAX_WORKERS_LIMIT,
     BOT_PLAN_SCHEMA_VERSION, BotAuditAction, BotAuditEntry, BotDailyQuotaUsage,
-    BotExecutionOutcome, BotPlan, BotPlanItem, BotProfile, BotReasonCode, BotRun,
-    BotRunAcceptInput, BotRunCursor, BotRunMode, BotRunPage, BotRunStatus, BotSaveInput, BotStep,
-    BotStepKind, BotStepStatus, BotStopOutcome, BotSummary, BotTarget,
+    BotExecutionOutcome, BotPlan, BotPlanItem, BotProfile, BotReasonCode, BotReconcileAction,
+    BotRun, BotRunAcceptInput, BotRunCursor, BotRunMode, BotRunPage, BotRunReconcileInput,
+    BotRunStatus, BotSaveInput, BotStep, BotStepKind, BotStepStatus, BotStopOutcome, BotSummary,
+    BotTarget,
 };
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 
@@ -1439,8 +1440,9 @@ impl<'a> Bots<'a> {
                         now_ms,
                     )?;
                     let immediate_outcome = match outcome.run.status {
-                        BotRunStatus::Cancelled => BotStopOutcome::Stopped,
                         BotRunStatus::Reconciling => BotStopOutcome::Unverified,
+                        status if status.has_released_slot() => BotStopOutcome::Stopped,
+                        _ if outcome.already_finished => BotStopOutcome::Stopped,
                         _ => BotStopOutcome::CancelRequested,
                     };
                     runs.push(StopAllRunPlan {
@@ -2390,6 +2392,371 @@ impl<'a> Bots<'a> {
             .await
     }
 
+    /// Atomically blocks all unstarted (`status = 'reserved' AND launch_claimed = 0`) steps of a
+    /// Run, releasing their unused UTC daily step reservations and appending redacted audit entries
+    /// while leaving already-launched and finished steps untouched.
+    pub async fn block_unstarted_steps(
+        &self,
+        run_id: &str,
+        reason: BotReasonCode,
+        error_message: Option<&str>,
+    ) -> Result<u32> {
+        if let Some(error) = error_message
+            && error.len() > BOT_MAX_ERROR_BYTES
+        {
+            return Err(bot_conflict(
+                BotReasonCode::ByteLimitExceeded,
+                "step error message exceeds UTF-8 byte limit",
+            ));
+        }
+        let now_ms = self.now_ms();
+        let run_id = run_id.to_owned();
+        let error_message = error_message.map(str::to_owned);
+        self.db
+            .run(move |db| {
+                let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+                let loaded_run =
+                    load_run_row_in(&tx, &run_id)?.ok_or_else(|| StoreError::NotFound {
+                        entity: "bot_run",
+                        id: run_id.clone(),
+                    })?;
+
+                let reason_text = enum_text(&reason)?;
+                let steps = load_steps_for_run_in(&tx, &run_id)?;
+                let mut blocked_count = 0u32;
+
+                for loaded_step in steps {
+                    if loaded_step.meta.launch_claimed
+                        || loaded_step.step.status != BotStepStatus::Reserved
+                    {
+                        continue;
+                    }
+                    let changed = tx.execute(
+                        "UPDATE bot_steps
+                         SET status = 'blocked',
+                             reason_code = ?2,
+                             error = COALESCE(?3, error),
+                             launch_claimed = 0,
+                             finished_at = COALESCE(finished_at, ?4),
+                             updated_at = max(updated_at, ?4)
+                         WHERE id = ?1 AND launch_claimed = 0 AND status = 'reserved'",
+                        params![loaded_step.step.id, reason_text, error_message, now_ms],
+                    )?;
+                    if changed > 0 {
+                        blocked_count += 1;
+                        append_audit_in(
+                            &tx,
+                            &loaded_run.run.bot_id,
+                            Some(&loaded_run.run.id),
+                            Some(&loaded_step.step.id),
+                            BotAuditAction::StepFailed,
+                            None,
+                            Some(reason),
+                            now_ms,
+                        )?;
+                    }
+                }
+
+                if blocked_count > 0 {
+                    let next_rev = loaded_run.run.revision + 1;
+                    tx.execute(
+                        "UPDATE bot_runs
+                         SET revision = ?2,
+                             updated_at = max(updated_at, ?3)
+                         WHERE id = ?1",
+                        params![
+                            loaded_run.run.id,
+                            i64::try_from(next_rev).unwrap_or(i64::MAX),
+                            now_ms,
+                        ],
+                    )?;
+                }
+
+                tx.commit()?;
+                Ok(blocked_count)
+            })
+            .await
+    }
+
+    /// Records an inconclusive `Reprobe` on a `reconciling` Run, keeping it in `reconciling` with
+    /// its execution slot held, updating the safe error note, incrementing `revision`, and
+    /// appending a redacted [`BotAuditAction::RunReconciled`] audit entry.
+    pub async fn touch_reconciling_reprobe(
+        &self,
+        run_id: &str,
+        expected_revision: u64,
+        reason_code: BotReasonCode,
+        error_message: Option<&str>,
+    ) -> Result<BotRun> {
+        if let Some(error) = error_message
+            && error.len() > BOT_MAX_ERROR_BYTES
+        {
+            return Err(bot_conflict(
+                BotReasonCode::ByteLimitExceeded,
+                "reconciling error message exceeds UTF-8 byte limit",
+            ));
+        }
+        let now_ms = self.now_ms();
+        let run_id = run_id.to_owned();
+        let error_message = error_message.map(str::to_owned);
+        self.db
+            .run(move |db| {
+                let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+                let loaded =
+                    load_run_row_in(&tx, &run_id)?.ok_or_else(|| StoreError::NotFound {
+                        entity: "bot_run",
+                        id: run_id.clone(),
+                    })?;
+                if !loaded.run.status.can_reconcile() {
+                    return Err(bot_conflict(
+                        BotReasonCode::InvalidStateTransition,
+                        "only runs in reconciling status can be reconciled",
+                    ));
+                }
+                if loaded.run.revision != expected_revision {
+                    return Err(bot_conflict(
+                        BotReasonCode::RevisionMismatch,
+                        "run revision mismatch while reconciling",
+                    ));
+                }
+
+                let next_rev = loaded.run.revision + 1;
+                let reason_text = enum_text(&reason_code)?;
+                let changed = tx.execute(
+                    "UPDATE bot_runs
+                     SET reason_code = ?2,
+                         error = COALESCE(?3, error),
+                         revision = ?4,
+                         updated_at = max(updated_at, ?5)
+                     WHERE id = ?1 AND revision = ?6 AND status = 'reconciling'",
+                    params![
+                        loaded.run.id,
+                        reason_text,
+                        error_message,
+                        i64::try_from(next_rev).unwrap_or(i64::MAX),
+                        now_ms,
+                        i64::try_from(expected_revision).unwrap_or(i64::MAX),
+                    ],
+                )?;
+                if changed == 0 {
+                    return Err(bot_conflict(
+                        BotReasonCode::RevisionMismatch,
+                        "run state changed concurrently while reconciling",
+                    ));
+                }
+
+                append_audit_in(
+                    &tx,
+                    &loaded.run.bot_id,
+                    Some(&loaded.run.id),
+                    None,
+                    BotAuditAction::RunReconciled,
+                    Some(next_rev),
+                    Some(reason_code),
+                    now_ms,
+                )?;
+
+                let run = load_run_row_in(&tx, &loaded.run.id)?
+                    .ok_or_else(|| StoreError::NotFound {
+                        entity: "bot_run",
+                        id: loaded.run.id.clone(),
+                    })?
+                    .run;
+                tx.commit()?;
+                Ok(run)
+            })
+            .await
+    }
+
+    /// Atomically resolves a `reconciling` Run via explicit user [`BotReconcileAction::ConfirmStopped`]:
+    /// settles all `reconciling` and non-terminal steps as `interrupted`, preserves every completed
+    /// step and its evidence, releases unused reservations for unstarted steps, computes the final
+    /// Run status (`partial` if >=1 target step completed, otherwise `interrupted`), synthesizes an
+    /// `Unverified` [`BotResult`], releases the execution slot, and appends redacted
+    /// `RunReconciled` + `RunInterrupted` audit entries.
+    pub async fn confirm_reconciling_run_stopped(
+        &self,
+        input: BotRunReconcileInput,
+        error_message: Option<&str>,
+    ) -> Result<BotRun> {
+        if input.action != BotReconcileAction::ConfirmStopped {
+            return Err(bot_conflict(
+                BotReasonCode::InvalidStateTransition,
+                "confirm_reconciling_run_stopped requires BotReconcileAction::ConfirmStopped",
+            ));
+        }
+        if let Some(error) = error_message
+            && error.len() > BOT_MAX_ERROR_BYTES
+        {
+            return Err(bot_conflict(
+                BotReasonCode::ByteLimitExceeded,
+                "reconciling error message exceeds UTF-8 byte limit",
+            ));
+        }
+        let now_ms = self.now_ms();
+        let error_message = error_message.map(str::to_owned);
+        self.db
+            .run(move |db| {
+                let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+                let loaded =
+                    load_run_row_in(&tx, &input.run_id)?.ok_or_else(|| StoreError::NotFound {
+                        entity: "bot_run",
+                        id: input.run_id.clone(),
+                    })?;
+                if !loaded.run.status.can_reconcile() {
+                    return Err(bot_conflict(
+                        BotReasonCode::InvalidStateTransition,
+                        "only runs in reconciling status can be reconciled",
+                    ));
+                }
+                if loaded.run.revision != input.expected_revision {
+                    return Err(bot_conflict(
+                        BotReasonCode::RevisionMismatch,
+                        "run revision mismatch while reconciling",
+                    ));
+                }
+
+                let effective_reason = match loaded.run.reason_code {
+                    Some(BotReasonCode::InterruptedOnRestart) => {
+                        BotReasonCode::InterruptedOnRestart
+                    }
+                    _ => BotReasonCode::StopUnverified,
+                };
+                let effective_error = error_message.unwrap_or_else(|| {
+                    "用户已人工确认远端或子进程已停止，已释放执行槽（未验证完整输出）。".to_owned()
+                });
+
+                let steps = load_steps_for_run_in(&tx, &loaded.run.id)?;
+                for loaded_step in steps {
+                    if !loaded_step.step.status.is_active() {
+                        continue;
+                    }
+                    let settle_launched =
+                        loaded_step.meta.launch_claimed || loaded_step.step.started_at.is_some();
+                    let step_reason = match loaded_step.step.reason_code {
+                        Some(BotReasonCode::InterruptedOnRestart) => {
+                            BotReasonCode::InterruptedOnRestart
+                        }
+                        _ => effective_reason,
+                    };
+                    let step_reason_text = enum_text(&step_reason)?;
+                    tx.execute(
+                        "UPDATE bot_steps
+                         SET status = 'interrupted',
+                             waiting_request_id = NULL,
+                             reason_code = ?2,
+                             error = COALESCE(?3, error),
+                             usage_settled = CASE WHEN ?4 THEN 1 ELSE usage_settled END,
+                             finished_at = COALESCE(finished_at, ?5),
+                             updated_at = max(updated_at, ?5)
+                         WHERE id = ?1",
+                        params![
+                            loaded_step.step.id,
+                            step_reason_text,
+                            effective_error,
+                            settle_launched,
+                            now_ms,
+                        ],
+                    )?;
+                }
+
+                let refreshed_steps: Vec<BotStep> = load_steps_for_run_in(&tx, &loaded.run.id)?
+                    .into_iter()
+                    .map(|s| s.step)
+                    .collect();
+                let has_workers = refreshed_steps
+                    .iter()
+                    .any(|s| s.kind == BotStepKind::Worker);
+                let any_target_completed = if has_workers {
+                    refreshed_steps.iter().any(|s| {
+                        s.kind == BotStepKind::Worker && s.status == BotStepStatus::Completed
+                    })
+                } else {
+                    refreshed_steps
+                        .iter()
+                        .any(|s| s.status == BotStepStatus::Completed)
+                };
+
+                let (next_status, outcome, headline) = if any_target_completed {
+                    (
+                        BotRunStatus::Partial,
+                        BotExecutionOutcome::Partial,
+                        "部分完成：已人工确认待核实步骤停止并释放执行槽",
+                    )
+                } else {
+                    (
+                        BotRunStatus::Interrupted,
+                        BotExecutionOutcome::Interrupted,
+                        "已人工确认停止并释放执行槽（未取得完整结果）",
+                    )
+                };
+                let result =
+                    synthesize_result_from_steps(outcome, headline, &refreshed_steps, now_ms);
+                let result_json = serde_json::to_string(&result)?;
+                let status_text = enum_text(&next_status)?;
+                let reason_text = enum_text(&effective_reason)?;
+                let next_rev = loaded.run.revision + 1;
+
+                let changed = tx.execute(
+                    "UPDATE bot_runs
+                     SET status = ?2,
+                         reason_code = ?3,
+                         error = ?4,
+                         result_json = ?5,
+                         revision = ?6,
+                         updated_at = max(updated_at, ?7)
+                     WHERE id = ?1 AND revision = ?8 AND status = 'reconciling'",
+                    params![
+                        loaded.run.id,
+                        status_text,
+                        reason_text,
+                        effective_error,
+                        result_json,
+                        i64::try_from(next_rev).unwrap_or(i64::MAX),
+                        now_ms,
+                        i64::try_from(input.expected_revision).unwrap_or(i64::MAX),
+                    ],
+                )?;
+                if changed == 0 {
+                    return Err(bot_conflict(
+                        BotReasonCode::RevisionMismatch,
+                        "run state changed concurrently while confirming stopped",
+                    ));
+                }
+
+                append_audit_in(
+                    &tx,
+                    &loaded.run.bot_id,
+                    Some(&loaded.run.id),
+                    None,
+                    BotAuditAction::RunReconciled,
+                    Some(next_rev),
+                    Some(effective_reason),
+                    now_ms,
+                )?;
+                append_audit_in(
+                    &tx,
+                    &loaded.run.bot_id,
+                    Some(&loaded.run.id),
+                    None,
+                    BotAuditAction::RunInterrupted,
+                    Some(next_rev),
+                    Some(effective_reason),
+                    now_ms,
+                )?;
+
+                let run = load_run_row_in(&tx, &loaded.run.id)?
+                    .ok_or_else(|| StoreError::NotFound {
+                        entity: "bot_run",
+                        id: loaded.run.id.clone(),
+                    })?
+                    .run;
+                tx.commit()?;
+                Ok(run)
+            })
+            .await
+    }
+
     /// Appends one redacted entry to `bot_audit` (never stores prompt, memory, or model text).
     pub async fn append_audit(&self, input: AppendBotAuditInput) -> Result<BotAuditEntry> {
         let now_ms = self.now_ms();
@@ -3139,27 +3506,114 @@ fn request_run_cancel_in(
         .collect();
 
     if stop_targets.is_empty() {
-        let result = loaded_run.run.result.clone().unwrap_or_else(|| {
-            synthesize_result_from_steps(
+        // 1. Never allow cancel to bypass a `reconciling` run even if no active step rows remain.
+        if loaded_run.run.status == BotRunStatus::Reconciling {
+            tx.execute(
+                "UPDATE bot_runs
+                 SET reason_code = COALESCE(reason_code, ?2),
+                     cancel_requested_at = COALESCE(cancel_requested_at, ?3),
+                     cancel_reason_code = COALESCE(cancel_reason_code, ?2),
+                     revision = ?4,
+                     updated_at = max(updated_at, ?3)
+                 WHERE id = ?1",
+                params![
+                    run_id,
+                    reason_text,
+                    now_ms,
+                    i64::try_from(next_rev).unwrap_or(i64::MAX),
+                ],
+            )?;
+            let action = if from_stop_all {
+                BotAuditAction::StopAllRequested
+            } else {
+                BotAuditAction::RunCancelRequested
+            };
+            append_audit_in(
+                tx,
+                &loaded_run.run.bot_id,
+                Some(run_id),
+                None,
+                action,
+                Some(next_rev),
+                Some(reason),
+                now_ms,
+            )?;
+            let run = load_run_row_in(tx, run_id)?
+                .ok_or_else(|| StoreError::NotFound {
+                    entity: "bot_run",
+                    id: run_id.to_owned(),
+                })?
+                .run;
+            return Ok(CancelRunOutcome {
+                run,
+                cancelled_unstarted_steps,
+                stop_targets,
+                already_finished: false,
+            });
+        }
+
+        // 2. All steps were ALREADY terminal before this cancel arrived (only awaiting run
+        //    aggregation / draft persistence). Never overwrite completed outcomes with `cancelled`!
+        let all_steps_already_terminal = loaded_run.run.status != BotRunStatus::AwaitingPlan
+            && cancelled_unstarted_steps == 0
+            && !refreshed_steps.is_empty()
+            && refreshed_steps.iter().all(|s| s.status.is_terminal());
+        if all_steps_already_terminal {
+            return Ok(CancelRunOutcome {
+                run: loaded_run.run,
+                cancelled_unstarted_steps: 0,
+                stop_targets: Vec::new(),
+                already_finished: true,
+            });
+        }
+
+        // 3. `awaitingPlan` abandonment OR unstarted remaining steps cancelled just now.
+        //    Preserve completed target steps as `Partial` instead of wiping them as `Cancelled`.
+        let has_workers = refreshed_steps
+            .iter()
+            .any(|s| s.kind == BotStepKind::Worker);
+        let any_target_completed = loaded_run.run.status != BotRunStatus::AwaitingPlan
+            && if has_workers {
+                refreshed_steps
+                    .iter()
+                    .any(|s| s.kind == BotStepKind::Worker && s.status == BotStepStatus::Completed)
+            } else {
+                refreshed_steps
+                    .iter()
+                    .any(|s| s.status == BotStepStatus::Completed)
+            };
+
+        let (next_status, outcome, headline) = if any_target_completed {
+            (
+                BotRunStatus::Partial,
+                BotExecutionOutcome::Partial,
+                "部分完成：剩余未启动步骤已取消",
+            )
+        } else {
+            (
+                BotRunStatus::Cancelled,
                 BotExecutionOutcome::Cancelled,
                 "Run cancelled",
-                &refreshed_steps,
-                now_ms,
             )
+        };
+        let next_status_text = enum_text(&next_status)?;
+        let result = loaded_run.run.result.clone().unwrap_or_else(|| {
+            synthesize_result_from_steps(outcome, headline, &refreshed_steps, now_ms)
         });
         let result_json = serde_json::to_string(&result)?;
         tx.execute(
             "UPDATE bot_runs
-             SET status = 'cancelled',
-                 reason_code = ?2,
-                 cancel_requested_at = COALESCE(cancel_requested_at, ?3),
-                 cancel_reason_code = COALESCE(cancel_reason_code, ?2),
-                 result_json = ?4,
-                 revision = ?5,
-                 updated_at = max(updated_at, ?3)
+             SET status = ?2,
+                 reason_code = ?3,
+                 cancel_requested_at = COALESCE(cancel_requested_at, ?4),
+                 cancel_reason_code = COALESCE(cancel_reason_code, ?3),
+                 result_json = ?5,
+                 revision = ?6,
+                 updated_at = max(updated_at, ?4)
              WHERE id = ?1",
             params![
                 run_id,
+                next_status_text,
                 reason_text,
                 now_ms,
                 result_json,

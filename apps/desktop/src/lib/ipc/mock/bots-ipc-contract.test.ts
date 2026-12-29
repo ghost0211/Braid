@@ -2,6 +2,7 @@ import type {
   BotMemorySaveInput,
   BotPlanConfirmInput,
   BotRunAcceptInput,
+  BotRunReconcileInput,
   BotRunStartInput,
   BotSaveInput,
 } from "@braid/protocol-ts";
@@ -42,15 +43,16 @@ const BOT_METHOD_NAMES: ReadonlyArray<keyof BraidApi> = [
   "botRunCancel",
   "botStopAll",
   "botRunAccept",
+  "botRunReconcile",
 ];
 
-describe("WP-154 Bot IPC contract mapping (tauriApi <-> mockApi <-> BraidApi)", () => {
+describe("WP-154 / WP-162A Bot IPC contract mapping (tauriApi <-> mockApi <-> BraidApi)", () => {
   beforeEach(() => {
     invokeMock.mockReset();
     invokeMock.mockResolvedValue({});
   });
 
-  test("tauriApi and createMockApi expose all 12 Bot methods in lockstep", () => {
+  test("tauriApi and createMockApi expose all 13 Bot methods in lockstep", () => {
     const mock = createMockApi({ bots: { seedDefault: false } });
     for (const method of BOT_METHOD_NAMES) {
       expect(typeof tauriApi[method]).toBe("function");
@@ -58,7 +60,7 @@ describe("WP-154 Bot IPC contract mapping (tauriApi <-> mockApi <-> BraidApi)", 
     }
   });
 
-  test("all 12 tauriApi Bot methods invoke exact Tauri command names and argument keys", async () => {
+  test("all 13 tauriApi Bot methods invoke exact Tauri command names and argument keys", async () => {
     await tauriApi.botList();
     expect(invokeMock).toHaveBeenLastCalledWith("bot_list", {
       includeArchived: false,
@@ -191,6 +193,26 @@ describe("WP-154 Bot IPC contract mapping (tauriApi <-> mockApi <-> BraidApi)", 
       input: acceptInput,
     });
 
-    expect(invokeMock).toHaveBeenCalledTimes(14);
+    const reprobeInput: BotRunReconcileInput = {
+      runId: "run-01",
+      expectedRevision: 5,
+      action: "reprobe",
+    };
+    await tauriApi.botRunReconcile(reprobeInput);
+    expect(invokeMock).toHaveBeenLastCalledWith("bot_run_reconcile", {
+      input: reprobeInput,
+    });
+
+    const confirmStoppedInput: BotRunReconcileInput = {
+      runId: "run-01",
+      expectedRevision: 6,
+      action: "confirmStopped",
+    };
+    await tauriApi.botRunReconcile(confirmStoppedInput);
+    expect(invokeMock).toHaveBeenLastCalledWith("bot_run_reconcile", {
+      input: confirmStoppedInput,
+    });
+
+    expect(invokeMock).toHaveBeenCalledTimes(16);
   });
 });

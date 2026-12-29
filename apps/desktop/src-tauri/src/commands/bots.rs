@@ -1,4 +1,4 @@
-//! Tauri IPC command handlers for Braid Bots (contract v1.66 / WP-154 frozen 12 commands).
+//! Tauri IPC command handlers for Braid Bots (contract v1.67 / frozen 13 commands).
 //!
 //! SSH routing read locks are acquired only around short configuration/validation/intake calls
 //! (`bot_save`, `bot_run_start`, `bot_plan_confirm`) and released immediately before background
@@ -9,8 +9,8 @@ use std::sync::Arc;
 use braid_core::error::Result;
 use braid_protocol::{
     BotId, BotMemory, BotMemorySaveInput, BotPlanConfirmInput, BotProfile, BotRun,
-    BotRunAcceptInput, BotRunCursor, BotRunId, BotRunPage, BotRunStartInput, BotSaveInput,
-    BotStopReport, BotSummary,
+    BotRunAcceptInput, BotRunCursor, BotRunId, BotRunPage, BotRunReconcileInput, BotRunStartInput,
+    BotSaveInput, BotStopReport, BotSummary,
 };
 use tauri::State;
 
@@ -152,6 +152,17 @@ pub(super) async fn bot_run_accept(
     state.core().bot_run_accept(input).await
 }
 
+/// Re-probes or manually confirms stop for a `reconciling` Bot Run (contract v1.67).
+///
+/// Matches `tauriApi.botRunReconcile(input)` → `invoke("bot_run_reconcile", { input })`.
+#[tauri::command]
+pub(super) async fn bot_run_reconcile(
+    state: State<'_, Arc<AppState>>,
+    input: BotRunReconcileInput,
+) -> Result<BotRun> {
+    state.core().bot_run_reconcile(input).await
+}
+
 #[cfg(test)]
 mod tests {
     use std::fs;
@@ -161,11 +172,16 @@ mod tests {
     use std::time::Duration;
 
     use braid_protocol::{
-        BOT_EMPTY_MEMORY_REVISION, BotAvatar, BotLimits, BotMemorySaveInput, BotPlan,
-        BotPlanConfirmInput, BotPlanConfirmItem, BotPlanItem, BotRunAcceptInput, BotRunMode,
-        BotRunStartInput, BotRunStatus, BotSaveInput, BotTarget,
+        ApprovalPolicy, BOT_EMPTY_MEMORY_REVISION, BotAvatar, BotLimits, BotMemorySaveInput,
+        BotPlan, BotPlanConfirmInput, BotPlanConfirmItem, BotPlanItem, BotReasonCode,
+        BotReconcileAction, BotRunAcceptInput, BotRunMode, BotRunReconcileInput, BotRunStartInput,
+        BotRunStatus, BotSaveInput, BotTarget, ContentBlock, DiffStats, NoticeLevel, Task,
+        TaskEvent, TaskStatus,
     };
-    use braid_store::{CreateBotRunInput, RecordPlanDraftInput, Store};
+    use braid_store::{
+        CreateBotRunInput, MarkRunReconcilingInput, MarkStepRunningInput, RecordPlanDraftInput,
+        StepLaunchClaim, Store,
+    };
 
     use crate::state::AppState;
 
@@ -182,6 +198,7 @@ mod tests {
         "bot_run_cancel",
         "bot_stop_all",
         "bot_run_accept",
+        "bot_run_reconcile",
     ];
 
     fn init_git_repo(dir: &Path) -> String {
@@ -227,12 +244,13 @@ mod tests {
     }
 
     #[test]
-    fn all_12_frozen_bot_commands_are_registered_and_match_tauri_ts() {
+    fn all_13_frozen_bot_commands_are_registered_and_match_tauri_ts() {
         let manifest_dir = Path::new(env!("CARGO_MANIFEST_DIR"));
         let mod_rs = fs::read_to_string(manifest_dir.join("src/commands/mod.rs")).unwrap();
         let bots_rs = fs::read_to_string(manifest_dir.join("src/commands/bots.rs")).unwrap();
         let tauri_ts = fs::read_to_string(manifest_dir.join("../src/lib/ipc/tauri.ts")).unwrap();
 
+        assert_eq!(FROZEN_TAURI_COMMANDS.len(), 13);
         for cmd in FROZEN_TAURI_COMMANDS {
             assert!(
                 mod_rs.contains(&format!("bots::{cmd}")),
@@ -262,7 +280,9 @@ mod tests {
             ("bot_run_cancel", &["run_id"]),
             ("bot_stop_all", &[]),
             ("bot_run_accept", &["input"]),
+            ("bot_run_reconcile", &["input"]),
         ];
+        assert_eq!(param_checks.len(), 13);
         for (cmd, expected_params) in param_checks {
             let fn_marker = format!("async fn {cmd}(");
             let start = bots_rs.find(&fn_marker).expect("find fn");
@@ -278,7 +298,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn desktop_app_state_drives_all_12_bot_commands_recovery_and_shutdown() {
+    async fn desktop_app_state_drives_all_13_bot_commands_recovery_and_shutdown() {
         let dir = tempfile::tempdir().unwrap();
         let data_dir = dir.path().join("data");
         let repo_dir = dir.path().join("desktop repo 中文");
@@ -474,7 +494,8 @@ mod tests {
         state.run_shutdown().await;
         assert_eq!(state.core().bots().active_background_task_count().await, 0);
 
-        let rebooted = Arc::new(AppState::initialize(store).await.unwrap());
+        let rebooted = Arc::new(AppState::initialize(store.clone()).await.unwrap());
+        rebooted.core().set_provider_enabled("mock", true);
         let after_reboot = rebooted.core().bot_run_get(&awaiting.id).await.unwrap();
         assert_eq!(
             after_reboot.status,
@@ -490,6 +511,202 @@ mod tests {
 
         let cancelled = rebooted.core().bot_run_cancel(&awaiting.id).await.unwrap();
         assert_eq!(cancelled.status, BotRunStatus::Cancelled);
+
+        // 5. Command #13: `bot_run_reconcile` (Reprobe keeps unverified reconciling; ConfirmStopped
+        //    releases slot so a subsequent `bot_run_start` succeeds cleanly).
+        let non_reconcile_err = rebooted
+            .core()
+            .bot_run_reconcile(BotRunReconcileInput {
+                run_id: cancelled.id.clone(),
+                expected_revision: cancelled.revision,
+                action: BotReconcileAction::ConfirmStopped,
+            })
+            .await
+            .unwrap_err();
+        assert_eq!(non_reconcile_err.code, "conflict");
+        assert!(
+            non_reconcile_err
+                .message
+                .contains("[invalidStateTransition]")
+        );
+
+        let rec_seeded = store
+            .bots()
+            .create_or_reuse_run(CreateBotRunInput {
+                bot_id: created.id.clone(),
+                request_id: "desktop-req-reconcile-1".into(),
+                mode: BotRunMode::Answer,
+                goal: "验证桌面端 bot_run_reconcile 解除待核实占槽".into(),
+                expected_profile_revision: created.revision,
+                expected_memory_revision: saved_mem.revision.clone(),
+                base_commit: base_commit.clone(),
+                base_branch: Some("main".into()),
+                coordinator_step_title: "[Bot] 桌面交接检查员 · 待核实".into(),
+                run_id: None,
+                coordinator_step_id: None,
+                coordinator_task_id: None,
+                coordinator_turn_id: None,
+            })
+            .await
+            .unwrap()
+            .run;
+        let rec_step = &rec_seeded.steps[0];
+        assert!(matches!(
+            store.bots().claim_step_launch(&rec_step.id).await.unwrap(),
+            StepLaunchClaim::Claimed(_)
+        ));
+        store
+            .bots()
+            .mark_step_running(MarkStepRunningInput {
+                step_id: rec_step.id.clone(),
+                worktree_path: None,
+                worktree_branch: None,
+            })
+            .await
+            .unwrap();
+        let rec_task_id = rec_step.task_id.clone().unwrap();
+        let rec_turn_id = rec_step.turn_id.clone().unwrap();
+        store
+            .tasks()
+            .insert(&Task {
+                id: rec_task_id.clone(),
+                workspace_id: ws.id.clone(),
+                title: "[Bot] 待核实任务".into(),
+                provider: "mock".into(),
+                model: None,
+                mode: None,
+                effort: None,
+                approval_policy: ApprovalPolicy::Ask,
+                status: TaskStatus::Running,
+                unread: false,
+                cwd: repo_dir.to_string_lossy().into_owned(),
+                worktree: None,
+                provider_session_id: Some("mock-unverified".into()),
+                diff_stats: DiffStats {
+                    files: 0,
+                    additions: 0,
+                    deletions: 0,
+                },
+                pinned: false,
+                archived: false,
+                created_at: 1000,
+                updated_at: 1000,
+                last_event_seq: 0,
+                parent: None,
+            })
+            .await
+            .unwrap();
+        store
+            .turns()
+            .insert(&rec_task_id, &rec_turn_id, 1000)
+            .await
+            .unwrap();
+        store
+            .events()
+            .append(
+                &rec_task_id,
+                vec![
+                    (
+                        Some(rec_turn_id.clone()),
+                        TaskEvent::TurnStarted {
+                            turn_id: rec_turn_id.clone(),
+                            content: vec![ContentBlock::Text {
+                                text: "unverified step".into(),
+                            }],
+                        },
+                        1000,
+                    ),
+                    (
+                        None,
+                        TaskEvent::Notice {
+                            level: NoticeLevel::Warning,
+                            message: "SSH connection lost".into(),
+                        },
+                        1010,
+                    ),
+                ],
+            )
+            .await
+            .unwrap();
+        let reconciling_run = store
+            .bots()
+            .mark_run_reconciling(MarkRunReconcilingInput {
+                run_id: rec_seeded.id.clone(),
+                expected_revision: Some(rec_seeded.revision),
+                step_ids: vec![rec_step.id.clone()],
+                reason_code: BotReasonCode::StopUnverified,
+                error: Some("无法确认停止状态".into()),
+            })
+            .await
+            .unwrap();
+        assert_eq!(reconciling_run.status, BotRunStatus::Reconciling);
+
+        // Wrong revision rejected cleanly with [revisionMismatch].
+        let rev_err = rebooted
+            .core()
+            .bot_run_reconcile(BotRunReconcileInput {
+                run_id: reconciling_run.id.clone(),
+                expected_revision: reconciling_run.revision + 99,
+                action: BotReconcileAction::Reprobe,
+            })
+            .await
+            .unwrap_err();
+        assert_eq!(rev_err.code, "conflict");
+        assert!(rev_err.message.contains("[revisionMismatch]"));
+
+        // Reprobe while task is still Running without TurnCompleted keeps Reconciling and bumps revision.
+        let reprobed = rebooted
+            .core()
+            .bot_run_reconcile(BotRunReconcileInput {
+                run_id: reconciling_run.id.clone(),
+                expected_revision: reconciling_run.revision,
+                action: BotReconcileAction::Reprobe,
+            })
+            .await
+            .unwrap();
+        assert_eq!(reprobed.status, BotRunStatus::Reconciling);
+        assert_eq!(reprobed.revision, reconciling_run.revision + 1);
+
+        // ConfirmStopped releases the slot -> Interrupted, then a fresh bot_run_start succeeds!
+        let confirmed = rebooted
+            .core()
+            .bot_run_reconcile(BotRunReconcileInput {
+                run_id: reprobed.id.clone(),
+                expected_revision: reprobed.revision,
+                action: BotReconcileAction::ConfirmStopped,
+            })
+            .await
+            .unwrap();
+        assert_eq!(confirmed.status, BotRunStatus::Interrupted);
+        assert!(confirmed.status.has_released_slot());
+
+        let after_reconcile_run = {
+            let _route = rebooted.lock_ssh_routing().await;
+            rebooted
+                .core()
+                .bot_run_start(BotRunStartInput {
+                    bot_id: created.id.clone(),
+                    request_id: "desktop-req-after-reconcile".into(),
+                    mode: BotRunMode::Answer,
+                    goal: "核实解除占槽后的新委托".into(),
+                    expected_profile_revision: created.revision,
+                    expected_memory_revision: saved_mem.revision.clone(),
+                })
+                .await
+                .unwrap()
+        };
+        let after_reconcile_done = loop {
+            let latest = rebooted
+                .core()
+                .bot_run_get(&after_reconcile_run.id)
+                .await
+                .unwrap();
+            if latest.status.has_released_slot() {
+                break latest;
+            }
+            tokio::time::sleep(Duration::from_millis(30)).await;
+        };
+        assert_eq!(after_reconcile_done.status, BotRunStatus::Review);
 
         rebooted.run_shutdown().await;
     }

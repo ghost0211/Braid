@@ -8,7 +8,7 @@ use braid_protocol::BotReasonCode;
 use braid_store::StoreError;
 use thiserror::Error;
 
-use crate::bot_context::truncate_error_text;
+use crate::bot_context::{sanitize_secret_text, truncate_error_text};
 use crate::error::BraidError;
 use crate::worktree::ManagedWorktreeError;
 
@@ -134,7 +134,7 @@ impl BotExecutionError {
 
     /// Returns a UTF-8 bounded, redacted error text safe to store in `bot_steps.error`.
     pub fn safe_error_text(&self) -> String {
-        truncate_error_text(&self.to_string())
+        truncate_error_text(&sanitize_secret_text(&self.to_string()))
     }
 
     /// Converts this typed error into an IPC-ready [`BraidError`].
@@ -167,7 +167,7 @@ impl From<StoreError> for BotExecutionError {
         Self::Store {
             reason,
             ipc_code,
-            detail: truncate_error_text(&err.to_string()),
+            detail: truncate_error_text(&sanitize_secret_text(&err.to_string())),
         }
     }
 }
@@ -176,19 +176,19 @@ impl From<ManagedWorktreeError> for BotExecutionError {
     fn from(err: ManagedWorktreeError) -> Self {
         match err {
             ManagedWorktreeError::NotGit(detail) => Self::WorkspaceNotGit {
-                detail: truncate_error_text(&detail),
+                detail: truncate_error_text(&sanitize_secret_text(&detail)),
             },
             ManagedWorktreeError::NoCommit(detail) => Self::WorkspaceNoCommit {
-                detail: truncate_error_text(&detail),
+                detail: truncate_error_text(&sanitize_secret_text(&detail)),
             },
             ManagedWorktreeError::IsolationViolation(detail) => Self::IsolationViolation {
-                detail: truncate_error_text(&detail),
+                detail: truncate_error_text(&sanitize_secret_text(&detail)),
             },
             ManagedWorktreeError::SshUnavailable(detail) => Self::TargetUnavailable {
-                detail: truncate_error_text(&detail),
+                detail: truncate_error_text(&sanitize_secret_text(&detail)),
             },
             ManagedWorktreeError::PrepareFailed(detail) => Self::WorktreePrepareFailed {
-                detail: truncate_error_text(&detail),
+                detail: truncate_error_text(&sanitize_secret_text(&detail)),
             },
         }
     }

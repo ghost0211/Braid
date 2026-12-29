@@ -15,42 +15,51 @@ use braid_protocol::{
     DiffStats,
 };
 
-use crate::bot_context::{scan_for_secrets, truncate_error_text};
-
-const REDACTED_SECRET_SUMMARY: &str = "[已脱敏：检测到疑似密钥片段]";
+use crate::bot_context::{
+    BOT_REDACTED_SECRET_PLACEHOLDER, sanitize_optional_secret_text, sanitize_secret_text,
+    scan_for_secrets, truncate_error_text,
+};
 
 /// Redacts a step summary if it contains any recognized credential pattern.
 pub fn sanitize_summary_text(summary: Option<&str>) -> Option<String> {
-    summary.map(|text| {
-        if scan_for_secrets(text).is_empty() {
-            text.to_owned()
-        } else {
-            REDACTED_SECRET_SUMMARY.to_owned()
-        }
-    })
+    sanitize_optional_secret_text(summary)
 }
 
-/// Redacts any recognized secret patterns from `BotRun` output fields before returning over IPC.
-pub fn redact_bot_run_secrets(mut run: BotRun) -> BotRun {
-    for step in &mut run.steps {
-        if let Some(summary) = step.summary.as_deref()
-            && !scan_for_secrets(summary).is_empty()
-        {
-            step.summary = Some(REDACTED_SECRET_SUMMARY.to_owned());
-        }
+/// Redacts an error message if it contains any recognized credential pattern.
+pub fn sanitize_error_text(error: Option<&str>) -> Option<String> {
+    sanitize_optional_secret_text(error)
+}
+
+fn redact_optional_field(field: &mut Option<String>) {
+    if let Some(text) = field.as_deref()
+        && !scan_for_secrets(text).is_empty()
+    {
+        *field = Some(BOT_REDACTED_SECRET_PLACEHOLDER.to_owned());
     }
+}
+
+/// Redacts any recognized secret patterns from all `BotRun` text fields before returning over IPC.
+///
+/// Acts as a defense-in-depth boundary so even legacy persisted rows containing secret fragments
+/// are never returned verbatim to callers or frontend views.
+pub fn redact_bot_run_secrets(mut run: BotRun) -> BotRun {
+    redact_optional_field(&mut run.error);
     if let Some(raw_plan) = run.raw_plan_output.as_deref()
         && !scan_for_secrets(raw_plan).is_empty()
     {
         run.raw_plan_output = None;
     }
+    for step in &mut run.steps {
+        redact_optional_field(&mut step.summary);
+        redact_optional_field(&mut step.error);
+    }
     if let Some(result) = run.result.as_mut() {
+        redact_optional_field(&mut result.headline);
+        redact_optional_field(&mut result.verification_note);
         for item in &mut result.items {
-            if let Some(summary) = item.summary.as_deref()
-                && !scan_for_secrets(summary).is_empty()
-            {
-                item.summary = Some(REDACTED_SECRET_SUMMARY.to_owned());
-            }
+            redact_optional_field(&mut item.summary);
+            redact_optional_field(&mut item.error);
+            redact_optional_field(&mut item.verification_note);
         }
     }
     run
@@ -104,18 +113,16 @@ pub fn classify_and_aggregate_run(run: &BotRun, now_ms: i64) -> RunSettlementDec
             reason_code: first
                 .reason_code
                 .unwrap_or(BotReasonCode::ReconciliationPending),
-            error: first
-                .error
-                .clone()
+            error: sanitize_error_text(first.error.as_deref())
+                .map(|err| truncate_error_text(&err))
                 .unwrap_or_else(|| truncate_error_text("存在待核实的托管步骤，请先人工确认。")),
         };
     }
 
     if target_steps.is_empty() {
         let reason = run.reason_code.unwrap_or(BotReasonCode::TurnError);
-        let error = run
-            .error
-            .clone()
+        let error = sanitize_error_text(run.error.as_deref())
+            .map(|err| truncate_error_text(&err))
             .unwrap_or_else(|| truncate_error_text("本次委托未产生可汇总的执行步骤。"));
         let result = build_bot_result(
             BotExecutionOutcome::Failed,
@@ -179,7 +186,9 @@ pub fn classify_and_aggregate_run(run: &BotRun, now_ms: i64) -> RunSettlementDec
             .iter()
             .find(|s| s.status != BotStepStatus::Completed);
         let reason_code = first_issue.and_then(|s| s.reason_code);
-        let error = first_issue.and_then(|s| s.error.clone());
+        let error = first_issue
+            .and_then(|s| sanitize_error_text(s.error.as_deref()))
+            .map(|err| truncate_error_text(&err));
         let headline = format!(
             "部分完成：{completed} 项完成，{} 项未完成或已中止",
             total - completed
@@ -236,8 +245,9 @@ pub fn classify_and_aggregate_run(run: &BotRun, now_ms: i64) -> RunSettlementDec
             .or(run.reason_code)
             .unwrap_or(BotReasonCode::InterruptedOnRestart);
         let error = first_interrupted
-            .and_then(|s| s.error.clone())
-            .or_else(|| run.error.clone())
+            .and_then(|s| sanitize_error_text(s.error.as_deref()))
+            .or_else(|| sanitize_error_text(run.error.as_deref()))
+            .map(|err| truncate_error_text(&err))
             .unwrap_or_else(|| truncate_error_text("应用重启或中断时未取得完整结果，未自动重发。"));
         let result = build_bot_result(
             BotExecutionOutcome::Interrupted,
@@ -267,10 +277,9 @@ pub fn classify_and_aggregate_run(run: &BotRun, now_ms: i64) -> RunSettlementDec
         .reason_code
         .or(run.reason_code)
         .unwrap_or(BotReasonCode::TurnError);
-    let error = first_issue
-        .error
-        .clone()
-        .or_else(|| run.error.clone())
+    let error = sanitize_error_text(first_issue.error.as_deref())
+        .or_else(|| sanitize_error_text(run.error.as_deref()))
+        .map(|err| truncate_error_text(&err))
         .unwrap_or_else(|| truncate_error_text("本次委托未取得可用结果。"));
     let headline = match first_issue.status {
         BotStepStatus::Incomplete => "执行未完成：模型截断、拒答或返回空内容",
@@ -318,7 +327,7 @@ pub fn build_plan_rejected_result(
             coord_item.reason_code = Some(reason_code);
         }
         if coord_item.error.is_none() {
-            coord_item.error = Some(truncate_error_text(error_text));
+            coord_item.error = Some(truncate_error_text(&sanitize_secret_text(error_text)));
         }
     }
     result
@@ -375,7 +384,7 @@ fn build_bot_result(
             usage: step.usage.clone(),
             usage_known: step.usage_known,
             summary: sanitize_summary_text(step.summary.as_deref()),
-            error: step.error.clone(),
+            error: sanitize_error_text(step.error.as_deref()),
             verification_status: BotVerificationStatus::Unverified,
             verification_note: Some("未执行验收脚本".to_owned()),
         })
@@ -395,15 +404,17 @@ fn build_bot_result(
     }
 
     let usage = compute_usage_summary(all_steps);
+    let safe_headline = sanitize_secret_text(&headline.into());
+    let safe_verification_note = sanitize_optional_secret_text(verification_note);
 
     BotResult {
         outcome,
-        headline: Some(headline.into()),
+        headline: Some(safe_headline),
         items,
         usage,
         verification_status: BotVerificationStatus::Unverified,
         has_verification_evidence: false,
-        verification_note: verification_note.map(str::to_owned),
+        verification_note: safe_verification_note,
         diff_stats,
         generated_at: now_ms,
     }
@@ -452,5 +463,414 @@ fn compute_usage_summary(all_steps: &[BotStep]) -> BotUsageSummary {
         completeness,
         measured_steps,
         unmeasured_steps,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use braid_protocol::{BOT_EMPTY_MEMORY_REVISION, BotRunMode, BotTarget, StopReason};
+
+    fn sample_target(key: &str) -> BotTarget {
+        BotTarget {
+            key: key.to_owned(),
+            label: None,
+            provider: "mock".to_owned(),
+            model: Some("mock-fast".to_owned()),
+            effort: None,
+        }
+    }
+
+    fn sample_step(
+        id: &str,
+        kind: BotStepKind,
+        status: BotStepStatus,
+        summary: Option<&str>,
+        error: Option<&str>,
+    ) -> BotStep {
+        BotStep {
+            id: id.to_owned(),
+            run_id: "run-1".to_owned(),
+            kind,
+            ordinal: if kind == BotStepKind::Coordinator {
+                0
+            } else {
+                1
+            },
+            plan_item_id: None,
+            title: "步骤".to_owned(),
+            target: sample_target("worker"),
+            task_id: Some("task-1".to_owned()),
+            turn_id: Some("turn-1".to_owned()),
+            after_seq: 1,
+            status,
+            stop_reason: Some(StopReason::Error),
+            reason_code: Some(BotReasonCode::TurnError),
+            waiting_request_id: None,
+            usage: None,
+            usage_known: false,
+            summary: summary.map(str::to_owned),
+            error: error.map(str::to_owned),
+            task_missing: false,
+            worktree_path: None,
+            worktree_branch: None,
+            diff_stats: None,
+            billing_day: Some("2026-12-29".to_owned()),
+            started_at: Some(1_000),
+            finished_at: Some(2_000),
+        }
+    }
+
+    fn sample_run(steps: Vec<BotStep>, run_error: Option<&str>) -> BotRun {
+        BotRun {
+            id: "run-1".to_owned(),
+            bot_id: "01JBOT00000000000000000001".to_owned(),
+            request_id: "req-1".to_owned(),
+            revision: 1,
+            mode: BotRunMode::Answer,
+            goal: "检查敏感信息脱敏".to_owned(),
+            profile_revision: 1,
+            memory_revision: BOT_EMPTY_MEMORY_REVISION.to_owned(),
+            workspace_id: "ws-1".to_owned(),
+            base_commit: "0123456789abcdef0123456789abcdef01234567".to_owned(),
+            base_branch: Some("main".to_owned()),
+            status: BotRunStatus::Failed,
+            reason_code: Some(BotReasonCode::TurnError),
+            error: run_error.map(str::to_owned),
+            plan: None,
+            raw_plan_output: None,
+            steps,
+            result: None,
+            accepted_at: None,
+            created_at: 1_000,
+            updated_at: 2_000,
+        }
+    }
+
+    #[test]
+    fn sanitize_error_and_summary_helpers_redact_secrets_and_preserve_clean_text() {
+        assert_eq!(sanitize_summary_text(None), None);
+        assert_eq!(sanitize_error_text(None), None);
+        assert_eq!(
+            sanitize_summary_text(Some("干净摘要")),
+            Some("干净摘要".to_owned())
+        );
+        assert_eq!(
+            sanitize_error_text(Some("普通错误文案")),
+            Some("普通错误文案".to_owned())
+        );
+
+        let key = "sk-ant-api03-CANARYSECRET998877665544332211";
+        assert_eq!(
+            sanitize_summary_text(Some(&format!("reply {key}"))),
+            Some(BOT_REDACTED_SECRET_PLACEHOLDER.to_owned())
+        );
+        assert_eq!(
+            sanitize_error_text(Some(&format!("provider failed: {key}"))),
+            Some(BOT_REDACTED_SECRET_PLACEHOLDER.to_owned())
+        );
+        assert_eq!(
+            sanitize_error_text(Some("upstream failed api_key=custom_live_key_9988776655")),
+            Some(BOT_REDACTED_SECRET_PLACEHOLDER.to_owned())
+        );
+    }
+
+    #[test]
+    fn redact_bot_run_secrets_scrubs_every_field_of_dirty_legacy_record() {
+        let canary_run_err = "sk-ant-api03-CANARYRUNERR9988776655443322";
+        let canary_raw_plan = "sk-proj-CANARYRAWPLAN1122334455667788";
+        let canary_step_sum = "ghp_CANARYSTEPSUMMARY1234567890abcdef";
+        let canary_step_err = "AKIAIOSFODNN7EXAMPLE";
+        let canary_headline = "AIzaSyD-CANARYHEADLINE9876543210abcdef";
+        let canary_verif = "xoxb-1234567890-1234567890-CANARYVERIF";
+        let canary_item_sum = "Authorization: Bearer eyJhbGciOiJIUzI1NiJ9.CANARYITEMSUM.sig";
+        let canary_item_err = "api_key=canary_item_error_secret_123456";
+        let canary_item_note = "token=canary_item_note_secret_987654";
+
+        let dirty_step = sample_step(
+            "step-dirty",
+            BotStepKind::Coordinator,
+            BotStepStatus::Failed,
+            Some(&format!("leaked summary {canary_step_sum}")),
+            Some(&format!("leaked step error {canary_step_err}")),
+        );
+        let clean_step = sample_step(
+            "step-clean",
+            BotStepKind::Worker,
+            BotStepStatus::Completed,
+            Some("干净步骤摘要"),
+            Some("干净步骤错误"),
+        );
+
+        let mut dirty_run = sample_run(
+            vec![dirty_step, clean_step],
+            Some(&format!("run error with {canary_run_err}")),
+        );
+        dirty_run.raw_plan_output = Some(format!(r#"{{"prompt":"use {canary_raw_plan}"}}"#));
+        dirty_run.result = Some(BotResult {
+            outcome: BotExecutionOutcome::Failed,
+            headline: Some(format!("headline {canary_headline}")),
+            items: vec![
+                BotResultItem {
+                    step_id: "step-dirty".to_owned(),
+                    kind: BotStepKind::Coordinator,
+                    ordinal: 0,
+                    title: "协调步骤".to_owned(),
+                    target: sample_target("coordinator"),
+                    status: BotStepStatus::Failed,
+                    stop_reason: Some(StopReason::Error),
+                    reason_code: Some(BotReasonCode::TurnError),
+                    task_id: Some("task-1".to_owned()),
+                    task_missing: false,
+                    worktree_path: None,
+                    diff_stats: None,
+                    usage: None,
+                    usage_known: false,
+                    summary: Some(canary_item_sum.to_owned()),
+                    error: Some(format!("item error {canary_item_err}")),
+                    verification_status: BotVerificationStatus::Unverified,
+                    verification_note: Some(format!("note {canary_item_note}")),
+                },
+                BotResultItem {
+                    step_id: "step-clean".to_owned(),
+                    kind: BotStepKind::Worker,
+                    ordinal: 1,
+                    title: "干净子任务".to_owned(),
+                    target: sample_target("worker"),
+                    status: BotStepStatus::Completed,
+                    stop_reason: Some(StopReason::EndTurn),
+                    reason_code: None,
+                    task_id: Some("task-2".to_owned()),
+                    task_missing: false,
+                    worktree_path: None,
+                    diff_stats: None,
+                    usage: None,
+                    usage_known: false,
+                    summary: Some("干净项摘要".to_owned()),
+                    error: None,
+                    verification_status: BotVerificationStatus::Unverified,
+                    verification_note: Some("未执行验收脚本".to_owned()),
+                },
+            ],
+            usage: BotUsageSummary::default(),
+            verification_status: BotVerificationStatus::Unverified,
+            has_verification_evidence: false,
+            verification_note: Some(format!("verify {canary_verif}")),
+            diff_stats: DiffStats {
+                files: 0,
+                additions: 0,
+                deletions: 0,
+            },
+            generated_at: 2_500,
+        });
+
+        let redacted = redact_bot_run_secrets(dirty_run);
+
+        assert_eq!(
+            redacted.error.as_deref(),
+            Some(BOT_REDACTED_SECRET_PLACEHOLDER)
+        );
+        assert!(redacted.raw_plan_output.is_none());
+        assert_eq!(
+            redacted.steps[0].summary.as_deref(),
+            Some(BOT_REDACTED_SECRET_PLACEHOLDER)
+        );
+        assert_eq!(
+            redacted.steps[0].error.as_deref(),
+            Some(BOT_REDACTED_SECRET_PLACEHOLDER)
+        );
+        assert_eq!(redacted.steps[1].summary.as_deref(), Some("干净步骤摘要"));
+        assert_eq!(redacted.steps[1].error.as_deref(), Some("干净步骤错误"));
+
+        let res = redacted.result.as_ref().expect("result preserved");
+        assert_eq!(
+            res.headline.as_deref(),
+            Some(BOT_REDACTED_SECRET_PLACEHOLDER)
+        );
+        assert_eq!(
+            res.verification_note.as_deref(),
+            Some(BOT_REDACTED_SECRET_PLACEHOLDER)
+        );
+        assert_eq!(
+            res.items[0].summary.as_deref(),
+            Some(BOT_REDACTED_SECRET_PLACEHOLDER)
+        );
+        assert_eq!(
+            res.items[0].error.as_deref(),
+            Some(BOT_REDACTED_SECRET_PLACEHOLDER)
+        );
+        assert_eq!(
+            res.items[0].verification_note.as_deref(),
+            Some(BOT_REDACTED_SECRET_PLACEHOLDER)
+        );
+        assert_eq!(res.items[1].summary.as_deref(), Some("干净项摘要"));
+        assert_eq!(
+            res.items[1].verification_note.as_deref(),
+            Some("未执行验收脚本")
+        );
+
+        let serialized = serde_json::to_string(&redacted).unwrap();
+        for canary in [
+            canary_run_err,
+            canary_raw_plan,
+            canary_step_sum,
+            canary_step_err,
+            canary_headline,
+            canary_verif,
+            "CANARYITEMSUM",
+            "canary_item_error_secret_123456",
+            "canary_item_note_secret_987654",
+        ] {
+            assert!(
+                !serialized.contains(canary),
+                "redacted BotRun leaked secret fragment '{canary}': {serialized}"
+            );
+        }
+    }
+
+    #[test]
+    fn classify_and_aggregate_run_and_plan_rejected_redact_all_decision_errors() {
+        let canary = "sk-ant-api03-CANARYAGGREGATE998877665544";
+
+        // 1. Reconciling decision redacts step error.
+        let rec_run = sample_run(
+            vec![sample_step(
+                "s-rec",
+                BotStepKind::Coordinator,
+                BotStepStatus::Reconciling,
+                None,
+                Some(&format!("ssh drop {canary}")),
+            )],
+            None,
+        );
+        match classify_and_aggregate_run(&rec_run, 3_000) {
+            RunSettlementDecision::Reconciling { error, .. } => {
+                assert_eq!(error, BOT_REDACTED_SECRET_PLACEHOLDER);
+                assert!(!error.contains(canary));
+            }
+            other => panic!("expected Reconciling, got {other:?}"),
+        }
+
+        // 2. Finalize(Failed) decision redacts step summary/error and result items.
+        let fail_run = sample_run(
+            vec![sample_step(
+                "s-fail",
+                BotStepKind::Coordinator,
+                BotStepStatus::Failed,
+                Some(&format!("partial reply {canary}")),
+                Some(&format!("provider error {canary}")),
+            )],
+            Some(&format!("run fallback {canary}")),
+        );
+        match classify_and_aggregate_run(&fail_run, 3_000) {
+            RunSettlementDecision::Finalize {
+                status,
+                error,
+                result,
+                ..
+            } => {
+                assert_eq!(status, BotRunStatus::Failed);
+                assert_eq!(error.as_deref(), Some(BOT_REDACTED_SECRET_PLACEHOLDER));
+                assert_eq!(
+                    result.items[0].summary.as_deref(),
+                    Some(BOT_REDACTED_SECRET_PLACEHOLDER)
+                );
+                assert_eq!(
+                    result.items[0].error.as_deref(),
+                    Some(BOT_REDACTED_SECRET_PLACEHOLDER)
+                );
+                assert!(!serde_json::to_string(&result).unwrap().contains(canary));
+            }
+            other => panic!("expected Finalize(Failed), got {other:?}"),
+        }
+
+        // 3. Finalize(Partial) decision redacts non-completed worker error.
+        let partial_run = sample_run(
+            vec![
+                sample_step(
+                    "w-ok",
+                    BotStepKind::Worker,
+                    BotStepStatus::Completed,
+                    Some("ok"),
+                    None,
+                ),
+                sample_step(
+                    "w-fail",
+                    BotStepKind::Worker,
+                    BotStepStatus::Failed,
+                    None,
+                    Some(&format!("worker failed {canary}")),
+                ),
+            ],
+            None,
+        );
+        match classify_and_aggregate_run(&partial_run, 3_000) {
+            RunSettlementDecision::Finalize {
+                status,
+                error,
+                result,
+                ..
+            } => {
+                assert_eq!(status, BotRunStatus::Partial);
+                assert_eq!(error.as_deref(), Some(BOT_REDACTED_SECRET_PLACEHOLDER));
+                assert!(!serde_json::to_string(&result).unwrap().contains(canary));
+            }
+            other => panic!("expected Finalize(Partial), got {other:?}"),
+        }
+
+        // 4. Interrupted decision redacts step & run error.
+        let int_run = sample_run(
+            vec![sample_step(
+                "s-int",
+                BotStepKind::Coordinator,
+                BotStepStatus::Interrupted,
+                None,
+                Some(&format!("interrupted {canary}")),
+            )],
+            None,
+        );
+        match classify_and_aggregate_run(&int_run, 3_000) {
+            RunSettlementDecision::Interrupted { error, result, .. } => {
+                assert_eq!(error, BOT_REDACTED_SECRET_PLACEHOLDER);
+                assert!(!serde_json::to_string(&result).unwrap().contains(canary));
+            }
+            other => panic!("expected Interrupted, got {other:?}"),
+        }
+
+        // 5. Empty target steps fallback redacts run.error.
+        let empty_run = sample_run(vec![], Some(&format!("empty run err {canary}")));
+        match classify_and_aggregate_run(&empty_run, 3_000) {
+            RunSettlementDecision::Finalize { error, .. } => {
+                assert_eq!(error.as_deref(), Some(BOT_REDACTED_SECRET_PLACEHOLDER));
+            }
+            other => panic!("expected Finalize(Failed), got {other:?}"),
+        }
+
+        // 6. build_plan_rejected_result redacts injected error_text & coordinator summary.
+        let coord_ok = sample_run(
+            vec![sample_step(
+                "s-coord",
+                BotStepKind::Coordinator,
+                BotStepStatus::Completed,
+                Some(&format!("raw plan {canary}")),
+                None,
+            )],
+            None,
+        );
+        let rejected = build_plan_rejected_result(
+            &coord_ok,
+            BotReasonCode::SecretDetected,
+            &format!("rejected due to {canary}"),
+            3_000,
+        );
+        assert_eq!(
+            rejected.items[0].summary.as_deref(),
+            Some(BOT_REDACTED_SECRET_PLACEHOLDER)
+        );
+        assert_eq!(
+            rejected.items[0].error.as_deref(),
+            Some(BOT_REDACTED_SECRET_PLACEHOLDER)
+        );
+        assert!(!serde_json::to_string(&rejected).unwrap().contains(canary));
     }
 }

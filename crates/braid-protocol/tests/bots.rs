@@ -10,10 +10,10 @@ use braid_protocol::{
     BOT_RUN_LIST_DEFAULT_LIMIT, BOT_RUN_LIST_MAX_LIMIT, BotAuditAction, BotAuditEntry, BotAvatar,
     BotDailyQuotaUsage, BotExecutionOutcome, BotLimits, BotMemory, BotMemorySaveInput,
     BotPendingAction, BotPendingKind, BotPlanConfirmInput, BotPlanDraft, BotProfile, BotReasonCode,
-    BotResult, BotRun, BotRunAcceptInput, BotRunCursor, BotRunMode, BotRunPage, BotRunStartInput,
-    BotRunStatus, BotRunSummary, BotSaveInput, BotStepStatus, BotStopItem, BotStopOutcome,
-    BotStopReport, BotSummary, BotTarget, BotUsageCompleteness, BotUsageSummary,
-    BotVerificationStatus, DiffStats, Effort,
+    BotReconcileAction, BotResult, BotRun, BotRunAcceptInput, BotRunCursor, BotRunMode, BotRunPage,
+    BotRunReconcileInput, BotRunStartInput, BotRunStatus, BotRunSummary, BotSaveInput,
+    BotStepStatus, BotStopItem, BotStopOutcome, BotStopReport, BotSummary, BotTarget,
+    BotUsageCompleteness, BotUsageSummary, BotVerificationStatus, DiffStats, Effort,
 };
 use serde::Deserialize;
 use serde::de::DeserializeSeed;
@@ -213,6 +213,7 @@ fn bot_limits_and_state_machine_helpers_enforce_invariants() {
         assert!(!status.has_released_slot());
         assert!(!status.is_terminal());
         assert!(!status.can_accept());
+        assert_eq!(status.can_reconcile(), status == BotRunStatus::Reconciling);
     }
 
     let slot_released = [
@@ -227,6 +228,7 @@ fn bot_limits_and_state_machine_helpers_enforce_invariants() {
         assert!(!status.occupies_slot(), "{status:?} must release slot");
         assert!(status.has_released_slot());
         assert_eq!(status.can_accept(), status == BotRunStatus::Review);
+        assert!(!status.can_reconcile());
     }
 
     assert!(BotStepStatus::WaitingApproval.is_active());
@@ -710,4 +712,49 @@ fn ipc_dtos_and_summary_never_embed_memory_body() {
             unmeasured_steps: 0,
         }
     );
+}
+
+#[test]
+fn bot_run_reconcile_v1_67_dtos_round_trip() {
+    assert_eq!(
+        serde_json::to_value(BotReconcileAction::Reprobe).unwrap(),
+        json!("reprobe")
+    );
+    assert_eq!(
+        serde_json::to_value(BotReconcileAction::ConfirmStopped).unwrap(),
+        json!("confirmStopped")
+    );
+    assert_eq!(
+        serde_json::from_value::<BotReconcileAction>(json!("reprobe")).unwrap(),
+        BotReconcileAction::Reprobe
+    );
+    assert_eq!(
+        serde_json::from_value::<BotReconcileAction>(json!("confirmStopped")).unwrap(),
+        BotReconcileAction::ConfirmStopped
+    );
+    assert!(serde_json::from_value::<BotReconcileAction>(json!("forceKill")).is_err());
+
+    for (action, wire_action) in [
+        (BotReconcileAction::Reprobe, "reprobe"),
+        (BotReconcileAction::ConfirmStopped, "confirmStopped"),
+    ] {
+        let input = BotRunReconcileInput {
+            run_id: "01JRUN00000000000000000008".into(),
+            expected_revision: 4,
+            action,
+        };
+        let wire = serde_json::to_value(&input).unwrap();
+        assert_eq!(
+            wire,
+            json!({
+                "runId": "01JRUN00000000000000000008",
+                "expectedRevision": 4,
+                "action": wire_action,
+            })
+        );
+        assert_eq!(
+            serde_json::from_value::<BotRunReconcileInput>(wire).unwrap(),
+            input
+        );
+    }
 }

@@ -15,6 +15,7 @@ import type {
   BotRunCursor,
   BotRunId,
   BotRunPage,
+  BotRunReconcileInput,
   BotRunStartInput,
   BotSaveInput,
   BotStopReport,
@@ -513,4 +514,6 @@ export interface BraidApi {
   botStopAll(): Promise<BotStopReport>;
   /** Records explicit user acceptance on a `review` Run while preserving verification evidence (v1.66). */
   botRunAccept(input: BotRunAcceptInput): Promise<BotRun>;
+  /** Re-probes or manually confirms stop for a `reconciling` Run to release the execution slot (v1.67). */
+  botRunReconcile(input: BotRunReconcileInput): Promise<BotRun>;
 }

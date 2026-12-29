@@ -20,7 +20,9 @@ import { createMockApi } from "../../lib/ipc/mock";
 import { useBotsStore } from "../../stores/bots";
 import { useProvidersStore } from "../../stores/providers";
 import { bindAppearance, useSettingsStore } from "../../stores/settings";
+import { useUiStore } from "../../stores/ui";
 import { useWorkspacesStore } from "../../stores/workspaces";
+import { createBotShellSyncController } from "../bot-shell/sync";
 import { BotsView, buildHandoffInspectorPreset } from "./index";
 
 async function readLocalText(relativePath: string): Promise<string> {
@@ -893,5 +895,387 @@ describe("WP-157 BotsView workspace, workflows, edge states, i18n, and accessibi
         expect(Number(ltMatch[1])).toBeGreaterThanOrEqual(720);
       }
     }
+  });
+
+  test("BUG-01: async [mock:async-plan] & [mock:async-exec] auto-syncs .bots-plan-card and final result in both pure polling and default async modes starting from empty state (selectedBotRunId = null)", async () => {
+    // 1. Pure polling mode (emitAsyncTaskEvents: false, asyncTransitionDelayMs: null)
+    const silentMock = createMockApi({
+      bots: {
+        seedDefault: false,
+        asyncTransitionDelayMs: null,
+        emitAsyncTaskEvents: false,
+      },
+    });
+    const workspaces = await silentMock.workspaceList();
+    const providers = await silentMock.providerList();
+    useWorkspacesStore.setState({ workspaces });
+    useProvidersStore.setState({ providers });
+    useBotsStore.getState().setApi(silentMock);
+    useUiStore.setState({
+      view: "bots",
+      selectedBotId: null,
+      selectedBotRunId: null,
+    });
+
+    const silentSync = createBotShellSyncController({
+      client: silentMock,
+      pollIntervalMs: 40,
+      eventCoalesceMs: 15,
+    });
+    silentSync.start();
+
+    const { unmount } = render(
+      <MountedBotsWorkspace
+        initialBotId={null}
+        initialRunId={null}
+        workspaces={workspaces}
+        providers={providers}
+        onOpenTask={() => undefined}
+      />,
+    );
+
+    // Create Bot from empty state -> selectedBotRunId is initially null!
+    expect(await screen.findByText("还没有配置 Bot")).toBeTruthy();
+    fireEvent.click(
+      screen.getByRole("button", { name: "用“交接检查员”模板新建" }),
+    );
+    const dialog = await screen.findByRole("dialog");
+    fireEvent.click(within(dialog).getByRole("button", { name: "保存" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    await screen.findByRole("heading", { level: 1, name: "交接检查员" });
+
+    // Start async split-plan delegation -> renders planning immediately.
+    fireEvent.click(screen.getByRole("button", { name: "拆分任务" }));
+    fireEvent.change(screen.getByLabelText("委托目标"), {
+      target: {
+        value: "[mock:async-plan] [mock:async-exec] 纯轮询自动拉取计划",
+      },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "发起委托" }));
+
+    await waitFor(() => {
+      expect(
+        document
+          .querySelector(".bots-run-card")
+          ?.getAttribute("data-run-status"),
+      ).toBe("planning");
+    });
+
+    // Advance mock async transition -> pure polling automatically pulls awaitingPlan and renders .bots-plan-card!
+    act(() => {
+      expect(silentMock.advanceAsyncTransitions()).toBe(1);
+    });
+    await waitFor(() => {
+      expect(document.querySelector(".bots-plan-card")).not.toBeNull();
+    });
+
+    // Confirm plan -> executing -> advance async transition -> auto-renders final review result!
+    fireEvent.click(screen.getByRole("button", { name: /确认并派发/ }));
+    await waitFor(() => {
+      expect(
+        document
+          .querySelector(".bots-run-card")
+          ?.getAttribute("data-run-status"),
+      ).toBe("executing");
+    });
+    act(() => {
+      expect(silentMock.advanceAsyncTransitions()).toBe(1);
+    });
+    expect(
+      await screen.findByRole("button", { name: "标记已验收" }),
+    ).toBeTruthy();
+    expect(silentSync.getDebugState().hasPollTimer).toBe(false);
+
+    silentSync.dispose();
+    unmount();
+
+    // 2. Default async event mode (emitAsyncTaskEvents: true, asyncTransitionDelayMs: null)
+    // Even if BotsView is mounted with fixed runId={null} (no onSelectRun), event sync still delivers .bots-plan-card!
+    const eventMock = createMockApi({
+      bots: {
+        seedDefault: true,
+        asyncTransitionDelayMs: null,
+        emitAsyncTaskEvents: true,
+      },
+    });
+    const [seeded] = await eventMock.botList();
+    useBotsStore.getState().setApi(eventMock);
+    useUiStore.setState({
+      view: "bots",
+      selectedBotId: seeded.id,
+      selectedBotRunId: null,
+    });
+
+    const eventSync = createBotShellSyncController({
+      client: eventMock,
+      pollIntervalMs: 30_000,
+      eventCoalesceMs: 15,
+    });
+    eventSync.start();
+
+    render(
+      <TooltipProvider>
+        <BotsView
+          botId={seeded.id}
+          runId={null}
+          onSelectBot={() => undefined}
+          onOpenTask={() => undefined}
+          workspaces={workspaces}
+          providers={providers}
+          enableAutoPolling={false}
+        />
+        <ToastViewport />
+      </TooltipProvider>,
+    );
+
+    await screen.findByRole("heading", { level: 1, name: "交接检查员" });
+    fireEvent.click(screen.getByRole("button", { name: "拆分任务" }));
+    fireEvent.change(screen.getByLabelText("委托目标"), {
+      target: { value: "[mock:async-plan] 默认异步事件模式" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "发起委托" }));
+
+    await waitFor(() => {
+      expect(
+        document.querySelector('.bots-run-card[data-run-status="planning"]'),
+      ).not.toBeNull();
+    });
+
+    act(() => {
+      expect(eventMock.advanceAsyncTransitions()).toBe(1);
+    });
+    await waitFor(() => {
+      expect(document.querySelector(".bots-plan-card")).not.toBeNull();
+    });
+
+    eventSync.dispose();
+  });
+
+  test("BUG-04 UI: reconciling banner supports Re-check Status, Open Session, and Confirm Stopped risk dialog in Chat & Runs tabs", async () => {
+    let clock = 1_800_000_000_000;
+    const mock = createMockApi({
+      bots: { now: () => (clock += 1_000), seedDefault: true },
+    });
+    const workspaces = await mock.workspaceList();
+    const providers = await mock.providerList();
+    const [seeded] = await mock.botList();
+    const latestProfile = await mock.botGet(seeded.id);
+    await mock.botSave({
+      id: latestProfile.id,
+      expectedRevision: latestProfile.revision,
+      name: latestProfile.name,
+      avatar: latestProfile.avatar,
+      purpose: latestProfile.purpose,
+      rules: latestProfile.rules,
+      workspaceId: latestProfile.workspaceId,
+      coordinator: latestProfile.coordinator,
+      workers: latestProfile.workers,
+      limits: { ...latestProfile.limits, dailyTokens: null },
+      enabled: latestProfile.enabled,
+      archived: latestProfile.archived,
+    });
+    useBotsStore.getState().setApi(mock);
+
+    const onOpenTask = vi.fn();
+    render(
+      <MountedBotsWorkspace
+        initialBotId={seeded.id}
+        workspaces={workspaces}
+        providers={providers}
+        onOpenTask={onOpenTask}
+      />,
+    );
+
+    await screen.findByRole("heading", { level: 1, name: "交接检查员" });
+
+    // 1. Trigger [mock:unverified-stop] -> reconciling in Chat tab
+    fireEvent.click(screen.getByRole("button", { name: "拆分任务" }));
+    fireEvent.change(screen.getByLabelText("委托目标"), {
+      target: { value: "[mock:unverified-stop] 人工核实解除占槽" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "发起委托" }));
+    fireEvent.click(await screen.findByRole("button", { name: /确认并派发/ }));
+    fireEvent.click(await screen.findByRole("button", { name: "取消委托" }));
+
+    const banner = await screen.findByTestId("bot-reconcile-banner");
+    // Composer is blocked while slot is held.
+    expect(
+      (screen.getByLabelText("委托目标") as HTMLTextAreaElement).disabled,
+    ).toBe(true);
+
+    // Open linked session jumps to reconciling task.
+    fireEvent.click(
+      within(banner).getByRole("button", { name: "打开关联会话" }),
+    );
+    expect(onOpenTask).toHaveBeenCalledTimes(1);
+
+    // Re-check Status stays reconciling and shows clear feedback.
+    fireEvent.click(
+      within(banner).getByRole("button", { name: "重新核实状态" }),
+    );
+    expect(
+      await screen.findByTestId("bot-reconcile-reprobe-feedback"),
+    ).toBeTruthy();
+    expect(screen.getByTestId("bot-reconcile-banner")).toBeTruthy();
+
+    // Confirm Stopped opens explicit risk confirmation dialog.
+    fireEvent.click(
+      within(banner).getByRole("button", { name: "确认已停止并释放槽位" }),
+    );
+    const riskDialog = await screen.findByRole("dialog");
+    expect(riskDialog.textContent).toContain("不会终止孤儿远端进程");
+    expect(riskDialog.textContent).toContain("不会自动清理独立 Git Worktree");
+
+    // Confirm inside dialog -> releases slot immediately!
+    fireEvent.click(
+      within(riskDialog).getByRole("button", { name: "确认释放槽位" }),
+    );
+    await waitFor(() => {
+      expect(screen.queryByRole("dialog")).toBeNull();
+      expect(screen.queryByTestId("bot-reconcile-banner")).toBeNull();
+    });
+
+    // Immediately start a new delegation after slot release!
+    const goalInput = screen.getByLabelText("委托目标") as HTMLTextAreaElement;
+    expect(goalInput.disabled).toBe(false);
+    fireEvent.change(goalInput, {
+      target: {
+        value: "[mock:unverified-stop] [mock:reprobe-settled] 重新核实自动结算",
+      },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "发起委托" }));
+    fireEvent.click(await screen.findByRole("button", { name: /确认并派发/ }));
+    fireEvent.click(await screen.findByRole("button", { name: "取消委托" }));
+    await screen.findByTestId("bot-reconcile-banner");
+
+    // 2. Switch to Tasks (Runs) tab -> verify reconciling banner renders in English too and Re-check auto-settles!
+    const runsTab = screen.getByRole("tab", { name: "任务" });
+    fireEvent.mouseDown(runsTab);
+    fireEvent.click(runsTab);
+    const runsBanner = await screen.findByTestId("bot-reconcile-banner");
+
+    await act(async () => {
+      await useSettingsStore.getState().setLocale("en");
+    });
+    expect(
+      within(runsBanner).getByRole("button", { name: "Re-check Status" }),
+    ).toBeTruthy();
+    expect(
+      within(runsBanner).getByRole("button", { name: "Open Session" }),
+    ).toBeTruthy();
+    expect(
+      within(runsBanner).getByRole("button", {
+        name: "Confirm Stopped & Release Slot",
+      }),
+    ).toBeTruthy();
+
+    fireEvent.click(
+      within(runsBanner).getByRole("button", { name: "Re-check Status" }),
+    );
+    await waitFor(() => {
+      expect(screen.queryByTestId("bot-reconcile-banner")).toBeNull();
+    });
+  });
+
+  test("BUG-08a: Chat tab renders lightweight placeholders while fetching and loads all paginated historical runs beyond 6 after clicking Load earlier delegations", async () => {
+    let clock = 1_800_000_000_000;
+    const mock = createMockApi({
+      bots: { now: () => (clock += 1_000), seedDefault: false },
+    });
+    const workspaces = await mock.workspaceList();
+    const providers = await mock.providerList();
+    const bot = await mock.botSave({
+      id: null,
+      expectedRevision: null,
+      name: "Pagination Bot",
+      avatar: "bot",
+      purpose: "Verify chat history pagination beyond 6 items",
+      rules: "",
+      workspaceId: "ws-braid",
+      coordinator: { key: "coordinator", provider: "agy" },
+      workers: [],
+      limits: {
+        maxWorkers: 2,
+        maxParallel: 1,
+        timeoutMinutes: 15,
+        dailySteps: 50,
+        dailyTokens: null,
+      },
+      enabled: true,
+      archived: false,
+    });
+
+    // Seed 10 historical runs so items 7..10 exceed the old hardcoded .slice(0, 6) cap.
+    const runIds: BotRunId[] = [];
+    for (let i = 1; i <= 10; i += 1) {
+      const created = await mock.botRunStart({
+        botId: bot.id,
+        requestId: `req-page-${i}`,
+        mode: "answer",
+        goal: `历史委托条目 #${i}`,
+        expectedProfileRevision: bot.revision,
+        expectedMemoryRevision: bot.memoryRevision,
+      });
+      runIds.push(created.id);
+    }
+
+    // Use page size 5 so page 1 has #10..#6 and clicking "加载更早委托" loads #5..#1 (items 6..10 in list).
+    const origRunList = mock.botRunList.bind(mock);
+    vi.spyOn(mock, "botRunList").mockImplementation((botId, cursor, limit) =>
+      origRunList(botId, cursor, limit ?? 5),
+    );
+
+    // Defer botRunGet for run #1 so we explicitly assert placeholder rendering before detail resolves.
+    const origRunGet = mock.botRunGet.bind(mock);
+    let releaseRun1!: () => void;
+    const run1Gate = new Promise<void>((resolve) => {
+      releaseRun1 = resolve;
+    });
+    vi.spyOn(mock, "botRunGet").mockImplementation(async (id) => {
+      if (id === runIds[0]) {
+        await run1Gate;
+      }
+      return origRunGet(id);
+    });
+    useBotsStore.getState().setApi(mock);
+
+    render(
+      <MountedBotsWorkspace
+        initialBotId={bot.id}
+        workspaces={workspaces}
+        providers={providers}
+        onOpenTask={() => undefined}
+      />,
+    );
+
+    await screen.findByText("历史委托条目 #10");
+    await screen.findByText("历史委托条目 #6");
+    expect(screen.queryByText("历史委托条目 #1")).toBeNull();
+
+    // Click "加载更早委托" -> items #5..#1 MUST appear immediately (with placeholder for deferred #1).
+    const loadEarlierBtn = await screen.findByRole("button", {
+      name: "加载更早委托",
+    });
+    fireEvent.click(loadEarlierBtn);
+
+    await screen.findByText("历史委托条目 #4");
+    await screen.findByText("历史委托条目 #3");
+    await screen.findByText("历史委托条目 #1");
+    expect(
+      document.querySelector(
+        `.bots-run-card[data-run-id="${runIds[0]}"][data-placeholder="true"]`,
+      ),
+    ).not.toBeNull();
+
+    // Release deferred detail -> placeholder upgrades seamlessly to full run card; all 10 cards present!
+    act(() => {
+      releaseRun1();
+    });
+    await waitFor(() => {
+      const fullCards = document.querySelectorAll(
+        ".bots-run-card:not([data-placeholder])",
+      );
+      expect(fullCards).toHaveLength(10);
+    });
   });
 });

@@ -6,6 +6,7 @@ import type {
   AgentQualityQuery,
   AgentQualityReport,
   AgentRecommendation,
+  BotRunId,
   CategoryQualitySummary,
   CompareCandidateCheckStatus,
   CompareCandidateMetrics,
@@ -136,8 +137,18 @@ import type { BraidApi, BraidError, Unsubscribe } from "./types";
 export interface MockApiOptions {
   /** Playback speed multiplier (`> 0`). Defaults to `VITE_BRAID_MOCK_SPEED` or `1`. */
   speed?: number;
-  /** Optional deterministic Bot mock configuration (clock and default seed). */
+  /** Optional deterministic Bot mock configuration (clock, default seed, and async transition controls). */
   bots?: MockBotsOptions;
+}
+
+/** Extended browser mock API returned by {@link createMockApi} with deterministic test controls. */
+export interface MockBraidApi extends BraidApi {
+  /** Deterministically advances queued `[mock:async-*]` Bot transitions without waiting for timers. */
+  advanceAsyncTransitions(runId?: BotRunId): number;
+  /** Returns the number of queued `[mock:async-*]` Bot transitions awaiting execution. */
+  pendingAsyncTransitionCount(): number;
+  /** Resets in-memory Bot mock state and clears any pending async transition timers. */
+  resetBots(): void;
 }
 
 interface MockMarketplaceSkin {
@@ -1032,7 +1043,7 @@ function rewriteFixtureEvent(
 }
 
 /** Creates an in-memory fixture-backed mock implementing the full {@link BraidApi}. */
-export function createMockApi(options?: MockApiOptions): BraidApi {
+export function createMockApi(options?: MockApiOptions): MockBraidApi {
   const speed = sanitizeSpeed(options?.speed);
   const seed = createSeedState();
 
@@ -3352,7 +3363,7 @@ export function createMockApi(options?: MockApiOptions): BraidApi {
     options: options?.bots,
   });
 
-  const mockApi: BraidApi = {
+  const mockApi: MockBraidApi = {
     sshHostList: async () => structuredClone([...sshHosts.values()]),
     sshHostSave: async (host) => {
       validateSshHost(host);
@@ -8733,6 +8744,9 @@ export function createMockApi(options?: MockApiOptions): BraidApi {
       return structuredClone(detail.summary);
     },
     ...botsModule.api,
+    advanceAsyncTransitions: botsModule.advanceAsyncTransitions,
+    pendingAsyncTransitionCount: botsModule.pendingAsyncTransitionCount,
+    resetBots: botsModule.reset,
   };
 
   function isMockTaskActive(task: Task | undefined): boolean {

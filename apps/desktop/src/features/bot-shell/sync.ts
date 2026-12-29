@@ -17,6 +17,24 @@ const DEFAULT_RESUME_COOLDOWN_MS = 300;
 const DEFAULT_MAX_BACKOFF_MS = 30_000;
 const MAX_CONSECUTIVE_POLL_ERRORS = 5;
 
+/**
+ * Only substantive lifecycle / state-transition task events trigger a coalesced
+ * Bot summary refresh. High-frequency streaming deltas (`messageDelta`,
+ * `reasoningDelta`, `agentMessageDelta`, `thinkingDelta`, `toolOutputDelta`,
+ * `rawChunk`, etc.) are ignored unless a `seq` gap is detected.
+ */
+const BOT_SYNC_MILESTONE_EVENT_TYPES: ReadonlySet<string> = new Set([
+  "turnStarted",
+  "turnCompleted",
+  "permissionRequested",
+  "permissionResolved",
+  "questionRequested",
+  "questionResolved",
+  "error",
+  "notice",
+  "taskStatusChanged",
+]);
+
 export interface BotShellSyncDebugState {
   disposed: boolean;
   hasPollTimer: boolean;
@@ -110,6 +128,7 @@ export function createBotShellSyncController(
   let inflightBrokerSync = false;
 
   const lastSeqByTask = new Map<TaskId, number>();
+  const lastTaskStatusByTask = new Map<TaskId, Task["status"]>();
   const cleanups: Array<() => void> = [];
 
   function clearPollTimer() {
@@ -183,23 +202,26 @@ export function createBotShellSyncController(
       consecutiveErrors = 0;
       pollPausedOnErrors = false;
 
-      // Keep active detail view fresh when user is viewing an active Bot Run.
-      const ui = useUiStore.getState();
-      if (ui.view === "bots" && ui.selectedBotRunId) {
-        const bots = useBotsStore.getState();
-        const activeRun = bots.runsById[ui.selectedBotRunId];
-        const summaryActive = bots.summaries.some(
-          (item) =>
-            item.currentRun?.id === ui.selectedBotRunId &&
-            isBotRunActiveStatus(item.currentRun.status),
-        );
-        if (
-          (activeRun && isBotRunActiveStatus(activeRun.status)) ||
-          summaryActive
-        ) {
-          void bots.loadRunDetail(ui.selectedBotRunId).catch(() => undefined);
+      const tracked = collectTrackedBotTaskIds();
+      for (const taskId of lastSeqByTask.keys()) {
+        if (!tracked.has(taskId)) {
+          lastSeqByTask.delete(taskId);
         }
       }
+      for (const taskId of lastTaskStatusByTask.keys()) {
+        if (!tracked.has(taskId)) {
+          lastTaskStatusByTask.delete(taskId);
+        }
+      }
+
+      // Sync stale/active cached Run details and currently selected Bot's currentRun
+      // regardless of whether `ui.selectedBotRunId` is set or which view is active.
+      const ui = useUiStore.getState();
+      await useBotsStore.getState().syncActiveAndStaleRunDetails({
+        selectedBotId: ui.selectedBotId,
+        selectedRunId: ui.selectedBotRunId,
+      });
+      if (disposed) return;
 
       if (source !== "initial") {
         reconcileBrokerIfNeeded();
@@ -242,19 +264,7 @@ export function createBotShellSyncController(
       lastSeqByTask.set(envelope.taskId, envelope.seq);
     }
 
-    const type = envelope.event.type;
-    const isMilestone =
-      type === "turnStarted" ||
-      type === "turnCompleted" ||
-      type === "permissionRequested" ||
-      type === "permissionResolved" ||
-      type === "questionRequested" ||
-      type === "questionResolved" ||
-      type === "error";
-
-    if (isMilestone || hasLagGap) {
-      scheduleCoalescedRefresh(false);
-    } else if (selectHasActiveBotRuns(useBotsStore.getState())) {
+    if (BOT_SYNC_MILESTONE_EVENT_TYPES.has(envelope.event.type) || hasLagGap) {
       scheduleCoalescedRefresh(false);
     }
   }
@@ -263,6 +273,11 @@ export function createBotShellSyncController(
     if (disposed) return;
     const tracked = collectTrackedBotTaskIds();
     if (!tracked.has(task.id)) return;
+    const prevStatus = lastTaskStatusByTask.get(task.id);
+    lastTaskStatusByTask.set(task.id, task.status);
+    if (prevStatus !== undefined && prevStatus === task.status) {
+      return;
+    }
     scheduleCoalescedRefresh(false);
   }
 
@@ -291,8 +306,16 @@ export function createBotShellSyncController(
     cleanups.push(client.onTaskUpdated(handleTaskUpdated));
 
     cleanups.push(
-      useBotsStore.subscribe(() => {
+      useBotsStore.subscribe((state, prevState) => {
         if (disposed) return;
+        if (
+          pollPausedOnErrors &&
+          state.summaries !== prevState.summaries &&
+          state.summariesError === null
+        ) {
+          consecutiveErrors = 0;
+          pollPausedOnErrors = false;
+        }
         syncPollSchedule();
       }),
     );
@@ -328,6 +351,7 @@ export function createBotShellSyncController(
     clearPollTimer();
     clearCoalesceTimer();
     lastSeqByTask.clear();
+    lastTaskStatusByTask.clear();
     while (cleanups.length > 0) {
       const stop = cleanups.pop();
       stop?.();

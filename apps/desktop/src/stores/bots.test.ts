@@ -534,4 +534,156 @@ describe("useBotsStore", () => {
       isTimeout: false,
     });
   });
+
+  test("BUG-01 & BUG-08b: syncActiveAndStaleRunDetails syncs async transitions regardless of selection and clears stale active runs so polling stops", async () => {
+    const mock = createMockApi({
+      bots: {
+        seedDefault: false,
+        asyncTransitionDelayMs: null,
+        emitAsyncTaskEvents: false,
+      },
+    });
+    const bot = await mock.botSave(makeBotInput({ name: "Async Bot" }));
+
+    useBotsStore.getState().setApi(mock);
+    await useBotsStore.getState().loadSummaries();
+    await useBotsStore.getState().loadRuns(bot.id, true);
+    expect(selectHasActiveBotRuns(useBotsStore.getState())).toBe(false);
+
+    // Start async plan + async exec without selecting the Bot or Run in store.
+    const started = await useBotsStore
+      .getState()
+      .startRun(
+        bot.id,
+        "plan",
+        "[mock:async-plan] [mock:async-exec] [mock:silent-async] Async store sync",
+      );
+    expect(started.status).toBe("planning");
+    // Optimistic summary update immediately reports active so sync controller arms polling.
+    expect(selectHasActiveBotRuns(useBotsStore.getState())).toBe(true);
+    expect(useBotsStore.getState().selectedBotId).toBeNull();
+    expect(useBotsStore.getState().selectedRunId).toBeNull();
+
+    // Backend advances planning -> awaitingPlan silently.
+    expect(mock.advanceAsyncTransitions(started.id)).toBe(1);
+    await useBotsStore.getState().refreshSummaries();
+    await useBotsStore.getState().syncActiveAndStaleRunDetails();
+
+    const awaiting = useBotsStore.getState().runsById[started.id];
+    expect(awaiting?.status).toBe("awaitingPlan");
+    expect(awaiting?.plan?.items).toHaveLength(2);
+    expect(
+      useBotsStore.getState().runsPagesByBot[bot.id]?.items[0]?.status,
+    ).toBe("awaitingPlan");
+
+    // Confirm plan -> executing, then advance executing -> review.
+    const confirmed = await useBotsStore.getState().confirmPlan(
+      started.id,
+      awaiting?.revision as number,
+      (awaiting?.plan?.items ?? []).map((item) => ({
+        id: item.id,
+        title: item.title,
+        targetKey: item.targetKey,
+        prompt: item.prompt,
+      })),
+    );
+    expect(confirmed.status).toBe("executing");
+    expect(selectHasActiveBotRuns(useBotsStore.getState())).toBe(true);
+
+    expect(mock.advanceAsyncTransitions(started.id)).toBe(1);
+    await useBotsStore.getState().refreshSummaries();
+    await useBotsStore.getState().syncActiveAndStaleRunDetails();
+
+    expect(useBotsStore.getState().runsById[started.id]?.status).toBe("review");
+    expect(selectHasActiveBotRuns(useBotsStore.getState())).toBe(false);
+
+    // Even if a stale cached Run in runsById is forcibly left in `executing`,
+    // authoritative `summaries` keeps selectHasActiveBotRuns false and sync pulls terminal state.
+    useBotsStore.setState((state) => ({
+      runsById: {
+        ...state.runsById,
+        [started.id]: {
+          ...(state.runsById[started.id] as BotRun),
+          status: "executing",
+          revision: 1,
+        },
+      },
+    }));
+    expect(selectHasActiveBotRuns(useBotsStore.getState())).toBe(false);
+    await useBotsStore.getState().syncActiveAndStaleRunDetails();
+    expect(useBotsStore.getState().runsById[started.id]?.status).toBe("review");
+  });
+
+  test("BUG-04: reconcileRun deduplicates concurrent calls, handles reprobe pending/settled, and releases slot on confirmStopped", async () => {
+    const mock = createMockApi({ bots: { seedDefault: false } });
+    const bot = await mock.botSave(makeBotInput({ name: "Reconcile Bot" }));
+    useBotsStore.getState().setApi(mock);
+    await useBotsStore.getState().loadSummaries();
+
+    // 1. Unverified stop -> reconciling -> reprobe stays reconciling -> confirmStopped releases slot.
+    const planned = await useBotsStore
+      .getState()
+      .startRun(bot.id, "plan", "[mock:unverified-stop] Stalled remote worker");
+    await useBotsStore.getState().confirmPlan(
+      planned.id,
+      planned.revision,
+      (planned.plan?.items ?? []).map((i) => ({
+        id: i.id,
+        title: i.title,
+        targetKey: i.targetKey,
+        prompt: i.prompt,
+      })),
+    );
+    const cancelled = await useBotsStore.getState().cancelRun(planned.id);
+    expect(cancelled.status).toBe("reconciling");
+    expect(selectHasActiveBotRuns(useBotsStore.getState())).toBe(true);
+
+    const reconcileSpy = vi.spyOn(mock, "botRunReconcile");
+    const [r1, r2] = await Promise.all([
+      useBotsStore
+        .getState()
+        .reconcileRun(cancelled.id, cancelled.revision, "reprobe"),
+      useBotsStore
+        .getState()
+        .reconcileRun(cancelled.id, cancelled.revision, "reprobe"),
+    ]);
+    expect(reconcileSpy).toHaveBeenCalledTimes(1);
+    expect(r1.status).toBe("reconciling");
+    expect(r2.revision).toBe(cancelled.revision + 1);
+
+    const settled = await useBotsStore
+      .getState()
+      .reconcileRun(cancelled.id, r1.revision, "confirmStopped");
+    expect(settled.status).toBe("interrupted");
+    expect(selectHasActiveBotRuns(useBotsStore.getState())).toBe(false);
+
+    // Slot is immediately released -> can start another Run right away.
+    const nextPlanned = await useBotsStore
+      .getState()
+      .startRun(
+        bot.id,
+        "plan",
+        "[mock:unverified-stop] [mock:reprobe-settled] Auto settle on reprobe",
+      );
+    await useBotsStore.getState().confirmPlan(
+      nextPlanned.id,
+      nextPlanned.revision,
+      (nextPlanned.plan?.items ?? []).map((i) => ({
+        id: i.id,
+        title: i.title,
+        targetKey: i.targetKey,
+        prompt: i.prompt,
+      })),
+    );
+    const reconciling2 = await useBotsStore
+      .getState()
+      .cancelRun(nextPlanned.id);
+    expect(reconciling2.status).toBe("reconciling");
+
+    const autoSettled = await useBotsStore
+      .getState()
+      .reconcileRun(reconciling2.id, reconciling2.revision, "reprobe");
+    expect(autoSettled.status).toBe("interrupted");
+    expect(selectHasActiveBotRuns(useBotsStore.getState())).toBe(false);
+  });
 });

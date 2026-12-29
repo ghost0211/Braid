@@ -17,7 +17,9 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use braid_core::BraidCore;
-use braid_core::bot_context::{BotMemoryStore, parse_coordinator_plan};
+use braid_core::bot_context::{
+    BOT_REDACTED_SECRET_PLACEHOLDER, BotMemoryStore, parse_coordinator_plan,
+};
 use braid_core::bot_runner::{BotRunnerConfig, BotRunnerFaultHook};
 use braid_core::error::{BraidError, Result};
 use braid_core::provider::{EventSink, Provider, ProviderSession, SessionSpec};
@@ -25,19 +27,21 @@ use braid_core::ssh::SSH_DISCONNECT_NOTICE;
 use braid_git::Git;
 use braid_protocol::{
     ApprovalPolicy, BOT_EMPTY_MEMORY_REVISION, BotAuditAction, BotAvatar, BotExecutionOutcome,
-    BotLimits, BotMemorySaveInput, BotPendingKind, BotPlanConfirmInput, BotPlanConfirmItem,
-    BotReasonCode, BotRun, BotRunAcceptInput, BotRunMode, BotRunStartInput, BotRunStatus,
-    BotSaveInput, BotStepKind, BotStepStatus, BotStopOutcome, BotTarget, BotVerificationStatus,
-    CompareCandidateInput, ComparisonStatus, ContentBlock, CreateComparisonInput,
-    CreateScheduleInput, CreateTaskInput, CreateWorkflowRunInput, DiffStats, Effort, ModelInfo,
-    NoticeLevel, PermissionKind, PermissionOption, ProviderCapabilities, ProviderId, ProviderInfo,
-    ProviderStatus, ProviderUsage, QuestionAnswer, QuestionItem, QuestionOption, QuestionReplyMode,
+    BotLimits, BotMemorySaveInput, BotPendingKind, BotPlan, BotPlanConfirmInput,
+    BotPlanConfirmItem, BotPlanItem, BotReasonCode, BotReconcileAction, BotRun, BotRunAcceptInput,
+    BotRunMode, BotRunReconcileInput, BotRunStartInput, BotRunStatus, BotSaveInput, BotStepKind,
+    BotStepStatus, BotStopOutcome, BotTarget, BotVerificationStatus, CompareCandidateInput,
+    ComparisonStatus, ContentBlock, CreateComparisonInput, CreateScheduleInput, CreateTaskInput,
+    CreateWorkflowRunInput, DiffStats, Effort, ModelInfo, NoticeLevel, PermissionKind,
+    PermissionOption, ProviderCapabilities, ProviderId, ProviderInfo, ProviderStatus,
+    ProviderUsage, QuestionAnswer, QuestionItem, QuestionOption, QuestionReplyMode,
     ScheduleNotifyMode, ScheduleRepeatKind, SshHostConfig, StopReason, Task, TaskEvent, TaskStatus,
     TokenUsage, TurnId, WorkflowStageSpec, WorkflowStageStatus, WorkflowTemplateKind, Workspace,
 };
 use braid_provider_mock::MockProvider;
 use braid_store::{
-    BotAuditQuery, MS_PER_UTC_DAY, ManualBotClock, MarkStepRunningInput, SettleStepInput,
+    BotAuditQuery, ConfirmPlanInput, CreateBotRunInput, MS_PER_UTC_DAY, ManualBotClock,
+    MarkRunReconcilingInput, MarkStepRunningInput, RecordPlanDraftInput, SettleStepInput,
     StepLaunchClaim, Store, StoreError,
 };
 use parking_lot::Mutex;
@@ -349,6 +353,9 @@ enum StepScript {
         usage: Option<TokenUsage>,
         write_file: Option<(String, String)>,
     },
+    FailError {
+        message: String,
+    },
     WaitQuestion {
         request_id: String,
         reply_after: String,
@@ -569,6 +576,32 @@ impl ProviderSession for ControlledSession {
                             turn_id,
                             stop_reason: StopReason::EndTurn,
                             usage,
+                            duration_ms: 20,
+                        },
+                    );
+                });
+            }
+            StepScript::FailError { message } => {
+                tokio::spawn(async move {
+                    sink.emit(
+                        Some(turn_id.clone()),
+                        TaskEvent::Error {
+                            message,
+                            recoverable: false,
+                            raw: None,
+                        },
+                    );
+                    sink.emit(
+                        Some(turn_id.clone()),
+                        TaskEvent::TurnCompleted {
+                            turn_id,
+                            stop_reason: StopReason::Error,
+                            usage: Some(TokenUsage {
+                                input: 45,
+                                output: 15,
+                                cached: None,
+                                reasoning: None,
+                            }),
                             duration_ms: 20,
                         },
                     );
@@ -829,6 +862,8 @@ struct ToggleFaultHook {
     skip_finalize_coord: AtomicBool,
     skip_spawn_workers: AtomicBool,
     skip_finalize_workers: AtomicBool,
+    coord_settled_notify: Arc<Notify>,
+    workers_settled_notify: Arc<Notify>,
 }
 
 impl ToggleFaultHook {
@@ -838,6 +873,8 @@ impl ToggleFaultHook {
             skip_finalize_coord: AtomicBool::new(false),
             skip_spawn_workers: AtomicBool::new(false),
             skip_finalize_workers: AtomicBool::new(false),
+            coord_settled_notify: Arc::new(Notify::new()),
+            workers_settled_notify: Arc::new(Notify::new()),
         })
     }
 }
@@ -847,14 +884,33 @@ impl BotRunnerFaultHook for ToggleFaultHook {
         !self.skip_spawn_coord.load(Ordering::SeqCst)
     }
     fn should_finalize_coordinator(&self, _run_id: &str) -> bool {
+        self.coord_settled_notify.notify_waiters();
         !self.skip_finalize_coord.load(Ordering::SeqCst)
     }
     fn should_spawn_workers(&self, _run: &BotRun) -> bool {
         !self.skip_spawn_workers.load(Ordering::SeqCst)
     }
     fn should_finalize_workers(&self, _run_id: &str) -> bool {
+        self.workers_settled_notify.notify_waiters();
         !self.skip_finalize_workers.load(Ordering::SeqCst)
     }
+}
+
+fn sqlite_dump_raw_bot_tables(db_path: &Path) -> serde_json::Value {
+    let script = r#"
+import json, sqlite3, sys
+db_path = sys.argv[1]
+conn = sqlite3.connect(db_path, timeout=10.0)
+conn.row_factory = sqlite3.Row
+conn.execute("PRAGMA wal_checkpoint(TRUNCATE);")
+runs = [dict(r) for r in conn.execute("SELECT * FROM bot_runs").fetchall()]
+steps = [dict(r) for r in conn.execute("SELECT * FROM bot_steps").fetchall()]
+audits = [dict(r) for r in conn.execute("SELECT * FROM bot_audit").fetchall()]
+conn.close()
+print(json.dumps({"bot_runs": runs, "bot_steps": steps, "bot_audit": audits}, ensure_ascii=False))
+"#;
+    let out = run_sqlite_python(script, &[db_path.to_str().unwrap()]);
+    serde_json::from_str(&out).expect("parse raw sqlite bot tables json")
 }
 
 async fn wait_for_run_status(
@@ -3217,5 +3273,1688 @@ async fn real_cli_and_ssh_handoff_inspector_manual_smoke() {
     )
     .await;
     assert_eq!(done.status, BotRunStatus::Review);
+    core.shutdown().await;
+}
+
+// ===========================================================================
+// WP-165 PERMANENT REGRESSION SUITE FOR ASTRA AUDIT DEFECTS (BUG-02..BUG-06)
+// ===========================================================================
+
+// ---------------------------------------------------------------------------
+// WP-165 BUG-02: Zero secret leakage across raw SQLite columns (`bot_steps` /
+//                `bot_runs` / `bot_audit`) AND IPC (`bot_run_get` / `bot_run_list`)
+// ---------------------------------------------------------------------------
+
+#[tokio::test]
+async fn wp165_bug02_secret_zero_leakage_across_raw_sqlite_and_ipc() {
+    let tmp = tempfile::tempdir().unwrap();
+    let data_dir = tmp.path().join("data-bug02");
+    let repo = tmp.path().join("repo-bug02");
+    init_git_repo(&repo, "BUG-02 Secret Redaction Repo");
+
+    let clock = Arc::new(ManualBotClock::new(DAY_1_NOON));
+    let git = Git::detect().await.expect("git required");
+    let store = Store::open_in(&data_dir).await.unwrap();
+    let ws = register_local_workspace(&store, "ws-bug02", "Bug02Repo", &repo).await;
+    let core = BraidCore::with_bot_runner_config(
+        store.clone(),
+        Some(git),
+        Some(tmp.path().join("worktrees")),
+        BotRunnerConfig {
+            clock: Some(clock),
+            liveness_poll_interval: Duration::from_millis(20),
+            ..Default::default()
+        },
+    );
+
+    let coord = ControlledProvider::new("bug02-coord", "BUG-02 Coord");
+    core.register_provider(Arc::new(ArcControlledProvider(Arc::clone(&coord))));
+
+    let bot = core
+        .bot_save(BotSaveInput {
+            id: None,
+            expected_revision: None,
+            name: "BUG-02 全链路脱敏核验 Bot".into(),
+            avatar: BotAvatar::Shield,
+            purpose: "核验助手回复与 Provider 错误中的密钥零落盘、零 IPC 泄露".into(),
+            rules: "禁止记录任何密钥".into(),
+            workspace_id: ws.id.clone(),
+            coordinator: target("coordinator", "bug02-coord", None),
+            workers: vec![target("worker", "bug02-coord", None)],
+            limits: BotLimits::default(),
+            enabled: true,
+            archived: false,
+        })
+        .await
+        .unwrap();
+
+    // Persist clean disk MEMORY.md so real disk memory + real SQLite + real Git all participate.
+    let mem = core
+        .bot_memory_save(BotMemorySaveInput {
+            bot_id: bot.id.clone(),
+            markdown: "严格脱敏验证基线。\n".into(),
+            expected_revision: BOT_EMPTY_MEMORY_REVISION.to_owned(),
+        })
+        .await
+        .unwrap();
+
+    // Exact Astra reproduction simulated secret + generic `api_key=...` simulated secret.
+    let astra_canary = "sk-ant-api03-CANARYSECRET998877665544332211";
+    let generic_canary_val = "BRAIDCANARYGENERICSECRET9876543210";
+    let generic_assignment = format!("api_key={generic_canary_val}");
+
+    // 1. Assistant direct-answer reply containing Astra canary.
+    coord.enqueue(StepScript::Reply {
+        text: format!("检查到配置片段：{astra_canary}，请勿保存。"),
+        usage: Some(TokenUsage {
+            input: 80,
+            output: 30,
+            cached: None,
+            reasoning: None,
+        }),
+        write_file: None,
+    });
+    let r_ans_astra = core
+        .bot_run_start(BotRunStartInput {
+            bot_id: bot.id.clone(),
+            request_id: "01JWP165BUG02ANS0000000001".into(),
+            mode: BotRunMode::Answer,
+            goal: "测试助手回复中的 Anthropic 格式模拟密钥脱敏".into(),
+            expected_profile_revision: bot.revision,
+            expected_memory_revision: mem.revision.clone(),
+        })
+        .await
+        .unwrap();
+    let d_ans_astra = wait_for_run_status(
+        &core,
+        &r_ans_astra.id,
+        &[BotRunStatus::Review],
+        Duration::from_secs(10),
+    )
+    .await;
+    assert_eq!(
+        d_ans_astra.steps[0].summary.as_deref(),
+        Some(BOT_REDACTED_SECRET_PLACEHOLDER)
+    );
+
+    // 2. Coordinator Plan reply containing Astra canary -> rejected with SecretDetected & zero raw persistence.
+    let leaked_plan_json = serde_json::json!({
+        "version": 1,
+        "items": [{
+            "title": "核对配置",
+            "targetKey": "worker",
+            "prompt": format!("use {astra_canary} to query")
+        }]
+    })
+    .to_string();
+    coord.enqueue(StepScript::Reply {
+        text: leaked_plan_json,
+        usage: Some(TokenUsage {
+            input: 90,
+            output: 40,
+            cached: None,
+            reasoning: None,
+        }),
+        write_file: None,
+    });
+    let r_plan_astra = core
+        .bot_run_start(BotRunStartInput {
+            bot_id: bot.id.clone(),
+            request_id: "01JWP165BUG02PLN0000000002".into(),
+            mode: BotRunMode::Plan,
+            goal: "测试协调器计划输出中的模拟密钥拦截与脱敏".into(),
+            expected_profile_revision: bot.revision,
+            expected_memory_revision: mem.revision.clone(),
+        })
+        .await
+        .unwrap();
+    let d_plan_astra = wait_for_run_status(
+        &core,
+        &r_plan_astra.id,
+        &[BotRunStatus::Failed],
+        Duration::from_secs(10),
+    )
+    .await;
+    assert_eq!(
+        d_plan_astra.reason_code,
+        Some(BotReasonCode::SecretDetected)
+    );
+    assert!(d_plan_astra.raw_plan_output.is_none());
+    assert_eq!(
+        d_plan_astra.steps[0].summary.as_deref(),
+        Some(BOT_REDACTED_SECRET_PLACEHOLDER)
+    );
+
+    // 3. Assistant reply containing generic `api_key=...` pattern.
+    coord.enqueue(StepScript::Reply {
+        text: format!("发现明文赋值 {generic_assignment}，已提示清理。"),
+        usage: Some(TokenUsage {
+            input: 70,
+            output: 25,
+            cached: None,
+            reasoning: None,
+        }),
+        write_file: None,
+    });
+    let r_ans_generic = core
+        .bot_run_start(BotRunStartInput {
+            bot_id: bot.id.clone(),
+            request_id: "01JWP165BUG02GEN0000000003".into(),
+            mode: BotRunMode::Answer,
+            goal: "测试助手回复中的通用 api_key 赋值脱敏".into(),
+            expected_profile_revision: bot.revision,
+            expected_memory_revision: mem.revision.clone(),
+        })
+        .await
+        .unwrap();
+    let d_ans_generic = wait_for_run_status(
+        &core,
+        &r_ans_generic.id,
+        &[BotRunStatus::Review],
+        Duration::from_secs(10),
+    )
+    .await;
+    assert_eq!(
+        d_ans_generic.steps[0].summary.as_deref(),
+        Some(BOT_REDACTED_SECRET_PLACEHOLDER)
+    );
+
+    // 4. Provider TurnError containing Astra canary.
+    coord.enqueue(StepScript::FailError {
+        message: format!("provider auth error while using {astra_canary}"),
+    });
+    let r_err_astra = core
+        .bot_run_start(BotRunStartInput {
+            bot_id: bot.id.clone(),
+            request_id: "01JWP165BUG02ERR0000000004".into(),
+            mode: BotRunMode::Answer,
+            goal: "测试 Provider TurnError 中的 Anthropic 模拟密钥脱敏".into(),
+            expected_profile_revision: bot.revision,
+            expected_memory_revision: mem.revision.clone(),
+        })
+        .await
+        .unwrap();
+    let d_err_astra = wait_for_run_status(
+        &core,
+        &r_err_astra.id,
+        &[BotRunStatus::Failed],
+        Duration::from_secs(10),
+    )
+    .await;
+    assert_eq!(d_err_astra.reason_code, Some(BotReasonCode::TurnError));
+    assert_eq!(
+        d_err_astra.error.as_deref(),
+        Some(BOT_REDACTED_SECRET_PLACEHOLDER)
+    );
+    assert_eq!(
+        d_err_astra.steps[0].error.as_deref(),
+        Some(BOT_REDACTED_SECRET_PLACEHOLDER)
+    );
+
+    // 5. Provider TurnError containing generic `api_key=...` pattern.
+    coord.enqueue(StepScript::FailError {
+        message: format!("upstream rejected {generic_assignment} during request"),
+    });
+    let r_err_generic = core
+        .bot_run_start(BotRunStartInput {
+            bot_id: bot.id.clone(),
+            request_id: "01JWP165BUG02ERR0000000005".into(),
+            mode: BotRunMode::Answer,
+            goal: "测试 Provider TurnError 中的通用 api_key 赋值脱敏".into(),
+            expected_profile_revision: bot.revision,
+            expected_memory_revision: mem.revision.clone(),
+        })
+        .await
+        .unwrap();
+    let d_err_generic = wait_for_run_status(
+        &core,
+        &r_err_generic.id,
+        &[BotRunStatus::Failed],
+        Duration::from_secs(10),
+    )
+    .await;
+    assert_eq!(d_err_generic.reason_code, Some(BotReasonCode::TurnError));
+    assert_eq!(
+        d_err_generic.error.as_deref(),
+        Some(BOT_REDACTED_SECRET_PLACEHOLDER)
+    );
+    assert_eq!(
+        d_err_generic.steps[0].error.as_deref(),
+        Some(BOT_REDACTED_SECRET_PLACEHOLDER)
+    );
+
+    // Direct IPC assertions across `bot_run_get`, `bot_run_list`, and `bot_list`.
+    for run_id in [
+        &d_ans_astra.id,
+        &d_plan_astra.id,
+        &d_ans_generic.id,
+        &d_err_astra.id,
+        &d_err_generic.id,
+    ] {
+        let fetched = core.bot_run_get(run_id).await.unwrap();
+        let ipc_json = serde_json::to_string(&fetched).unwrap();
+        assert!(
+            !ipc_json.contains(astra_canary)
+                && !ipc_json.contains("CANARYSECRET998877665544332211"),
+            "bot_run_get leaked Astra canary for run {run_id}"
+        );
+        assert!(
+            !ipc_json.contains(generic_canary_val),
+            "bot_run_get leaked generic api_key canary for run {run_id}"
+        );
+    }
+    let list_page = core.bot_run_list(&bot.id, None, Some(20)).await.unwrap();
+    assert_eq!(list_page.items.len(), 5);
+    let list_json = serde_json::to_string(&list_page).unwrap();
+    assert!(!list_json.contains(astra_canary) && !list_json.contains(generic_canary_val));
+    let summaries_json = serde_json::to_string(&core.bot_list(true).await.unwrap()).unwrap();
+    assert!(!summaries_json.contains(astra_canary) && !summaries_json.contains(generic_canary_val));
+
+    // Direct raw SQLite query on `bot_steps`, `bot_runs`, and `bot_audit` columns in `braid.db`!
+    let raw_dump = sqlite_dump_raw_bot_tables(&data_dir.join("braid.db"));
+    assert_eq!(raw_dump["bot_runs"].as_array().unwrap().len(), 5);
+    assert_eq!(raw_dump["bot_steps"].as_array().unwrap().len(), 5);
+    let raw_dump_str = serde_json::to_string(&raw_dump).unwrap();
+    assert!(
+        !raw_dump_str.contains(astra_canary)
+            && !raw_dump_str.contains("CANARYSECRET998877665544332211"),
+        "Raw SQLite bot_runs/bot_steps/bot_audit leaked Astra simulated secret!"
+    );
+    assert!(
+        !raw_dump_str.contains(generic_canary_val),
+        "Raw SQLite bot_runs/bot_steps/bot_audit leaked generic api_key simulated secret!"
+    );
+
+    core.shutdown().await;
+}
+
+// ---------------------------------------------------------------------------
+// WP-165 BUG-03: Strict `max_parallel = 1` concurrency protection when
+//                Worker 1 times out and ignores cancel (no Worker 2 launch!)
+// ---------------------------------------------------------------------------
+
+#[tokio::test]
+async fn wp165_bug03_max_parallel_cap_holds_when_worker_times_out_unverified() {
+    let tmp = tempfile::tempdir().unwrap();
+    let data_dir = tmp.path().join("data-bug03");
+    let repo = tmp.path().join("repo-bug03");
+    init_git_repo(&repo, "BUG-03 Parallel Guard Repo");
+
+    let clock = Arc::new(ManualBotClock::new(DAY_1_NOON));
+    let git = Git::detect().await.expect("git required");
+    let store = Store::open_in(&data_dir).await.unwrap();
+    let ws = register_local_workspace(&store, "ws-bug03", "Bug03Repo", &repo).await;
+    let core = BraidCore::with_bot_runner_config(
+        store.clone(),
+        Some(git),
+        Some(tmp.path().join("worktrees")),
+        BotRunnerConfig {
+            clock: Some(Arc::clone(&clock) as _),
+            liveness_poll_interval: Duration::from_millis(20),
+            step_timeout_override: Some(Duration::from_millis(250)),
+            cancel_confirm_timeout: Duration::from_millis(180),
+            ..Default::default()
+        },
+    );
+
+    let coord = ControlledProvider::new("bug03-coord", "BUG-03 Coord");
+    let worker = ControlledProvider::new("bug03-worker", "BUG-03 Hung Worker");
+    core.register_provider(Arc::new(ArcControlledProvider(Arc::clone(&coord))));
+    core.register_provider(Arc::new(ArcControlledProvider(Arc::clone(&worker))));
+
+    let bot = core
+        .bot_save(BotSaveInput {
+            id: None,
+            expected_revision: None,
+            name: "BUG-03 并发上限守卫 Bot".into(),
+            avatar: BotAvatar::Shield,
+            purpose: "核验 max_parallel=1 时 Worker 1 超时忽略取消绝不启动 Worker 2".into(),
+            rules: "".into(),
+            workspace_id: ws.id.clone(),
+            coordinator: target("coordinator", "bug03-coord", None),
+            workers: vec![target("w", "bug03-worker", None)],
+            limits: BotLimits {
+                max_workers: 2,
+                max_parallel: 1,
+                timeout_minutes: 1,
+                daily_steps: 20,
+                daily_tokens: None,
+            },
+            enabled: true,
+            archived: false,
+        })
+        .await
+        .unwrap();
+
+    coord.enqueue(StepScript::Reply {
+        text: serde_json::json!({
+            "version": 1,
+            "items": [
+                {"title": "超时忽略取消的 W1", "targetKey": "w", "prompt": "step 1"},
+                {"title": "绝不可启动的 W2", "targetKey": "w", "prompt": "step 2"}
+            ]
+        })
+        .to_string(),
+        usage: Some(TokenUsage {
+            input: 60,
+            output: 30,
+            cached: None,
+            reasoning: None,
+        }),
+        write_file: None,
+    });
+
+    let started = core
+        .bot_run_start(BotRunStartInput {
+            bot_id: bot.id.clone(),
+            request_id: "01JWP165BUG030000000000001".into(),
+            mode: BotRunMode::Plan,
+            goal: "验证并发上限刚性保护".into(),
+            expected_profile_revision: bot.revision,
+            expected_memory_revision: BOT_EMPTY_MEMORY_REVISION.to_owned(),
+        })
+        .await
+        .unwrap();
+    let awaiting = wait_for_run_status(
+        &core,
+        &started.id,
+        &[BotRunStatus::AwaitingPlan],
+        Duration::from_secs(10),
+    )
+    .await;
+
+    let w1_started = Arc::new(Notify::new());
+    let w1_release = Arc::new(Semaphore::new(0));
+    worker.enqueue(StepScript::HoldUntilReleased {
+        started: Arc::clone(&w1_started),
+        release: Arc::clone(&w1_release),
+        reply: "never finishes before timeout".into(),
+        usage: None,
+        ignore_cancel: true,
+    });
+
+    let confirm_items: Vec<BotPlanConfirmItem> = awaiting
+        .plan
+        .as_ref()
+        .unwrap()
+        .items
+        .iter()
+        .map(|it| BotPlanConfirmItem {
+            id: it.id.clone(),
+            title: it.title.clone(),
+            target_key: it.target_key.clone(),
+            prompt: it.prompt.clone(),
+        })
+        .collect();
+    core.bot_plan_confirm(BotPlanConfirmInput {
+        run_id: awaiting.id.clone(),
+        expected_revision: awaiting.revision,
+        items: confirm_items,
+    })
+    .await
+    .unwrap();
+
+    let rec_run = wait_for_run_status(
+        &core,
+        &awaiting.id,
+        &[BotRunStatus::Reconciling],
+        Duration::from_secs(10),
+    )
+    .await;
+    // Allow extra window to confirm dispatcher will never spawn Worker 2.
+    tokio::time::sleep(Duration::from_millis(250)).await;
+    let rec_stable = core.bot_run_get(&rec_run.id).await.unwrap();
+
+    assert_eq!(
+        worker.launches(),
+        1,
+        "BUG-03: max_parallel=1 must strictly launch 1 worker when Worker 1 times out unverified"
+    );
+    let w1 = rec_stable.steps.iter().find(|s| s.ordinal == 1).unwrap();
+    let w2 = rec_stable.steps.iter().find(|s| s.ordinal == 2).unwrap();
+    assert_eq!(w1.status, BotStepStatus::Reconciling);
+    assert_eq!(w1.reason_code, Some(BotReasonCode::StopUnverified));
+    assert_eq!(w2.status, BotStepStatus::Blocked);
+    assert_eq!(w2.reason_code, Some(BotReasonCode::ReconciliationPending));
+    assert!(w2.started_at.is_none());
+
+    // Unused step reservation for W2 must be released (1 coordinator + 1 started W1 = 2).
+    let daily = store
+        .bots()
+        .with_clock(Arc::clone(&clock) as _)
+        .daily_quota_usage(&bot.id)
+        .await
+        .unwrap();
+    assert_eq!(daily.steps_used, 2);
+
+    // Release slot via ConfirmStopped and verify clean shutdown.
+    let settled = core
+        .bot_run_reconcile(BotRunReconcileInput {
+            run_id: rec_stable.id.clone(),
+            expected_revision: rec_stable.revision,
+            action: BotReconcileAction::ConfirmStopped,
+        })
+        .await
+        .unwrap();
+    assert_eq!(settled.status, BotRunStatus::Interrupted);
+    assert!(settled.status.has_released_slot());
+
+    core.shutdown().await;
+}
+
+// ---------------------------------------------------------------------------
+// WP-165 BUG-04: Complete SSH disconnect -> Reconciling -> double cancel stays
+//                Reconciling -> ActiveRunExists -> Reprobe (keep & auto-settle) ->
+//                ConfirmStopped (preserve Completed, redacted audit, new run OK)
+// ---------------------------------------------------------------------------
+
+#[tokio::test]
+async fn wp165_bug04_ssh_reconciling_manual_verify_and_reprobe_recovery_loop() {
+    let tmp = tempfile::tempdir().unwrap();
+    let data_dir = tmp.path().join("data-bug04");
+    let wt_dir = tmp.path().join("worktrees");
+    let repo = tmp.path().join("repo-bug04");
+    let base_commit = init_git_repo(&repo, "BUG-04 Reconcile Repo");
+
+    let clock = Arc::new(ManualBotClock::new(DAY_1_NOON));
+    let git = Git::detect().await.expect("git required");
+    let store = Store::open_in(&data_dir).await.unwrap();
+
+    // Seed SSH host + remote workspace + disconnected running remote Bot step.
+    store
+        .ssh_hosts()
+        .save(&SshHostConfig {
+            id: "wp165-ssh".into(),
+            name: "WP-165 SSH".into(),
+            host: "wp165-ssh.invalid".into(),
+            port: Some(22),
+            user: Some("dev".into()),
+            identity_file: None,
+            extra_ssh_args: vec![],
+            default_remote_root: Some("/home/dev".into()),
+            agy_command: None,
+            codex_command: None,
+            claude_command: None,
+            opencode_command: None,
+            pi_command: None,
+            enabled: true,
+        })
+        .await
+        .unwrap();
+    let remote_ws = Workspace {
+        id: "ws-wp165-ssh".into(),
+        name: "WP-165 Remote Repo".into(),
+        path: "/home/dev/repo".into(),
+        ssh_host_id: Some("wp165-ssh".into()),
+        is_git: true,
+        default_provider: Some("ssh:wp165-ssh:codex".into()),
+        pinned: false,
+        archived: false,
+        created_at: DAY_1_NOON,
+        default_model: None,
+        default_effort: None,
+        default_approval_policy: None,
+        default_use_worktree: None,
+        additional_paths: vec![],
+    };
+    store.workspaces().insert(&remote_ws).await.unwrap();
+
+    let bots_repo = store.bots().with_clock(Arc::clone(&clock) as _);
+    let remote_bot = bots_repo
+        .save_bot(BotSaveInput {
+            id: None,
+            expected_revision: None,
+            name: "BUG-04 SSH 待核实恢复 Bot".into(),
+            avatar: BotAvatar::Shield,
+            purpose: "核验 SSH 断连待核实恢复闭环".into(),
+            rules: "".into(),
+            workspace_id: remote_ws.id.clone(),
+            coordinator: target("coordinator", "ssh:wp165-ssh:codex", None),
+            workers: vec![],
+            limits: BotLimits::default(),
+            enabled: true,
+            archived: false,
+        })
+        .await
+        .unwrap();
+
+    let secret_goal_canary = "BUG04_GOAL_PLAINTEXT_MUST_NOT_ENTER_AUDIT";
+    let ssh_run = bots_repo
+        .create_or_reuse_run(CreateBotRunInput {
+            bot_id: remote_bot.id.clone(),
+            request_id: "01JWP165BUG04SSH0000000001".into(),
+            mode: BotRunMode::Answer,
+            goal: format!("远端 SSH 断连任务 {secret_goal_canary}"),
+            expected_profile_revision: remote_bot.revision,
+            expected_memory_revision: BOT_EMPTY_MEMORY_REVISION.to_owned(),
+            base_commit: base_commit.clone(),
+            base_branch: Some("main".into()),
+            coordinator_step_title: "[Bot] SSH 协调".into(),
+            run_id: None,
+            coordinator_step_id: None,
+            coordinator_task_id: None,
+            coordinator_turn_id: None,
+        })
+        .await
+        .unwrap()
+        .run;
+    let s1 = &ssh_run.steps[0];
+    assert!(matches!(
+        bots_repo.claim_step_launch(&s1.id).await.unwrap(),
+        StepLaunchClaim::Claimed(_)
+    ));
+    bots_repo
+        .mark_step_running(MarkStepRunningInput {
+            step_id: s1.id.clone(),
+            worktree_path: Some("/home/dev/.local/share/braid/worktrees/wp165-ssh-1".into()),
+            worktree_branch: Some("braid/bot-wp165-ssh-1".into()),
+        })
+        .await
+        .unwrap();
+    let t1_id = s1.task_id.clone().unwrap();
+    let turn1_id = s1.turn_id.clone().unwrap();
+    store
+        .tasks()
+        .insert(&Task {
+            id: t1_id.clone(),
+            workspace_id: remote_ws.id.clone(),
+            title: "[Bot] SSH 协调".into(),
+            provider: "ssh:wp165-ssh:codex".into(),
+            model: None,
+            mode: None,
+            effort: None,
+            approval_policy: ApprovalPolicy::Ask,
+            status: TaskStatus::Running,
+            unread: false,
+            cwd: "/home/dev/.local/share/braid/worktrees/wp165-ssh-1".into(),
+            worktree: None,
+            provider_session_id: Some("remote-sess-wp165-1".into()),
+            diff_stats: DiffStats {
+                files: 0,
+                additions: 0,
+                deletions: 0,
+            },
+            pinned: false,
+            archived: false,
+            created_at: DAY_1_NOON,
+            updated_at: DAY_1_NOON,
+            last_event_seq: 0,
+            parent: None,
+        })
+        .await
+        .unwrap();
+    store
+        .turns()
+        .insert(&t1_id, &turn1_id, DAY_1_NOON)
+        .await
+        .unwrap();
+    store
+        .events()
+        .append(
+            &t1_id,
+            vec![
+                (
+                    Some(turn1_id.clone()),
+                    TaskEvent::TurnStarted {
+                        turn_id: turn1_id.clone(),
+                        content: vec![ContentBlock::Text {
+                            text: "remote prompt".into(),
+                        }],
+                    },
+                    DAY_1_NOON,
+                ),
+                (
+                    None,
+                    TaskEvent::Notice {
+                        level: NoticeLevel::Warning,
+                        message: SSH_DISCONNECT_NOTICE.to_owned(),
+                    },
+                    DAY_1_NOON + 50,
+                ),
+            ],
+        )
+        .await
+        .unwrap();
+
+    // 1. Simulated restart -> recovers into `Reconciling`.
+    let core = BraidCore::with_bot_runner_config(
+        store.clone(),
+        Some(git.clone()),
+        Some(wt_dir.clone()),
+        BotRunnerConfig {
+            clock: Some(Arc::clone(&clock) as _),
+            cancel_confirm_timeout: Duration::from_millis(200),
+            ..Default::default()
+        },
+    );
+    let _ = core.recover_interrupted_tasks().await.unwrap();
+    let rec_report = core.recover_bots_on_startup().await.unwrap();
+    assert_eq!(rec_report.reconciling_runs, 1);
+
+    // 2. Two `bot_run_cancel` calls MUST keep `Reconciling` (`StopUnverified`).
+    let cancel1 = core.bot_run_cancel(&ssh_run.id).await.unwrap();
+    assert_eq!(cancel1.status, BotRunStatus::Reconciling);
+    assert_eq!(cancel1.reason_code, Some(BotReasonCode::StopUnverified));
+
+    let cancel2 = core.bot_run_cancel(&ssh_run.id).await.unwrap();
+    assert_eq!(cancel2.status, BotRunStatus::Reconciling);
+    assert_eq!(cancel2.reason_code, Some(BotReasonCode::StopUnverified));
+
+    // 3. `bot_run_start` blocked by `ActiveRunExists`.
+    let active_err = core
+        .bot_run_start(BotRunStartInput {
+            bot_id: remote_bot.id.clone(),
+            request_id: "01JWP165BUG04BLK0000000002".into(),
+            mode: BotRunMode::Answer,
+            goal: "待核实占槽期间应被阻止".into(),
+            expected_profile_revision: remote_bot.revision,
+            expected_memory_revision: BOT_EMPTY_MEMORY_REVISION.to_owned(),
+        })
+        .await
+        .unwrap_err();
+    assert_eq!(active_err.code, BraidError::CONFLICT);
+    assert!(active_err.message.contains("[activeRunExists]"));
+
+    // 4. `bot_run_reconcile(Reprobe)` while still unverified stays `Reconciling` and bumps revision.
+    let reprobed = core
+        .bot_run_reconcile(BotRunReconcileInput {
+            run_id: cancel2.id.clone(),
+            expected_revision: cancel2.revision,
+            action: BotReconcileAction::Reprobe,
+        })
+        .await
+        .unwrap();
+    assert_eq!(reprobed.status, BotRunStatus::Reconciling);
+    assert_eq!(reprobed.revision, cancel2.revision + 1);
+
+    // 5. `bot_run_reconcile(ConfirmStopped)` frees slot (`Interrupted`), writes redacted audit.
+    let confirmed = core
+        .bot_run_reconcile(BotRunReconcileInput {
+            run_id: reprobed.id.clone(),
+            expected_revision: reprobed.revision,
+            action: BotReconcileAction::ConfirmStopped,
+        })
+        .await
+        .unwrap();
+    assert_eq!(confirmed.status, BotRunStatus::Interrupted);
+    assert!(confirmed.status.has_released_slot());
+    assert_eq!(
+        confirmed.result.as_ref().unwrap().verification_status,
+        BotVerificationStatus::Unverified
+    );
+
+    let audits = store
+        .bots()
+        .list_audit(BotAuditQuery {
+            bot_id: Some(remote_bot.id.clone()),
+            run_id: Some(confirmed.id.clone()),
+            limit: Some(50),
+        })
+        .await
+        .unwrap();
+    assert!(
+        audits
+            .iter()
+            .any(|a| a.action == BotAuditAction::RunReconciled)
+    );
+    assert!(
+        audits
+            .iter()
+            .any(|a| a.action == BotAuditAction::RunInterrupted)
+    );
+    let audits_json = serde_json::to_string(&audits).unwrap();
+    assert!(
+        !audits_json.contains(secret_goal_canary),
+        "Reconcile audit must stay redacted and never contain raw goal plaintext"
+    );
+
+    // 6. Second SSH run: once persisted TurnCompleted arrives, `Reprobe` auto-settles & frees slot!
+    let ssh_run2 = bots_repo
+        .create_or_reuse_run(CreateBotRunInput {
+            bot_id: remote_bot.id.clone(),
+            request_id: "01JWP165BUG04REP0000000003".into(),
+            mode: BotRunMode::Answer,
+            goal: "补齐终态后 Reprobe 自动释放槽位".into(),
+            expected_profile_revision: remote_bot.revision,
+            expected_memory_revision: BOT_EMPTY_MEMORY_REVISION.to_owned(),
+            base_commit: base_commit.clone(),
+            base_branch: Some("main".into()),
+            coordinator_step_title: "[Bot] SSH 协调 2".into(),
+            run_id: None,
+            coordinator_step_id: None,
+            coordinator_task_id: None,
+            coordinator_turn_id: None,
+        })
+        .await
+        .expect("slot must be free after ConfirmStopped")
+        .run;
+    let s2 = &ssh_run2.steps[0];
+    bots_repo.claim_step_launch(&s2.id).await.unwrap();
+    bots_repo
+        .mark_step_running(MarkStepRunningInput {
+            step_id: s2.id.clone(),
+            worktree_path: None,
+            worktree_branch: None,
+        })
+        .await
+        .unwrap();
+    let t2_id = s2.task_id.clone().unwrap();
+    let turn2_id = s2.turn_id.clone().unwrap();
+    store
+        .tasks()
+        .insert(&Task {
+            id: t2_id.clone(),
+            workspace_id: remote_ws.id.clone(),
+            title: "[Bot] SSH 协调 2".into(),
+            provider: "ssh:wp165-ssh:codex".into(),
+            model: None,
+            mode: None,
+            effort: None,
+            approval_policy: ApprovalPolicy::Ask,
+            status: TaskStatus::Idle,
+            unread: false,
+            cwd: "/home/dev/repo".into(),
+            worktree: None,
+            provider_session_id: Some("remote-sess-wp165-2".into()),
+            diff_stats: DiffStats {
+                files: 0,
+                additions: 0,
+                deletions: 0,
+            },
+            pinned: false,
+            archived: false,
+            created_at: DAY_1_NOON + 1000,
+            updated_at: DAY_1_NOON + 1000,
+            last_event_seq: 0,
+            parent: None,
+        })
+        .await
+        .unwrap();
+    store
+        .turns()
+        .insert(&t2_id, &turn2_id, DAY_1_NOON + 1000)
+        .await
+        .unwrap();
+    store
+        .events()
+        .append(
+            &t2_id,
+            vec![
+                (
+                    Some(turn2_id.clone()),
+                    TaskEvent::TurnStarted {
+                        turn_id: turn2_id.clone(),
+                        content: vec![ContentBlock::Text {
+                            text: "remote prompt 2".into(),
+                        }],
+                    },
+                    DAY_1_NOON + 1000,
+                ),
+                (
+                    None,
+                    TaskEvent::Notice {
+                        level: NoticeLevel::Warning,
+                        message: SSH_DISCONNECT_NOTICE.to_owned(),
+                    },
+                    DAY_1_NOON + 1020,
+                ),
+            ],
+        )
+        .await
+        .unwrap();
+    let rec2 = bots_repo
+        .mark_run_reconciling(MarkRunReconcilingInput {
+            run_id: ssh_run2.id.clone(),
+            expected_revision: None,
+            step_ids: vec![s2.id.clone()],
+            reason_code: BotReasonCode::ReconciliationPending,
+            error: Some("断连待核实".into()),
+        })
+        .await
+        .unwrap();
+    store
+        .events()
+        .append(
+            &t2_id,
+            vec![
+                (
+                    Some(turn2_id.clone()),
+                    TaskEvent::MessageDelta {
+                        item_id: "msg-wp165-ssh2".into(),
+                        text: "远端补齐后的最终结论".into(),
+                    },
+                    DAY_1_NOON + 1050,
+                ),
+                (
+                    Some(turn2_id.clone()),
+                    TaskEvent::TurnCompleted {
+                        turn_id: turn2_id.clone(),
+                        stop_reason: StopReason::EndTurn,
+                        usage: Some(TokenUsage {
+                            input: 100,
+                            output: 40,
+                            cached: None,
+                            reasoning: None,
+                        }),
+                        duration_ms: 40,
+                    },
+                    DAY_1_NOON + 1060,
+                ),
+            ],
+        )
+        .await
+        .unwrap();
+
+    let reprobe_settled = core
+        .bot_run_reconcile(BotRunReconcileInput {
+            run_id: rec2.id.clone(),
+            expected_revision: rec2.revision,
+            action: BotReconcileAction::Reprobe,
+        })
+        .await
+        .unwrap();
+    assert_eq!(reprobe_settled.status, BotRunStatus::Review);
+    assert_eq!(reprobe_settled.steps[0].status, BotStepStatus::Completed);
+    assert_eq!(
+        reprobe_settled.steps[0].summary.as_deref(),
+        Some("远端补齐后的最终结论")
+    );
+
+    // 7. Local multi-worker Reconciling (W1 Completed + W2 Reconciling): ConfirmStopped
+    //    preserves W1 Completed -> settles to `Partial`, and new `bot_run_start` succeeds immediately!
+    let p_local = ControlledProvider::new("bug04-local", "BUG-04 Local");
+    core.register_provider(Arc::new(ArcControlledProvider(Arc::clone(&p_local))));
+    let local_ws = register_local_workspace(&store, "ws-bug04-local", "Bug04Local", &repo).await;
+    let local_bot = core
+        .bot_save(BotSaveInput {
+            id: None,
+            expected_revision: None,
+            name: "BUG-04 保留已完成步与新委托验证 Bot".into(),
+            avatar: BotAvatar::Code,
+            purpose: "核验 ConfirmStopped 保留已完成步结为 Partial 且立即允许新委托".into(),
+            rules: "".into(),
+            workspace_id: local_ws.id.clone(),
+            coordinator: target("coordinator", "bug04-local", None),
+            workers: vec![target("w", "bug04-local", None)],
+            limits: BotLimits::default(),
+            enabled: true,
+            archived: false,
+        })
+        .await
+        .unwrap();
+    let partial_run = bots_repo
+        .create_or_reuse_run(CreateBotRunInput {
+            bot_id: local_bot.id.clone(),
+            request_id: "01JWP165BUG04PRT0000000004".into(),
+            mode: BotRunMode::Plan,
+            goal: "W1 已完成且 W2 待核实".into(),
+            expected_profile_revision: local_bot.revision,
+            expected_memory_revision: BOT_EMPTY_MEMORY_REVISION.to_owned(),
+            base_commit,
+            base_branch: Some("main".into()),
+            coordinator_step_title: "[Bot] 规划".into(),
+            run_id: None,
+            coordinator_step_id: None,
+            coordinator_task_id: None,
+            coordinator_turn_id: None,
+        })
+        .await
+        .unwrap()
+        .run;
+    let coord_id = partial_run.steps[0].id.clone();
+    bots_repo.claim_step_launch(&coord_id).await.unwrap();
+    bots_repo
+        .mark_step_running(MarkStepRunningInput {
+            step_id: coord_id.clone(),
+            worktree_path: None,
+            worktree_branch: None,
+        })
+        .await
+        .unwrap();
+    bots_repo
+        .settle_and_finish_step(SettleStepInput {
+            step_id: coord_id,
+            status: BotStepStatus::Completed,
+            stop_reason: Some(StopReason::EndTurn),
+            reason_code: None,
+            after_seq: Some(1),
+            usage: Some(TokenUsage {
+                input: 40,
+                output: 20,
+                cached: None,
+                reasoning: None,
+            }),
+            summary: Some("plan ok".into()),
+            error: None,
+            diff_stats: None,
+            worktree_path: None,
+            worktree_branch: None,
+        })
+        .await
+        .unwrap();
+    let awaiting_p = bots_repo
+        .record_plan_draft(RecordPlanDraftInput {
+            run_id: partial_run.id.clone(),
+            expected_revision: partial_run.revision,
+            plan: BotPlan {
+                version: 1,
+                items: vec![
+                    BotPlanItem {
+                        id: "01JWP165PITEM0000000000001".into(),
+                        title: "W1 已完成项".into(),
+                        target_key: "w".into(),
+                        prompt: "p1".into(),
+                        resolved_target: local_bot.workers[0].clone(),
+                    },
+                    BotPlanItem {
+                        id: "01JWP165PITEM0000000000002".into(),
+                        title: "W2 待核实项".into(),
+                        target_key: "w".into(),
+                        prompt: "p2".into(),
+                        resolved_target: local_bot.workers[0].clone(),
+                    },
+                ],
+                confirmed_digest: None,
+                confirmed_at: None,
+            },
+        })
+        .await
+        .unwrap();
+    let exec_p = bots_repo
+        .confirm_plan_and_reserve_workers(ConfirmPlanInput {
+            run_id: awaiting_p.id.clone(),
+            expected_revision: awaiting_p.revision,
+            items: awaiting_p
+                .plan
+                .as_ref()
+                .unwrap()
+                .items
+                .iter()
+                .map(|i| BotPlanConfirmItem {
+                    id: i.id.clone(),
+                    title: i.title.clone(),
+                    target_key: i.target_key.clone(),
+                    prompt: i.prompt.clone(),
+                })
+                .collect(),
+            preallocated_ids: None,
+        })
+        .await
+        .unwrap()
+        .run;
+    let pw1 = exec_p.steps[1].id.clone();
+    let pw2 = exec_p.steps[2].id.clone();
+    bots_repo.claim_step_launch(&pw1).await.unwrap();
+    bots_repo
+        .mark_step_running(MarkStepRunningInput {
+            step_id: pw1.clone(),
+            worktree_path: None,
+            worktree_branch: None,
+        })
+        .await
+        .unwrap();
+    bots_repo
+        .settle_and_finish_step(SettleStepInput {
+            step_id: pw1.clone(),
+            status: BotStepStatus::Completed,
+            stop_reason: Some(StopReason::EndTurn),
+            reason_code: None,
+            after_seq: Some(2),
+            usage: Some(TokenUsage {
+                input: 100,
+                output: 50,
+                cached: None,
+                reasoning: None,
+            }),
+            summary: Some("W1 保留产出证据".into()),
+            error: None,
+            diff_stats: None,
+            worktree_path: None,
+            worktree_branch: None,
+        })
+        .await
+        .unwrap();
+    bots_repo.claim_step_launch(&pw2).await.unwrap();
+    bots_repo
+        .mark_step_running(MarkStepRunningInput {
+            step_id: pw2.clone(),
+            worktree_path: None,
+            worktree_branch: None,
+        })
+        .await
+        .unwrap();
+    let rec_partial = bots_repo
+        .mark_run_reconciling(MarkRunReconcilingInput {
+            run_id: exec_p.id.clone(),
+            expected_revision: None,
+            step_ids: vec![pw2.clone()],
+            reason_code: BotReasonCode::StopUnverified,
+            error: Some("W2 停止未证实".into()),
+        })
+        .await
+        .unwrap();
+
+    let settled_partial = core
+        .bot_run_reconcile(BotRunReconcileInput {
+            run_id: rec_partial.id.clone(),
+            expected_revision: rec_partial.revision,
+            action: BotReconcileAction::ConfirmStopped,
+        })
+        .await
+        .unwrap();
+    assert_eq!(settled_partial.status, BotRunStatus::Partial);
+    assert_eq!(
+        settled_partial
+            .steps
+            .iter()
+            .find(|s| s.id == pw1)
+            .unwrap()
+            .status,
+        BotStepStatus::Completed
+    );
+    assert_eq!(
+        settled_partial
+            .steps
+            .iter()
+            .find(|s| s.id == pw1)
+            .unwrap()
+            .summary
+            .as_deref(),
+        Some("W1 保留产出证据")
+    );
+    assert_eq!(
+        settled_partial
+            .steps
+            .iter()
+            .find(|s| s.id == pw2)
+            .unwrap()
+            .status,
+        BotStepStatus::Interrupted
+    );
+
+    // Immediately start a fresh delegation on the freed slot!
+    p_local.enqueue(StepScript::Reply {
+        text: "释放槽位后的全新委托顺利完成".into(),
+        usage: Some(TokenUsage {
+            input: 50,
+            output: 20,
+            cached: None,
+            reasoning: None,
+        }),
+        write_file: None,
+    });
+    let fresh = core
+        .bot_run_start(BotRunStartInput {
+            bot_id: local_bot.id.clone(),
+            request_id: "01JWP165BUG04NEW0000000005".into(),
+            mode: BotRunMode::Answer,
+            goal: "确认释放后立即可发起新委托".into(),
+            expected_profile_revision: local_bot.revision,
+            expected_memory_revision: BOT_EMPTY_MEMORY_REVISION.to_owned(),
+        })
+        .await
+        .unwrap();
+    let fresh_done = wait_for_run_status(
+        &core,
+        &fresh.id,
+        &[BotRunStatus::Review],
+        Duration::from_secs(10),
+    )
+    .await;
+    assert_eq!(fresh_done.status, BotRunStatus::Review);
+
+    core.shutdown().await;
+}
+
+// ---------------------------------------------------------------------------
+// WP-165 BUG-05: Deleting active Worker 1 Task (or takeover) halts remaining
+//                serial workers W2/W3 as Blocked & releases their reservations
+// ---------------------------------------------------------------------------
+
+#[tokio::test]
+async fn wp165_bug05_deleting_active_worker_task_or_takeover_halts_remaining_workers() {
+    let tmp = tempfile::tempdir().unwrap();
+    let data_dir = tmp.path().join("data-bug05");
+    let repo = tmp.path().join("repo-bug05");
+    init_git_repo(&repo, "BUG-05 Task Delete Halt Repo");
+
+    let clock = Arc::new(ManualBotClock::new(DAY_1_NOON));
+    let git = Git::detect().await.expect("git required");
+    let store = Store::open_in(&data_dir).await.unwrap();
+    let ws = register_local_workspace(&store, "ws-bug05", "Bug05Repo", &repo).await;
+    let core = BraidCore::with_bot_runner_config(
+        store.clone(),
+        Some(git),
+        Some(tmp.path().join("worktrees")),
+        BotRunnerConfig {
+            clock: Some(Arc::clone(&clock) as _),
+            liveness_poll_interval: Duration::from_millis(20),
+            ..Default::default()
+        },
+    );
+
+    let coord = ControlledProvider::new("bug05-coord", "BUG-05 Coord");
+    let worker_del = ControlledProvider::new("bug05-worker-del", "BUG-05 Worker Del");
+    let worker_to = ControlledProvider::new("bug05-worker-to", "BUG-05 Worker Takeover");
+    core.register_provider(Arc::new(ArcControlledProvider(Arc::clone(&coord))));
+    core.register_provider(Arc::new(ArcControlledProvider(Arc::clone(&worker_del))));
+    core.register_provider(Arc::new(ArcControlledProvider(Arc::clone(&worker_to))));
+
+    // Part A: 3 serial workers (`max_parallel = 1`), delete active Worker 1's Task -> strictly 1 launch!
+    let bot_del = core
+        .bot_save(BotSaveInput {
+            id: None,
+            expected_revision: None,
+            name: "BUG-05 删任务联动中止 Bot".into(),
+            avatar: BotAvatar::Code,
+            purpose: "核验删除运行中首个 Task 立即阻断剩余 W2/W3".into(),
+            rules: "".into(),
+            workspace_id: ws.id.clone(),
+            coordinator: target("coordinator", "bug05-coord", None),
+            workers: vec![target("w", "bug05-worker-del", None)],
+            limits: BotLimits {
+                max_workers: 3,
+                max_parallel: 1,
+                timeout_minutes: 10,
+                daily_steps: 20,
+                daily_tokens: None,
+            },
+            enabled: true,
+            archived: false,
+        })
+        .await
+        .unwrap();
+
+    coord.enqueue(StepScript::Reply {
+        text: serde_json::json!({
+            "version": 1,
+            "items": [
+                {"title": "串行 W1", "targetKey": "w", "prompt": "run 1"},
+                {"title": "串行 W2", "targetKey": "w", "prompt": "run 2"},
+                {"title": "串行 W3", "targetKey": "w", "prompt": "run 3"}
+            ]
+        })
+        .to_string(),
+        usage: Some(TokenUsage {
+            input: 50,
+            output: 25,
+            cached: None,
+            reasoning: None,
+        }),
+        write_file: None,
+    });
+    let r_del = core
+        .bot_run_start(BotRunStartInput {
+            bot_id: bot_del.id.clone(),
+            request_id: "01JWP165BUG05DEL0000000001".into(),
+            mode: BotRunMode::Plan,
+            goal: "3 串行 Worker 删除首个运行中 Task".into(),
+            expected_profile_revision: bot_del.revision,
+            expected_memory_revision: BOT_EMPTY_MEMORY_REVISION.to_owned(),
+        })
+        .await
+        .unwrap();
+    let awaiting_del = wait_for_run_status(
+        &core,
+        &r_del.id,
+        &[BotRunStatus::AwaitingPlan],
+        Duration::from_secs(10),
+    )
+    .await;
+
+    let w1_started = Arc::new(Notify::new());
+    let w1_release = Arc::new(Semaphore::new(0));
+    worker_del.enqueue(StepScript::HoldUntilReleased {
+        started: Arc::clone(&w1_started),
+        release: Arc::clone(&w1_release),
+        reply: "never completes because task is deleted".into(),
+        usage: None,
+        ignore_cancel: false,
+    });
+
+    let del_items: Vec<BotPlanConfirmItem> = awaiting_del
+        .plan
+        .as_ref()
+        .unwrap()
+        .items
+        .iter()
+        .map(|i| BotPlanConfirmItem {
+            id: i.id.clone(),
+            title: i.title.clone(),
+            target_key: i.target_key.clone(),
+            prompt: i.prompt.clone(),
+        })
+        .collect();
+    core.bot_plan_confirm(BotPlanConfirmInput {
+        run_id: awaiting_del.id.clone(),
+        expected_revision: awaiting_del.revision,
+        items: del_items,
+    })
+    .await
+    .unwrap();
+
+    timeout(Duration::from_secs(10), w1_started.notified())
+        .await
+        .expect("worker 1 started");
+    let running_del = core.bot_run_get(&awaiting_del.id).await.unwrap();
+    let w1_task_id = running_del
+        .steps
+        .iter()
+        .find(|s| s.ordinal == 1)
+        .unwrap()
+        .task_id
+        .clone()
+        .expect("worker 1 task_id");
+
+    // Delete Worker 1's active Task!
+    core.task_delete(&w1_task_id).await.unwrap();
+    w1_release.add_permits(3);
+
+    let done_del = wait_for_run_status(
+        &core,
+        &awaiting_del.id,
+        &[
+            BotRunStatus::Failed,
+            BotRunStatus::Cancelled,
+            BotRunStatus::Partial,
+            BotRunStatus::Interrupted,
+        ],
+        Duration::from_secs(10),
+    )
+    .await;
+
+    assert_eq!(
+        worker_del.launches(),
+        1,
+        "BUG-05: deleting active Worker 1 task must launch STRICTLY 1 worker (never W2 or W3)"
+    );
+    let dw1 = done_del.steps.iter().find(|s| s.ordinal == 1).unwrap();
+    let dw2 = done_del.steps.iter().find(|s| s.ordinal == 2).unwrap();
+    let dw3 = done_del.steps.iter().find(|s| s.ordinal == 3).unwrap();
+    assert!(dw1.task_missing);
+    assert_eq!(dw1.reason_code, Some(BotReasonCode::TaskDeleted));
+    assert_eq!(dw2.status, BotStepStatus::Blocked);
+    assert_eq!(dw2.reason_code, Some(BotReasonCode::TaskDeleted));
+    assert!(dw2.started_at.is_none());
+    assert_eq!(dw3.status, BotStepStatus::Blocked);
+    assert_eq!(dw3.reason_code, Some(BotReasonCode::TaskDeleted));
+    assert!(dw3.started_at.is_none());
+
+    // Unused reservations for W2 & W3 must be released (coord + W1 = 2).
+    let daily_del = store
+        .bots()
+        .with_clock(Arc::clone(&clock) as _)
+        .daily_quota_usage(&bot_del.id)
+        .await
+        .unwrap();
+    assert_eq!(daily_del.steps_used, 2);
+
+    // Part B: 3 serial workers, W1 taken over in original session -> strictly 1 launch,
+    //         W1 Completed preserved as `Partial`, W2/W3 Blocked(TaskTakenOver) & reservations released!
+    let bot_to = core
+        .bot_save(BotSaveInput {
+            id: None,
+            expected_revision: None,
+            name: "BUG-05 原会话接管联动中止 Bot".into(),
+            avatar: BotAvatar::Code,
+            purpose: "核验原会话接管中止未启动 W2/W3 并保留 W1 完成结果".into(),
+            rules: "".into(),
+            workspace_id: ws.id.clone(),
+            coordinator: target("coordinator", "bug05-coord", None),
+            workers: vec![target("w", "bug05-worker-to", None)],
+            limits: BotLimits {
+                max_workers: 3,
+                max_parallel: 1,
+                timeout_minutes: 10,
+                daily_steps: 20,
+                daily_tokens: None,
+            },
+            enabled: true,
+            archived: false,
+        })
+        .await
+        .unwrap();
+    coord.enqueue(StepScript::Reply {
+        text: serde_json::json!({
+            "version": 1,
+            "items": [
+                {"title": "接管 W1", "targetKey": "w", "prompt": "to 1"},
+                {"title": "接管 W2", "targetKey": "w", "prompt": "to 2"},
+                {"title": "接管 W3", "targetKey": "w", "prompt": "to 3"}
+            ]
+        })
+        .to_string(),
+        usage: Some(TokenUsage {
+            input: 40,
+            output: 20,
+            cached: None,
+            reasoning: None,
+        }),
+        write_file: None,
+    });
+    let r_to = core
+        .bot_run_start(BotRunStartInput {
+            bot_id: bot_to.id.clone(),
+            request_id: "01JWP165BUG05TKO0000000002".into(),
+            mode: BotRunMode::Plan,
+            goal: "验证原会话接管中止后续 Worker".into(),
+            expected_profile_revision: bot_to.revision,
+            expected_memory_revision: BOT_EMPTY_MEMORY_REVISION.to_owned(),
+        })
+        .await
+        .unwrap();
+    let awaiting_to = wait_for_run_status(
+        &core,
+        &r_to.id,
+        &[BotRunStatus::AwaitingPlan],
+        Duration::from_secs(10),
+    )
+    .await;
+
+    let to_started = Arc::new(Notify::new());
+    let to_release = Arc::new(Semaphore::new(0));
+    worker_to.enqueue(StepScript::HoldUntilReleased {
+        started: Arc::clone(&to_started),
+        release: Arc::clone(&to_release),
+        reply: "W1 接管前托管产出".into(),
+        usage: Some(TokenUsage {
+            input: 80,
+            output: 30,
+            cached: None,
+            reasoning: None,
+        }),
+        ignore_cancel: false,
+    });
+    let to_items: Vec<BotPlanConfirmItem> = awaiting_to
+        .plan
+        .as_ref()
+        .unwrap()
+        .items
+        .iter()
+        .map(|i| BotPlanConfirmItem {
+            id: i.id.clone(),
+            title: i.title.clone(),
+            target_key: i.target_key.clone(),
+            prompt: i.prompt.clone(),
+        })
+        .collect();
+    let confirmed_to = core
+        .bot_plan_confirm(BotPlanConfirmInput {
+            run_id: awaiting_to.id.clone(),
+            expected_revision: awaiting_to.revision,
+            items: to_items,
+        })
+        .await
+        .unwrap();
+    timeout(Duration::from_secs(10), to_started.notified())
+        .await
+        .expect("takeover w1 started");
+    let to_w1_task = confirmed_to
+        .steps
+        .iter()
+        .find(|s| s.ordinal == 1)
+        .unwrap()
+        .task_id
+        .clone()
+        .unwrap();
+    // Simulate user follow-up takeover turn on W1's original session.
+    store
+        .turns()
+        .insert(&to_w1_task, "wp165-user-takeover-turn", DAY_1_NOON + 500)
+        .await
+        .unwrap();
+    to_release.add_permits(1);
+
+    let done_to = wait_for_run_status(
+        &core,
+        &confirmed_to.id,
+        &[BotRunStatus::Partial],
+        Duration::from_secs(10),
+    )
+    .await;
+    assert_eq!(worker_to.launches(), 1);
+    assert_eq!(done_to.reason_code, Some(BotReasonCode::TaskTakenOver));
+    assert_eq!(
+        done_to
+            .steps
+            .iter()
+            .find(|s| s.ordinal == 1)
+            .unwrap()
+            .status,
+        BotStepStatus::Completed
+    );
+    assert_eq!(
+        done_to
+            .steps
+            .iter()
+            .find(|s| s.ordinal == 2)
+            .unwrap()
+            .status,
+        BotStepStatus::Blocked
+    );
+    assert_eq!(
+        done_to
+            .steps
+            .iter()
+            .find(|s| s.ordinal == 2)
+            .unwrap()
+            .reason_code,
+        Some(BotReasonCode::TaskTakenOver)
+    );
+    assert_eq!(
+        done_to
+            .steps
+            .iter()
+            .find(|s| s.ordinal == 3)
+            .unwrap()
+            .status,
+        BotStepStatus::Blocked
+    );
+    let daily_to = store
+        .bots()
+        .with_clock(Arc::clone(&clock) as _)
+        .daily_quota_usage(&bot_to.id)
+        .await
+        .unwrap();
+    assert_eq!(daily_to.steps_used, 2);
+
+    core.shutdown().await;
+}
+
+// ---------------------------------------------------------------------------
+// WP-165 BUG-06: Late `bot_run_cancel` after coordinator/tail step Completed
+//                but before finalize preserves outcome (`Review` / `AwaitingPlan`)
+// ---------------------------------------------------------------------------
+
+#[tokio::test]
+async fn wp165_bug06_late_cancel_before_finalize_preserves_completed_results() {
+    let tmp = tempfile::tempdir().unwrap();
+    let data_dir = tmp.path().join("data-bug06");
+    let repo = tmp.path().join("repo-bug06");
+    init_git_repo(&repo, "BUG-06 Late Cancel Guard Repo");
+
+    let clock = Arc::new(ManualBotClock::new(DAY_1_NOON));
+    let git = Git::detect().await.expect("git required");
+    let store = Store::open_in(&data_dir).await.unwrap();
+    let ws = register_local_workspace(&store, "ws-bug06", "Bug06Repo", &repo).await;
+
+    let fault_hook = ToggleFaultHook::new();
+    fault_hook.skip_finalize_coord.store(true, Ordering::SeqCst);
+    fault_hook
+        .skip_finalize_workers
+        .store(true, Ordering::SeqCst);
+
+    let core = BraidCore::with_bot_runner_config(
+        store,
+        Some(git),
+        Some(tmp.path().join("worktrees")),
+        BotRunnerConfig {
+            clock: Some(clock),
+            liveness_poll_interval: Duration::from_millis(20),
+            fault_hook: Some(Arc::clone(&fault_hook) as _),
+            ..Default::default()
+        },
+    );
+
+    let coord = ControlledProvider::new("bug06-coord", "BUG-06 Coord");
+    let worker = ControlledProvider::new("bug06-worker", "BUG-06 Worker");
+    core.register_provider(Arc::new(ArcControlledProvider(Arc::clone(&coord))));
+    core.register_provider(Arc::new(ArcControlledProvider(Arc::clone(&worker))));
+
+    let bot = core
+        .bot_save(BotSaveInput {
+            id: None,
+            expected_revision: None,
+            name: "BUG-06 迟到取消保护 Bot".into(),
+            avatar: BotAvatar::Shield,
+            purpose: "核验步骤已完成但汇总前调用 bot_run_cancel 绝不覆写为 Cancelled".into(),
+            rules: "".into(),
+            workspace_id: ws.id.clone(),
+            coordinator: target("coordinator", "bug06-coord", None),
+            workers: vec![target("w1", "bug06-worker", None)],
+            limits: BotLimits::default(),
+            enabled: true,
+            archived: false,
+        })
+        .await
+        .unwrap();
+
+    // 1. Answer mode: coordinator step Completed before `finalize_run` -> late cancel settles to `Review`!
+    coord.enqueue(StepScript::Reply {
+        text: "直接答复已完成但尚待汇总".into(),
+        usage: Some(TokenUsage {
+            input: 110,
+            output: 70,
+            cached: None,
+            reasoning: None,
+        }),
+        write_file: None,
+    });
+    let r_ans = core
+        .bot_run_start(BotRunStartInput {
+            bot_id: bot.id.clone(),
+            request_id: "01JWP165BUG06ANS0000000001".into(),
+            mode: BotRunMode::Answer,
+            goal: "直接答复汇总前迟到取消".into(),
+            expected_profile_revision: bot.revision,
+            expected_memory_revision: BOT_EMPTY_MEMORY_REVISION.to_owned(),
+        })
+        .await
+        .unwrap();
+    timeout(
+        Duration::from_secs(10),
+        fault_hook.coord_settled_notify.notified(),
+    )
+    .await
+    .expect("answer coordinator settled");
+    let pre_ans = core.bot_run_get(&r_ans.id).await.unwrap();
+    assert_eq!(pre_ans.status, BotRunStatus::Planning);
+    assert_eq!(pre_ans.steps[0].status, BotStepStatus::Completed);
+
+    let after_ans_cancel = core.bot_run_cancel(&r_ans.id).await.unwrap();
+    assert_eq!(
+        after_ans_cancel.status,
+        BotRunStatus::Review,
+        "BUG-06: late cancel after answer coordinator Completed must settle to Review, NEVER Cancelled"
+    );
+    assert_eq!(after_ans_cancel.steps[0].status, BotStepStatus::Completed);
+    assert_eq!(
+        after_ans_cancel.result.as_ref().unwrap().usage.total_tokens,
+        180
+    );
+
+    // 2. Plan mode coordinator: Completed before `record_plan_draft` -> late cancel settles to `AwaitingPlan`!
+    coord.enqueue(StepScript::Reply {
+        text: serde_json::json!({
+            "version": 1,
+            "items": [
+                {"title": "迟到取消保留草稿项", "targetKey": "w1", "prompt": "检查并输出结论"}
+            ]
+        })
+        .to_string(),
+        usage: Some(TokenUsage {
+            input: 95,
+            output: 45,
+            cached: None,
+            reasoning: None,
+        }),
+        write_file: None,
+    });
+    let r_plan = core
+        .bot_run_start(BotRunStartInput {
+            bot_id: bot.id.clone(),
+            request_id: "01JWP165BUG06PLN0000000002".into(),
+            mode: BotRunMode::Plan,
+            goal: "规划阶段落盘草稿前迟到取消".into(),
+            expected_profile_revision: bot.revision,
+            expected_memory_revision: BOT_EMPTY_MEMORY_REVISION.to_owned(),
+        })
+        .await
+        .unwrap();
+    timeout(
+        Duration::from_secs(10),
+        fault_hook.coord_settled_notify.notified(),
+    )
+    .await
+    .expect("plan coordinator settled");
+
+    let after_plan_cancel = core.bot_run_cancel(&r_plan.id).await.unwrap();
+    assert_eq!(
+        after_plan_cancel.status,
+        BotRunStatus::AwaitingPlan,
+        "BUG-06: late cancel after plan coordinator Completed must settle to AwaitingPlan, NEVER Cancelled"
+    );
+    assert_eq!(after_plan_cancel.plan.as_ref().unwrap().items.len(), 1);
+
+    // 3. Plan mode tail worker: Completed before `finalize_run` -> late cancel settles to `Review`!
+    worker.enqueue(StepScript::Reply {
+        text: "尾步 Worker 已完成但尚待汇总".into(),
+        usage: Some(TokenUsage {
+            input: 130,
+            output: 70,
+            cached: None,
+            reasoning: None,
+        }),
+        write_file: Some(("docs/handoff/wp165-bug06-note.md".into(), "# OK\n".into())),
+    });
+    let plan_item = &after_plan_cancel.plan.as_ref().unwrap().items[0];
+    let confirmed = core
+        .bot_plan_confirm(BotPlanConfirmInput {
+            run_id: after_plan_cancel.id.clone(),
+            expected_revision: after_plan_cancel.revision,
+            items: vec![BotPlanConfirmItem {
+                id: plan_item.id.clone(),
+                title: plan_item.title.clone(),
+                target_key: plan_item.target_key.clone(),
+                prompt: plan_item.prompt.clone(),
+            }],
+        })
+        .await
+        .unwrap();
+    timeout(
+        Duration::from_secs(10),
+        fault_hook.workers_settled_notify.notified(),
+    )
+    .await
+    .expect("tail worker settled");
+    let pre_exec = core.bot_run_get(&confirmed.id).await.unwrap();
+    assert_eq!(pre_exec.status, BotRunStatus::Executing);
+    assert_eq!(pre_exec.steps[1].status, BotStepStatus::Completed);
+
+    let after_worker_cancel = core.bot_run_cancel(&confirmed.id).await.unwrap();
+    assert_eq!(
+        after_worker_cancel.status,
+        BotRunStatus::Review,
+        "BUG-06: late cancel after tail worker Completed must settle to Review, NEVER Cancelled"
+    );
+    assert_eq!(
+        after_worker_cancel.steps[1].status,
+        BotStepStatus::Completed
+    );
+    assert_eq!(
+        after_worker_cancel.steps[1].summary.as_deref(),
+        Some("尾步 Worker 已完成但尚待汇总")
+    );
+
     core.shutdown().await;
 }

@@ -4793,6 +4793,7 @@ export const zhCN = {
   "bots.chat.goalTooLong":
     "委托目标共 {used} 字节，已超出 {max} 字节 UTF-8 上限，请缩减后再发送。",
   "bots.chat.loadEarlier": "加载更早委托",
+  "bots.chat.loadingRunDetail": "正在加载委托详情…",
   "bots.chat.reopenInComposer": "填入输入框重开",
   "bots.chat.reopenedToast": "已将目标填入输入框，调整后可作为新委托发起。",
   "bots.chat.rawPlanTitle": "计划 JSON 解析失败（保留原始回复，未自动重试）",
@@ -4805,6 +4806,29 @@ export const zhCN = {
   "bots.chat.reconcilingTitle": "停止或恢复状态待核实（执行槽仍保留）",
   "bots.chat.reconcilingDesc":
     "当前无法证实远端或子进程已退出，不会假报已停止，也不会隐式重发。请人工检查下方关联会话与 Worktree 路径。",
+  "bots.reconcile.reprobeButton": "重新核实状态",
+  "bots.reconcile.reprobing": "正在核实…",
+  "bots.reconcile.openSessionButton": "打开关联会话",
+  "bots.reconcile.noLinkedSession":
+    "暂无可打开的关联会话，请手动检查 Worktree 与远端进程。",
+  "bots.reconcile.confirmStoppedButton": "确认已停止并释放槽位",
+  "bots.reconcile.confirmingStopped": "正在释放槽位…",
+  "bots.reconcile.reprobeStillPending":
+    "重新核实完成，仍无法证实远端或子进程已停止（执行槽保持占用）。请打开关联会话或检查主机进程后，再决定是否手动确认已停止。",
+  "bots.reconcile.reprobeStillPendingToast":
+    "重新核实后仍处于待核实状态，执行槽保持占用。",
+  "bots.reconcile.reprobeSettledToast":
+    "重新核实已确认进程停止，并已结算释放执行槽。",
+  "bots.reconcile.confirmedStoppedToast":
+    "已人工确认停止并释放执行槽，现在可发起新委托。",
+  "bots.reconcile.confirmDialogTitle": "确认已停止并释放执行槽？",
+  "bots.reconcile.confirmDialogDesc":
+    "此操作将结束当前“待核实”占槽状态，保留已完成步骤与证据，并将未核实步骤记为已中断。",
+  "bots.reconcile.confirmDialogWarning":
+    "请先确认远端 SSH 主机或子进程已停止；本操作仅在 Braid 内将该委托记为中断/部分完成并释放执行槽，不会终止孤儿远端进程，也不会自动清理独立 Git Worktree。",
+  "bots.reconcile.confirmDialogWorktreesLabel":
+    "涉及的独立 Worktree（不会自动清理，请按需人工检查）：",
+  "bots.reconcile.confirmDialogAction": "确认释放槽位",
   "bots.chat.acceptRun": "标记已验收",
   "bots.chat.accepting": "记录中…",
   "bots.chat.acceptedRecord": "用户已于 {time} 显式验收",

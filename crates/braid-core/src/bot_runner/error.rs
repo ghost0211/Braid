@@ -10,11 +10,27 @@ use std::time::Duration;
 use braid_protocol::BotReasonCode;
 use braid_store::StoreError;
 
-use crate::bot_context::truncate_error_text;
+use crate::bot_context::{scan_for_secrets, truncate_error_text};
 use crate::bot_execution::BotExecutionError;
 use crate::error::{BraidError, Result};
 
 const STORE_RETRY_DELAYS_MS: &[u64] = &[5, 15, 30, 60, 100];
+const REDACTED_SECRET_ERROR: &str = "[已脱敏：错误详情包含疑似密钥片段]";
+
+/// Redacts recognized secret patterns and truncates an error string to `BOT_MAX_ERROR_BYTES`
+/// before persisting to `bot_runs.error` / `bot_steps.error` or surfacing over IPC.
+pub(crate) fn sanitize_error_text(text: &str) -> String {
+    if scan_for_secrets(text).is_empty() {
+        truncate_error_text(text)
+    } else {
+        REDACTED_SECRET_ERROR.to_owned()
+    }
+}
+
+/// Optional wrapper around [`sanitize_error_text`].
+pub(crate) fn sanitize_error_opt(text: Option<&str>) -> Option<String> {
+    text.map(sanitize_error_text)
+}
 
 /// Returns the canonical camelCase wire string for a [`BotReasonCode`].
 pub const fn reason_code_camel(reason: BotReasonCode) -> &'static str {
@@ -83,7 +99,7 @@ pub fn bot_reason_error(
     reason: BotReasonCode,
     message: impl AsRef<str>,
 ) -> BraidError {
-    let safe_msg = truncate_error_text(message.as_ref());
+    let safe_msg = sanitize_error_text(message.as_ref());
     let prefix = format!("[{}]", reason_code_camel(reason));
     let formatted = if safe_msg.starts_with(&prefix) {
         safe_msg
@@ -126,7 +142,7 @@ pub fn map_bot_store_error(err: StoreError) -> BraidError {
             bot_reason_error(BraidError::CONFLICT, BotReasonCode::ValidationFailed, msg)
         }
         other => {
-            let msg = truncate_error_text(&other.to_string());
+            let msg = sanitize_error_text(&other.to_string());
             let lower = msg.to_ascii_lowercase();
             if lower.contains("unique constraint") || lower.contains("foreign key constraint") {
                 BraidError::new(BraidError::CONFLICT, msg)
@@ -183,3 +199,27 @@ macro_rules! run_store_retry {
     };
 }
 pub(crate) use run_store_retry;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sanitize_error_text_redacts_embedded_secrets_without_leaking_tokens() {
+        let fake_openai = format!(
+            "provider error: {} rejected",
+            "sk-1234567890abcdef1234567890"
+        );
+        let sanitized = sanitize_error_text(&fake_openai);
+        assert!(!sanitized.contains("sk-1234567890"));
+        assert!(sanitized.contains("已脱敏"));
+
+        let ipc_err = bot_reason_error(
+            BraidError::CONFLICT,
+            BotReasonCode::TurnError,
+            format!("token leaked: {}", "ghp_1234567890abcdef1234567890"),
+        );
+        assert!(ipc_err.message.starts_with("[turnError]"));
+        assert!(!ipc_err.message.contains("ghp_1234567890"));
+    }
+}
