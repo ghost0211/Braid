@@ -468,13 +468,19 @@ function appendMemoryExcerpt(base: string, excerpt: string): string {
   return `${trimmedBase}\n\n${trimmedExcerpt}\n`;
 }
 
-/** Optional flags controlling conflict handling when saving Bot long-term memory. */
+/** Optional flags controlling conflict and clear handling when saving Bot long-term memory. */
 export interface SaveMemoryOptions {
   /**
    * Explicitly confirms overwriting an externally updated MEMORY.md after the
    * latest disk version has been loaded and presented for review.
    */
   allowOverwriteConflict?: boolean;
+  /**
+   * Marks an explicit Clear Memory operation (`markdown === ""`) so the editor
+   * draft stays intact until the server confirms the clear and is never wiped
+   * on conflict or error.
+   */
+  clear?: boolean;
 }
 
 export interface BotsState {
@@ -676,6 +682,13 @@ export const useBotsStore = create<BotsState>((set, get) => {
   const runDetailReqSeq = new Map<BotRunId, number>();
   const memoryReqSeq = new Map<BotId, number>();
   const pendingMemoryExcerpts = new Map<BotId, string>();
+  const memoryDraftVersion = new Map<BotId, number>();
+
+  function bumpMemoryDraftVersion(botId: BotId): number {
+    const next = (memoryDraftVersion.get(botId) ?? 0) + 1;
+    memoryDraftVersion.set(botId, next);
+    return next;
+  }
 
   const startingBots = new Set<BotId>();
   const inflightConfirms = new Map<BotRunId, Promise<BotRun>>();
@@ -703,6 +716,7 @@ export const useBotsStore = create<BotsState>((set, get) => {
     runDetailReqSeq.clear();
     memoryReqSeq.clear();
     pendingMemoryExcerpts.clear();
+    memoryDraftVersion.clear();
     startingBots.clear();
     inflightConfirms.clear();
     inflightCancels.clear();
@@ -1528,6 +1542,7 @@ export const useBotsStore = create<BotsState>((set, get) => {
           pendingMemoryExcerpts.delete(botId);
         }
 
+        let draftMutated = false;
         set((state) => {
           const prevMemory = state.memoryByBot[botId];
           const prevBaseRevision =
@@ -1565,6 +1580,12 @@ export const useBotsStore = create<BotsState>((set, get) => {
               nextDraft = memory.markdown;
               fromResult = false;
             }
+            if (
+              pendingSnippet !== undefined ||
+              (existingDraft !== undefined && nextDraft !== existingDraft)
+            ) {
+              draftMutated = true;
+            }
             nextConflict = false;
             nextConflictServerLoaded = false;
             nextBaseRevision = memory.revision;
@@ -1581,6 +1602,7 @@ export const useBotsStore = create<BotsState>((set, get) => {
               : existingDraft;
             if (pendingSnippet) {
               fromResult = true;
+              draftMutated = true;
             }
             nextConflict =
               wasConflicted ||
@@ -1594,6 +1616,7 @@ export const useBotsStore = create<BotsState>((set, get) => {
           } else if (pendingSnippet) {
             nextDraft = appendMemoryExcerpt(memory.markdown, pendingSnippet);
             fromResult = true;
+            draftMutated = true;
             nextConflict = false;
             nextConflictServerLoaded = false;
             nextBaseRevision = memory.revision;
@@ -1663,6 +1686,9 @@ export const useBotsStore = create<BotsState>((set, get) => {
               : {}),
           };
         });
+        if (draftMutated) {
+          bumpMemoryDraftVersion(botId);
+        }
         return memory;
       } catch (error) {
         if (epoch === storeEpoch && memoryReqSeq.get(botId) === seq) {
@@ -1682,6 +1708,7 @@ export const useBotsStore = create<BotsState>((set, get) => {
     },
 
     setMemoryDraft: (botId, markdown) => {
+      bumpMemoryDraftVersion(botId);
       set((state) => {
         const cachedMemory = state.memoryByBot[botId];
         return {
@@ -1700,6 +1727,7 @@ export const useBotsStore = create<BotsState>((set, get) => {
 
     discardMemoryDraft: (botId) => {
       pendingMemoryExcerpts.delete(botId);
+      bumpMemoryDraftVersion(botId);
       set((state) => {
         const latestMemory = state.memoryByBot[botId];
         return {
@@ -1729,6 +1757,7 @@ export const useBotsStore = create<BotsState>((set, get) => {
     appendToMemoryDraft: (botId, excerpt) => {
       const trimmed = excerpt.trim();
       if (!trimmed) return;
+      bumpMemoryDraftVersion(botId);
       const state = get();
       const loaded = state.memoryByBot[botId];
       if (!loaded) {
@@ -1746,25 +1775,27 @@ export const useBotsStore = create<BotsState>((set, get) => {
         }));
         return;
       }
-      const base = state.memoryDraftByBot[botId] ?? loaded.markdown;
-      set((curr) => ({
-        memoryDraftByBot: {
-          ...curr.memoryDraftByBot,
-          [botId]: appendMemoryExcerpt(base, trimmed),
-        },
-        ...(curr.memoryBaseRevisionByBot[botId] === undefined
-          ? {
-              memoryBaseRevisionByBot: {
-                ...curr.memoryBaseRevisionByBot,
-                [botId]: loaded.revision,
-              },
-            }
-          : {}),
-        memoryDraftFromResultByBot: {
-          ...curr.memoryDraftFromResultByBot,
-          [botId]: true,
-        },
-      }));
+      set((curr) => {
+        const base = curr.memoryDraftByBot[botId] ?? loaded.markdown;
+        return {
+          memoryDraftByBot: {
+            ...curr.memoryDraftByBot,
+            [botId]: appendMemoryExcerpt(base, trimmed),
+          },
+          ...(curr.memoryBaseRevisionByBot[botId] === undefined
+            ? {
+                memoryBaseRevisionByBot: {
+                  ...curr.memoryBaseRevisionByBot,
+                  [botId]: loaded.revision,
+                },
+              }
+            : {}),
+          memoryDraftFromResultByBot: {
+            ...curr.memoryDraftFromResultByBot,
+            [botId]: true,
+          },
+        };
+      });
     },
 
     saveMemory: async (botId, markdown, expectedRevision, options) => {
@@ -1781,6 +1812,14 @@ export const useBotsStore = create<BotsState>((set, get) => {
       const conflictServerLoaded = Boolean(
         stateBefore.memoryConflictServerLoadedByBot[botId],
       );
+      const draftVersionAtSubmit = memoryDraftVersion.get(botId) ?? 0;
+      const draftAtSubmit = stateBefore.memoryDraftByBot[botId];
+      const pendingAtSubmit = pendingMemoryExcerpts.get(botId);
+      const isClear =
+        options?.clear === true ||
+        (markdown === "" &&
+          draftAtSubmit !== undefined &&
+          draftAtSubmit !== "");
 
       if (hasActiveConflict) {
         if (!allowOverwriteConflict) {
@@ -1795,7 +1834,6 @@ export const useBotsStore = create<BotsState>((set, get) => {
               ...state.memoryErrorByBot,
               [botId]: conflictError,
             },
-            memoryDraftByBot: { ...state.memoryDraftByBot, [botId]: markdown },
             memoryConflictByBot: {
               ...state.memoryConflictByBot,
               [botId]: true,
@@ -1819,7 +1857,6 @@ export const useBotsStore = create<BotsState>((set, get) => {
               ...state.memoryErrorByBot,
               [botId]: previewRequiredError,
             },
-            memoryDraftByBot: { ...state.memoryDraftByBot, [botId]: markdown },
             memoryConflictByBot: {
               ...state.memoryConflictByBot,
               [botId]: true,
@@ -1844,7 +1881,6 @@ export const useBotsStore = create<BotsState>((set, get) => {
       set((state) => ({
         memorySavingByBot: { ...state.memorySavingByBot, [botId]: true },
         memoryErrorByBot: { ...state.memoryErrorByBot, [botId]: null },
-        memoryDraftByBot: { ...state.memoryDraftByBot, [botId]: markdown },
       }));
 
       try {
@@ -1854,9 +1890,54 @@ export const useBotsStore = create<BotsState>((set, get) => {
           expectedRevision: rev,
         });
         if (epoch !== storeEpoch) return saved;
-        pendingMemoryExcerpts.delete(botId);
+
+        // Invalidate any stale in-flight loadMemory started before this save
+        // completed so it cannot later roll memoryByBot backward to an older
+        // revision (and clear memoryLoadingByBot below so it never gets stuck).
+        memoryReqSeq.set(botId, (memoryReqSeq.get(botId) ?? 0) + 1);
+
+        const pendingNow = pendingMemoryExcerpts.get(botId);
+        let deferredExcerptDuringSave: string | undefined;
+        if (pendingNow !== undefined) {
+          if (pendingNow === pendingAtSubmit) {
+            pendingMemoryExcerpts.delete(botId);
+          } else if (pendingAtSubmit === undefined) {
+            deferredExcerptDuringSave = pendingNow;
+            pendingMemoryExcerpts.delete(botId);
+          } else if (pendingNow.startsWith(`${pendingAtSubmit}\n\n`)) {
+            deferredExcerptDuringSave = pendingNow.slice(
+              pendingAtSubmit.length + 2,
+            );
+            pendingMemoryExcerpts.delete(botId);
+          }
+        }
+
+        const draftChangedDuringSave =
+          (memoryDraftVersion.get(botId) ?? 0) !== draftVersionAtSubmit;
 
         set((state) => {
+          const currentDraft = state.memoryDraftByBot[botId];
+          const hasNewerDraft =
+            draftChangedDuringSave ||
+            deferredExcerptDuringSave !== undefined ||
+            (currentDraft !== undefined &&
+              draftAtSubmit !== undefined &&
+              currentDraft !== draftAtSubmit);
+          let nextDraft: string;
+          let nextFromResult: boolean;
+          if (hasNewerDraft) {
+            const baseDraft = currentDraft ?? saved.markdown;
+            nextDraft = deferredExcerptDuringSave
+              ? appendMemoryExcerpt(baseDraft, deferredExcerptDuringSave)
+              : baseDraft;
+            nextFromResult =
+              deferredExcerptDuringSave !== undefined ||
+              Boolean(state.memoryDraftFromResultByBot[botId]);
+          } else {
+            nextDraft = saved.markdown;
+            nextFromResult = false;
+          }
+
           const cachedProfile = state.profilesById[botId];
           const summaryIdx = state.summaries.findIndex(
             (item) => item.id === botId,
@@ -1875,9 +1956,13 @@ export const useBotsStore = create<BotsState>((set, get) => {
           return {
             summaries: nextSummaries,
             memoryByBot: { ...state.memoryByBot, [botId]: saved },
+            memoryLoadingByBot: {
+              ...state.memoryLoadingByBot,
+              [botId]: false,
+            },
             memoryDraftByBot: {
               ...state.memoryDraftByBot,
-              [botId]: saved.markdown,
+              [botId]: nextDraft,
             },
             memoryBaseRevisionByBot: {
               ...state.memoryBaseRevisionByBot,
@@ -1899,7 +1984,7 @@ export const useBotsStore = create<BotsState>((set, get) => {
             memoryErrorByBot: { ...state.memoryErrorByBot, [botId]: null },
             memoryDraftFromResultByBot: {
               ...state.memoryDraftFromResultByBot,
-              [botId]: false,
+              [botId]: nextFromResult,
             },
             ...(cachedProfile
               ? {
@@ -1920,23 +2005,44 @@ export const useBotsStore = create<BotsState>((set, get) => {
         if (epoch === storeEpoch) {
           const parsed = parseBotError(error);
           const isMemoryConflict = parsed.reasonCode === "memoryConflict";
-          set((state) => ({
-            memorySavingByBot: { ...state.memorySavingByBot, [botId]: false },
-            memoryErrorByBot: { ...state.memoryErrorByBot, [botId]: parsed },
-            // Strictly preserve the user's draft on conflict or error.
-            memoryDraftByBot: { ...state.memoryDraftByBot, [botId]: markdown },
-            memoryConflictByBot: {
-              ...state.memoryConflictByBot,
-              [botId]:
-                isMemoryConflict || Boolean(state.memoryConflictByBot[botId]),
-            },
-            memoryConflictServerLoadedByBot: {
-              ...state.memoryConflictServerLoadedByBot,
-              [botId]: isMemoryConflict
-                ? false
-                : Boolean(state.memoryConflictServerLoadedByBot[botId]),
-            },
-          }));
+          const draftChangedDuringSave =
+            (memoryDraftVersion.get(botId) ?? 0) !== draftVersionAtSubmit;
+          set((state) => {
+            const currentDraft = state.memoryDraftByBot[botId];
+            const hasNewerDraft =
+              draftChangedDuringSave ||
+              (currentDraft !== undefined &&
+                draftAtSubmit !== undefined &&
+                currentDraft !== draftAtSubmit);
+            // Strictly preserve the user's draft on conflict or error:
+            // never wipe an existing draft with a clear payload ("") and never
+            // clobber a newer draft/excerpt that arrived while saving.
+            const nextDraft =
+              !isClear && !hasNewerDraft ? markdown : currentDraft;
+            return {
+              memorySavingByBot: { ...state.memorySavingByBot, [botId]: false },
+              memoryErrorByBot: { ...state.memoryErrorByBot, [botId]: parsed },
+              ...(nextDraft !== undefined
+                ? {
+                    memoryDraftByBot: {
+                      ...state.memoryDraftByBot,
+                      [botId]: nextDraft,
+                    },
+                  }
+                : {}),
+              memoryConflictByBot: {
+                ...state.memoryConflictByBot,
+                [botId]:
+                  isMemoryConflict || Boolean(state.memoryConflictByBot[botId]),
+              },
+              memoryConflictServerLoadedByBot: {
+                ...state.memoryConflictServerLoadedByBot,
+                [botId]: isMemoryConflict
+                  ? false
+                  : Boolean(state.memoryConflictServerLoadedByBot[botId]),
+              },
+            };
+          });
         }
         throw error;
       }
