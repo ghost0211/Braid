@@ -1,0 +1,46 @@
+{
+  "id": "01JBOT00000000000000000001",
+  "revision": 2,
+  "name": "交接检查员",
+  "avatar": "clipboardCheck",
+  "purpose": "核对工作包交接说明、验收证据与测试覆盖，列出缺失项并保持 STATUS 由合并者更新。",
+  "rules": "1. 严禁修改 docs/STATUS.md。\n2. 严禁未经验证将未运行脚本标记为通过。\n3. 仅基于已提交 Git 基线检查。",
+  "workspaceId": "ws-braid",
+  "workspaceName": "Braid",
+  "workspaceMissing": false,
+  "coordinator": {
+    "key": "coordinator",
+    "label": "协调 Agent",
+    "provider": "agy",
+    "model": "gemini-4-neon",
+    "effort": "high"
+  },
+  "workers": [
+    {
+      "key": "reviewer",
+      "label": "任务卡核对",
+      "provider": "codex",
+      "model": "gpt-5.3-codex",
+      "effort": "high"
+    },
+    {
+      "key": "tester",
+      "label": "测试覆盖核对",
+      "provider": "mock",
+      "model": "mock-fast",
+      "effort": "medium"
+    }
+  ],
+  "limits": {
+    "maxWorkers": 3,
+    "maxParallel": 2,
+    "timeoutMinutes": 30,
+    "dailySteps": 20,
+    "dailyTokens": 500000
+  },
+  "enabled": true,
+  "archived": false,
+  "memoryRevision": "b4c9a289323b21a01c3e940f150eb9b8c542587f1abfd8f0e1cc1ffc5e475514",
+  "createdAt": 1796364000000,
+  "updatedAt": 1796364600000
+}

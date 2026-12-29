@@ -822,3 +822,32 @@
   - 运行时强沙箱：仅在 `<iframe sandbox="allow-scripts">`（**不授予 `allow-same-origin`、`allow-forms`、`allow-popups`、`allow-top-navigation`、`allow-modals`、`allow-downloads`**）中以 `srcdoc` 渲染；Braid 在 `<head>` 最前强制注入不可绕过的 CSP `<meta>`（`default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; connect-src 'none'; worker-src 'none'; frame-src 'none'; object-src 'none'; media-src 'none'; font-src 'none'; form-action 'none'; base-uri 'none'`）与 `pointer-events: none`、`referrerPolicy="no-referrer"`、`tabIndex={-1}`。
   - 单向只读桥接：宿主仅通过 `postMessage` 单向推送非敏感视觉状态（`theme`、语义调色 token、`speed`/`intensity`/`fpsCap`、`paused`/`reducedMotion`/`focused`、整数 `runningCount`、节流归一化 `pointer`、`viewport`），绝不泄露工作区路径/会话标题/凭据，也不信任或执行来自沙箱的任何指令；安全模式（`BRAID_SAFE_SKIN=1`）下完全禁载。
 - **影响范围**：`braid-protocol` / `@braid/protocol-ts`、`braid-core/src/{skin_sandbox.rs,skins.rs}`、`apps/desktop/src/features/skins/{scene-sandbox.ts,SkinSandboxBackdrop.tsx,SkinDynamicBackdrop.tsx,runtime.ts,presets.ts,SkinStudioDialog.tsx,SkinsSection.tsx,skins.css}`、`apps/desktop/src/lib/ipc/mock.ts`、`apps/desktop/src/stores/skins.ts`、`apps/desktop/src/i18n/{zh-CN,en}.ts` 与 [skin-effects-guide.md](../../docs/skin-effects-guide.md)。均为向后兼容追加。
+
+## v1.66 · 2026-12-29 · WP-154 Braid Bots v0.9.0 核心领域契约、限额与 12 个桌面 IPC 命令（兼容追加）
+
+依据 `02-architecture.md` 第 10 节流程与 [07-bots-design.md](../07-bots-design.md) §2–§6，新增独立协议模块 `crates/braid-protocol/src/bots.rs` 与生成物 `packages/protocol-ts/src/generated/**`（含同步常量 `botConstants.ts`），冻结 Braid Bots v0.9.0 的全部领域模型、状态机枚举、结构化原因码、UTF-8 字节与执行限额常量、共享 Fixtures 与 12 个桌面 IPC 命令。本变更纯向后兼容追加，不修改既有 `Task`、`TaskEvent`、`Settings`、`Workflow` 或 `braid-server` 远控网关线协议。
+
+- **动机**：让存储层（WP-155）、记忆与计划校验层（WP-156）、工作区前端（WP-157）、托管 Task 执行层（WP-158）、核心调度与 Tauri 命令注册层（WP-159）以及壳层/待办聚合层（WP-160）从同一份冻结契约、TypeScript 绑定、固定样例与可重置内存 Mock 起步。
+- **冻结常量（Rust `braid_protocol::BOT_*` 与 TS `BOT_LIMITS` / `BOT_PLAN_SCHEMA_VERSION` / `BOT_EMPTY_MEMORY_REVISION`）**：
+  - 规模与配额：`maxWorkers` 默认 `3` / 上限 `4`；`maxParallel` 默认 `2` / 上限 `4`（且 `<= maxWorkers`）；`timeoutMinutes` 默认 `30`（`1..=240`）；`dailySteps` 默认 `20`（`1..=200`）；`dailyTokens` 可空（设置时 `>= 1`）；单 Bot `workers` 白名单最多 `16` 项；计划协议版本 `BOT_PLAN_SCHEMA_VERSION = 1`。
+  - UTF-8 字节上限：记忆 `16 KiB`（`16384`）、计划 JSON 输入 `32 KiB`（`32768`）、单项提示 `4 KiB`（`4096`）、委托目标 `8 KiB`（`8192`）、步骤摘要 `2 KiB`（`2048`）、名称 `128 B`、职责 `2 KiB`、规则 `8 KiB`、目标键 `64 B`、计划项标题 `256 B`、幂等键 `requestId` `128 B`、错误说明 `2 KiB`。
+  - 分页与空记忆修订号：`bot_run_list` 默认 `20` 条、上限 `100` 条（按 `(createdAt DESC, id DESC)` 游标分页）；空/缺失 `MEMORY.md` 统一修订号为 SHA-256 空串摘要 `e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855`。
+- **新增类型别名与 DTO（`crates/braid-protocol/src/bots.rs` → `@braid/protocol-ts`）**：
+  - 标识别名：`BotId`、`BotRunId`、`BotStepId`、`BotPlanItemId`（均为 ULID 字符串）。
+  - 枚举：`BotAvatar`、`BotRunMode`（`answer | plan`）、`BotRunStatus`（`planning | awaitingPlan | executing | cancelling | reconciling | review | accepted | partial | failed | cancelled | interrupted`）、`BotStepKind`（`coordinator | worker`）、`BotStepStatus`（`reserved | preparing | running | waitingApproval | waitingQuestion | cancelling | reconciling | completed | incomplete | failed | cancelled | blocked | interrupted`）、`BotExecutionOutcome`（`succeeded | partial | failed | cancelled | interrupted`）、`BotUsageCompleteness`（`complete | partial | unknown`）、`BotVerificationStatus`（`unverified | passed | failed`）、`BotPendingKind`（`planConfirm | approval | question | reviewAccept | reconcile`）、`BotStopOutcome`（`cancelRequested | stopped | unverified`）、`BotReasonCode`、`BotAuditAction`。
+  - 领域与摘要 DTO：`BotTarget`、`BotLimits`、`BotProfile`、`BotMemory`、`BotDailyQuotaUsage`、`BotPendingAction`、`BotSummary`（轻量列表摘要，含 `currentRun`、待处理类型/数量、`memoryRevision`、当日用量与完整性、活动 `taskId`、`workspaceMissing`，绝不含记忆正文）、`BotPlanDraft` / `BotPlanDraftItem`（严格 `deny_unknown_fields` 原始协调器计划线格式）、`BotPlanItem`、`BotPlan`、`BotStep`、`BotUsageSummary`、`BotResultItem`、`BotResult`（区分执行结果、用量完整性、关联 Task/Diff 与验收证据状态，与 `BotRun.acceptedAt` 分离）、`BotRunSummary`、`BotRun`、`BotRunCursor`、`BotRunPage`、`BotStopItem`、`BotStopReport`、`BotAuditEntry`。
+  - 命令输入 DTO：`BotSaveInput`、`BotMemorySaveInput`、`BotRunStartInput`、`BotPlanConfirmItem`（严格 `deny_unknown_fields`）、`BotPlanConfirmInput`、`BotRunAcceptInput`。
+- **新增桌面 IPC Commands（真实 Rust 注册由 WP-159 完成，本包冻结签名、TS 客户端与内存 Mock）**：
+  - `bot_list(includeArchived?: boolean) -> BotSummary[]`（TS：`botList`）
+  - `bot_get(botId: BotId) -> BotProfile`（TS：`botGet`）
+  - `bot_save(input: BotSaveInput) -> BotProfile`（TS：`botSave`）
+  - `bot_memory_get(botId: BotId) -> BotMemory`（TS：`botMemoryGet`）
+  - `bot_memory_save(input: BotMemorySaveInput) -> BotMemory`（TS：`botMemorySave`）
+  - `bot_run_start(input: BotRunStartInput) -> BotRun`（TS：`botRunStart`）
+  - `bot_run_list(botId: BotId, cursor?: BotRunCursor | null, limit?: number | null) -> BotRunPage`（TS：`botRunList`）
+  - `bot_run_get(runId: BotRunId) -> BotRun`（TS：`botRunGet`）
+  - `bot_plan_confirm(input: BotPlanConfirmInput) -> BotRun`（TS：`botPlanConfirm`）
+  - `bot_run_cancel(runId: BotRunId) -> BotRun`（TS：`botRunCancel`）
+  - `bot_stop_all() -> BotStopReport`（TS：`botStopAll`）
+  - `bot_run_accept(input: BotRunAcceptInput) -> BotRun`（TS：`botRunAccept`）
+- **影响的工作包**：WP-154（协议、生成物、Fixtures、IPC 客户端与 Mock）、WP-155（存储与迁移）、WP-156（记忆与计划校验）、WP-157（工作区 UI）、WP-158（托管执行）、WP-159（核心调度与 Tauri 命令注册）、WP-160（导航与统一待办）、WP-161（联调验收）。均为向后兼容追加。

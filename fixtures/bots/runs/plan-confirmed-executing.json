@@ -1,0 +1,134 @@
+{
+  "id": "01JRUN00000000000000000003",
+  "botId": "01JBOT00000000000000000001",
+  "requestId": "01JREQ00000000000000000003",
+  "revision": 3,
+  "mode": "plan",
+  "goal": "拆分核对 WP-152 交接文档与测试覆盖，列出缺少的验收证据。",
+  "profileRevision": 2,
+  "memoryRevision": "b4c9a289323b21a01c3e940f150eb9b8c542587f1abfd8f0e1cc1ffc5e475514",
+  "workspaceId": "ws-braid",
+  "baseCommit": "6d4c219a1b2c3d4e5f6a7b8c9d0e1f2a3b4c5d6e",
+  "baseBranch": "main",
+  "status": "executing",
+  "plan": {
+    "version": 1,
+    "items": [
+      {
+        "id": "01JPLN00000000000000000011",
+        "title": "核对任务卡（已修订）",
+        "targetKey": "reviewer",
+        "prompt": "逐条列出缺少的验收证据，并核对是否触碰 STATUS.md。",
+        "resolvedTarget": {
+          "key": "reviewer",
+          "label": "任务卡核对",
+          "provider": "codex",
+          "model": "gpt-5.3-codex",
+          "effort": "high"
+        }
+      },
+      {
+        "id": "01JPLN00000000000000000012",
+        "title": "核对测试",
+        "targetKey": "tester",
+        "prompt": "检查测试覆盖与命令输出，列出未验证场景。",
+        "resolvedTarget": {
+          "key": "tester",
+          "label": "测试覆盖核对",
+          "provider": "mock",
+          "model": "mock-fast",
+          "effort": "medium"
+        }
+      }
+    ],
+    "confirmedDigest": "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08",
+    "confirmedAt": 1796365210000
+  },
+  "steps": [
+    {
+      "id": "01JSTP00000000000000000010",
+      "runId": "01JRUN00000000000000000003",
+      "kind": "coordinator",
+      "ordinal": 0,
+      "title": "交接检查员 · 生成计划",
+      "target": {
+        "key": "coordinator",
+        "label": "协调 Agent",
+        "provider": "agy",
+        "model": "gemini-4-neon",
+        "effort": "high"
+      },
+      "taskId": "task-bot-fixture-exec-0",
+      "turnId": "turn-bot-fixture-exec-0",
+      "afterSeq": 5,
+      "status": "completed",
+      "stopReason": "endTurn",
+      "usage": {
+        "input": 1620,
+        "output": 210,
+        "cached": 400,
+        "reasoning": 90
+      },
+      "usageKnown": true,
+      "summary": "已生成两项计划并获用户确认。",
+      "taskMissing": false,
+      "worktreePath": "D:\\worktrees\\Braid-bot\\run-01JRUN0003-coord",
+      "worktreeBranch": "braid/bot-01JRUN0003-coord",
+      "billingDay": "2026-12-29",
+      "startedAt": 1796365200000,
+      "finishedAt": 1796365208000
+    },
+    {
+      "id": "01JSTP00000000000000000011",
+      "runId": "01JRUN00000000000000000003",
+      "kind": "worker",
+      "ordinal": 1,
+      "planItemId": "01JPLN00000000000000000011",
+      "title": "核对任务卡（已修订）",
+      "target": {
+        "key": "reviewer",
+        "label": "任务卡核对",
+        "provider": "codex",
+        "model": "gpt-5.3-codex",
+        "effort": "high"
+      },
+      "taskId": "task-bot-fixture-exec-1",
+      "turnId": "turn-bot-fixture-exec-1",
+      "afterSeq": 3,
+      "status": "running",
+      "usageKnown": false,
+      "taskMissing": false,
+      "worktreePath": "D:\\worktrees\\Braid-bot\\run-01JRUN0003-w1",
+      "worktreeBranch": "braid/bot-01JRUN0003-w1",
+      "billingDay": "2026-12-29",
+      "startedAt": 1796365211000
+    },
+    {
+      "id": "01JSTP00000000000000000012",
+      "runId": "01JRUN00000000000000000003",
+      "kind": "worker",
+      "ordinal": 2,
+      "planItemId": "01JPLN00000000000000000012",
+      "title": "核对测试",
+      "target": {
+        "key": "tester",
+        "label": "测试覆盖核对",
+        "provider": "mock",
+        "model": "mock-fast",
+        "effort": "medium"
+      },
+      "taskId": "task-bot-fixture-exec-2",
+      "turnId": "turn-bot-fixture-exec-2",
+      "afterSeq": 1,
+      "status": "running",
+      "usageKnown": false,
+      "taskMissing": false,
+      "worktreePath": "D:\\worktrees\\Braid-bot\\run-01JRUN0003-w2",
+      "worktreeBranch": "braid/bot-01JRUN0003-w2",
+      "billingDay": "2026-12-29",
+      "startedAt": 1796365211500
+    }
+  ],
+  "createdAt": 1796365200000,
+  "updatedAt": 1796365211500
+}

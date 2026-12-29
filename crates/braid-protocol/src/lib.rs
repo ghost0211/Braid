@@ -1,5 +1,6 @@
 //! Shared Braid domain types and their IPC representation.
 
+mod bots;
 mod capabilities;
 mod cli_resume;
 mod compare_verify;
@@ -18,6 +19,7 @@ mod telemetry;
 mod voice;
 mod workflow;
 
+pub use bots::*;
 pub use capabilities::*;
 pub use cli_resume::*;
 pub use compare_verify::*;
