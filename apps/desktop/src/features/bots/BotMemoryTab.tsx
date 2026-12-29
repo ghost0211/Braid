@@ -61,6 +61,9 @@ export function BotMemoryTab({
   const hasConflict = useBotsStore((state) =>
     Boolean(state.memoryConflictByBot[profile.id]),
   );
+  const memoryConflictServerLoaded = useBotsStore((state) =>
+    Boolean(state.memoryConflictServerLoadedByBot[profile.id]),
+  );
   const memoryStale = useBotsStore((state) =>
     Boolean(state.memoryStaleByBot[profile.id]),
   );
@@ -82,6 +85,20 @@ export function BotMemoryTab({
     setReloadedForConflict(false);
     void loadMemory(profile.id).catch(() => undefined);
   }, [profile.id, loadMemory]);
+
+  // If the disk revision moves again while viewing a previously loaded preview,
+  // clear the local preview flag so the user must reload the newest revision first.
+  useEffect(() => {
+    if (memoryStale) {
+      setReloadedForConflict(false);
+    }
+  }, [memoryStale]);
+
+  const hasLatestServerPreview = Boolean(
+    memory &&
+      !memoryStale &&
+      (reloadedForConflict || memoryConflictServerLoaded),
+  );
 
   const hasActiveRun = Boolean(
     summary?.currentRun && isBotRunActiveStatus(summary.currentRun.status),
@@ -108,7 +125,7 @@ export function BotMemoryTab({
   const hostLabel = formatHostLabel(profile.sshHostId, t);
 
   async function handleSave() {
-    if (lockReason || saving || overLimit) return;
+    if (lockReason || saving || overLimit || hasConflict) return;
     try {
       await saveMemory(profile.id, effectiveDraft);
       setReloadedForConflict(false);
@@ -118,8 +135,33 @@ export function BotMemoryTab({
     }
   }
 
+  async function handleOverwriteConflict() {
+    if (
+      lockReason ||
+      saving ||
+      overLimit ||
+      !memory ||
+      !hasLatestServerPreview
+    ) {
+      return;
+    }
+    try {
+      await saveMemory(profile.id, effectiveDraft, memory.revision, {
+        allowOverwriteConflict: true,
+      });
+      setReloadedForConflict(false);
+      toast(t("bots.memory.savedToast"));
+    } catch {
+      if (
+        !useBotsStore.getState().memoryConflictServerLoadedByBot[profile.id]
+      ) {
+        setReloadedForConflict(false);
+      }
+    }
+  }
+
   async function handleConfirmClear() {
-    if (lockReason || saving) return;
+    if (lockReason || saving || hasConflict) return;
     try {
       await saveMemory(profile.id, "");
       setClearDialogOpen(false);
@@ -282,27 +324,40 @@ export function BotMemoryTab({
         )}
 
         {hasConflict && (
-          <div className="bots-conflict-panel" role="alert">
+          <div
+            className="bots-conflict-panel"
+            data-testid="bot-memory-conflict-panel"
+            role="alert"
+          >
             <div className="bots-conflict-head">
               <AlertTriangle size={15} aria-hidden="true" />
               <strong>{t("bots.memory.conflictTitle")}</strong>
             </div>
-            <p className="bots-field-hint">{t("bots.memory.conflictDesc")}</p>
+            <p className="bots-field-hint">
+              {hasLatestServerPreview
+                ? t("bots.memory.conflictDescReady")
+                : t("bots.memory.conflictDesc")}
+            </p>
             <div className="bots-conflict-actions">
               <Button
                 type="button"
                 variant="default"
-                disabled={loading}
+                disabled={loading || saving}
                 onClick={() => void handleReloadKeepDraft()}
               >
-                <RefreshCw size={12} aria-hidden="true" />
+                <RefreshCw
+                  size={12}
+                  className={loading ? "bots-spin-icon" : undefined}
+                  aria-hidden="true"
+                />
                 <span>{t("bots.memory.conflictReloadKeepDraft")}</span>
               </Button>
-              {reloadedForConflict && (
+              {hasLatestServerPreview && (
                 <>
                   <Button
                     type="button"
                     variant="ghost"
+                    disabled={loading || saving}
                     onClick={() => {
                       discardMemoryDraft(profile.id);
                       setReloadedForConflict(false);
@@ -313,16 +368,21 @@ export function BotMemoryTab({
                   <Button
                     type="button"
                     variant="primary"
-                    disabled={saving || overLimit || Boolean(lockReason)}
-                    onClick={() => void handleSave()}
+                    disabled={
+                      loading || saving || overLimit || Boolean(lockReason)
+                    }
+                    onClick={() => void handleOverwriteConflict()}
                   >
                     {t("bots.memory.conflictKeepDraft")}
                   </Button>
                 </>
               )}
             </div>
-            {reloadedForConflict && memory && (
-              <div className="bots-conflict-server-preview">
+            {hasLatestServerPreview && memory && (
+              <div
+                className="bots-conflict-server-preview"
+                data-testid="bot-memory-conflict-server-preview"
+              >
                 <p className="bots-field-label">
                   {t("bots.memory.conflictServerHeading", {
                     revision: memory.revision.slice(0, 12),
@@ -387,6 +447,7 @@ export function BotMemoryTab({
               disabled={
                 loading ||
                 saving ||
+                hasConflict ||
                 Boolean(lockReason) ||
                 ((memory?.byteLen ?? 0) === 0 && effectiveDraft.length === 0)
               }
@@ -397,7 +458,7 @@ export function BotMemoryTab({
             </Button>
           </div>
           <div className="bots-memory-actions-right">
-            {hasUnsavedChanges && (
+            {hasUnsavedChanges && !hasConflict && (
               <Button
                 type="button"
                 variant="ghost"
@@ -414,8 +475,9 @@ export function BotMemoryTab({
                 loading ||
                 saving ||
                 overLimit ||
+                hasConflict ||
                 Boolean(lockReason) ||
-                (!hasUnsavedChanges && !hasConflict)
+                !hasUnsavedChanges
               }
               onClick={() => void handleSave()}
             >
@@ -454,7 +516,7 @@ export function BotMemoryTab({
               <Button
                 type="button"
                 variant="danger"
-                disabled={saving}
+                disabled={saving || hasConflict}
                 onClick={() => void handleConfirmClear()}
               >
                 {saving

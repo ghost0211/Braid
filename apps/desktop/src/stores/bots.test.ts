@@ -414,7 +414,7 @@ describe("useBotsStore", () => {
     expect(memSaveSpy).toHaveBeenCalledTimes(0);
 
     // External edit creates a conflict -> user draft must be preserved!
-    await mock.botMemorySave({
+    const ext = await mock.botMemorySave({
       botId: bot.id,
       markdown: "External edit on disk",
       expectedRevision: loaded?.revision as string,
@@ -426,11 +426,17 @@ describe("useBotsStore", () => {
     ).rejects.toMatchObject({ code: "conflict" });
 
     expect(useBotsStore.getState().memoryConflictByBot[bot.id]).toBe(true);
+    expect(
+      useBotsStore.getState().memoryConflictServerLoadedByBot[bot.id],
+    ).toBe(false);
+    expect(useBotsStore.getState().memoryBaseRevisionByBot[bot.id]).toBe(
+      loaded?.revision,
+    );
     expect(useBotsStore.getState().memoryDraftByBot[bot.id]).toBe(
       "My local conflict draft",
     );
 
-    // Reload latest while preserving draft -> updates base revision, keeps user draft.
+    // Reload latest while preserving draft -> loads server preview, keeps original base revision & user draft.
     const reloaded = await useBotsStore
       .getState()
       .loadMemory(bot.id, { preserveDraft: true });
@@ -438,13 +444,38 @@ describe("useBotsStore", () => {
     expect(useBotsStore.getState().memoryDraftByBot[bot.id]).toBe(
       "My local conflict draft",
     );
+    expect(useBotsStore.getState().memoryBaseRevisionByBot[bot.id]).toBe(
+      loaded?.revision,
+    );
+    expect(
+      useBotsStore.getState().memoryConflictServerLoadedByBot[bot.id],
+    ).toBe(true);
 
-    // Saving now uses the refreshed revision and succeeds.
+    // Ordinary saveMemory without explicit overwrite confirmation MUST remain blocked!
+    await expect(
+      useBotsStore.getState().saveMemory(bot.id, "Merged draft"),
+    ).rejects.toMatchObject({
+      code: "conflict",
+      reasonCode: "memoryConflict",
+    });
+    expect((await mock.botMemoryGet(bot.id)).markdown).toBe(
+      "External edit on disk",
+    );
+
+    // Explicit overwrite confirmation uses the refreshed revision and succeeds.
     const saved = await useBotsStore
       .getState()
-      .saveMemory(bot.id, "Merged draft");
+      .saveMemory(bot.id, "Merged draft", ext.revision, {
+        allowOverwriteConflict: true,
+      });
     expect(saved.markdown).toBe("Merged draft");
     expect(useBotsStore.getState().memoryConflictByBot[bot.id]).toBe(false);
+    expect(
+      useBotsStore.getState().memoryConflictServerLoadedByBot[bot.id],
+    ).toBe(false);
+    expect(useBotsStore.getState().memoryBaseRevisionByBot[bot.id]).toBe(
+      saved.revision,
+    );
 
     // Pagination check: create 3 runs and page with limit=2.
     await useBotsStore.getState().startRun(bot.id, "answer", "Run 1");
@@ -952,10 +983,22 @@ describe("useBotsStore", () => {
       "my unsaved local draft",
     );
 
-    // 4. saveMemory immediately syncs both profilesById and summaries memoryRevision.
+    // 4. Ordinary saveMemory is blocked while unresolved conflict exists; explicit overwrite syncs profilesById and summaries memoryRevision.
+    await expect(
+      useBotsStore.getState().saveMemory(botB.id, "saved merged memory"),
+    ).rejects.toMatchObject({
+      code: "conflict",
+      reasonCode: "memoryConflict",
+    });
+    expect((await mock.botMemoryGet(botB.id)).markdown).toBe(
+      "changed externally v2",
+    );
+
     const savedMem = await useBotsStore
       .getState()
-      .saveMemory(botB.id, "saved merged memory");
+      .saveMemory(botB.id, "saved merged memory", extB2.revision, {
+        allowOverwriteConflict: true,
+      });
     expect(useBotsStore.getState().profilesById[botB.id]?.memoryRevision).toBe(
       savedMem.revision,
     );
@@ -963,5 +1006,201 @@ describe("useBotsStore", () => {
       useBotsStore.getState().summaries.find((s) => s.id === botB.id)
         ?.memoryRevision,
     ).toBe(savedMem.revision);
+  });
+
+  test("WP-169 P1-04: blocks ordinary saveMemory on external conflict, tracks baseRevision & serverLoaded preview, and requires explicit resolution", async () => {
+    let clock = 1_800_000_000_000;
+    const mock = createMockApi({
+      bots: { now: () => (clock += 1_000), seedDefault: false },
+    });
+    const bot = await mock.botSave(makeBotInput({ name: "Guard Bot" }));
+    const unopenedBot = await mock.botSave(
+      makeBotInput({ name: "Unopened Guard Bot" }),
+    );
+    const memGetSpy = vi.spyOn(mock, "botMemoryGet");
+    const memSaveSpy = vi.spyOn(mock, "botMemorySave");
+
+    useBotsStore.getState().setApi(mock);
+    await useBotsStore.getState().loadSummaries();
+
+    // Seed V2 on disk, open Memory tab -> baseRevision = V2.
+    const v2 = await mock.botMemorySave({
+      botId: bot.id,
+      expectedRevision: bot.memoryRevision,
+      markdown: "disk v2",
+    });
+    memSaveSpy.mockClear();
+
+    await useBotsStore.getState().loadMemory(bot.id);
+    expect(useBotsStore.getState().memoryBaseRevisionByBot[bot.id]).toBe(
+      v2.revision,
+    );
+    expect(useBotsStore.getState().memoryConflictByBot[bot.id]).toBe(false);
+    expect(
+      useBotsStore.getState().memoryConflictServerLoadedByBot[bot.id],
+    ).toBe(false);
+
+    // User edits unsaved draft based on V2, then external actor updates disk to V3.
+    useBotsStore.getState().setMemoryDraft(bot.id, "unsaved draft from v2");
+    const v3 = await mock.botMemorySave({
+      botId: bot.id,
+      expectedRevision: v2.revision,
+      markdown: "external disk v3",
+    });
+    memSaveSpy.mockClear();
+
+    // Chat conflict refresh invokes loadMemory(bot.id) -> V3 is pulled locally, draft & old baseRevision (V2) preserved!
+    await useBotsStore.getState().loadMemory(bot.id);
+    expect(useBotsStore.getState().memoryByBot[bot.id]?.revision).toBe(
+      v3.revision,
+    );
+    expect(useBotsStore.getState().memoryBaseRevisionByBot[bot.id]).toBe(
+      v2.revision,
+    );
+    expect(useBotsStore.getState().memoryDraftByBot[bot.id]).toBe(
+      "unsaved draft from v2",
+    );
+    expect(useBotsStore.getState().memoryConflictByBot[bot.id]).toBe(true);
+    expect(
+      useBotsStore.getState().memoryConflictServerLoadedByBot[bot.id],
+    ).toBe(true);
+
+    // Ordinary saveMemory (with or without passing v3.revision) MUST be rejected with ZERO botMemorySave calls!
+    await expect(
+      useBotsStore.getState().saveMemory(bot.id, "unsaved draft from v2"),
+    ).rejects.toMatchObject({
+      code: "conflict",
+      reasonCode: "memoryConflict",
+    });
+    await expect(
+      useBotsStore
+        .getState()
+        .saveMemory(bot.id, "unsaved draft from v2", v3.revision),
+    ).rejects.toMatchObject({
+      code: "conflict",
+      reasonCode: "memoryConflict",
+    });
+    expect(memSaveSpy).toHaveBeenCalledTimes(0);
+    expect((await mock.botMemoryGet(bot.id)).markdown).toBe("external disk v3");
+
+    // Adopting latest version via discardMemoryDraft clears conflict and aligns baseRevision to V3.
+    useBotsStore.getState().discardMemoryDraft(bot.id);
+    expect(useBotsStore.getState().memoryDraftByBot[bot.id]).toBe(
+      "external disk v3",
+    );
+    expect(useBotsStore.getState().memoryBaseRevisionByBot[bot.id]).toBe(
+      v3.revision,
+    );
+    expect(useBotsStore.getState().memoryConflictByBot[bot.id]).toBe(false);
+    expect(
+      useBotsStore.getState().memoryConflictServerLoadedByBot[bot.id],
+    ).toBe(false);
+    expect(useBotsStore.getState().memoryStaleByBot[bot.id]).toBe(false);
+    expect(useBotsStore.getState().memoryErrorByBot[bot.id]).toBeNull();
+
+    // Direct save collision flow: edit on V3 -> external edit to V4 -> ordinary save fails -> serverLoaded is false!
+    useBotsStore.getState().setMemoryDraft(bot.id, "collision draft from v3");
+    const v4 = await mock.botMemorySave({
+      botId: bot.id,
+      expectedRevision: v3.revision,
+      markdown: "external disk v4",
+    });
+    memSaveSpy.mockClear();
+
+    await expect(
+      useBotsStore.getState().saveMemory(bot.id, "collision draft from v3"),
+    ).rejects.toMatchObject({ code: "conflict" });
+    expect(memSaveSpy).toHaveBeenCalledTimes(1);
+    expect(useBotsStore.getState().memoryConflictByBot[bot.id]).toBe(true);
+    expect(
+      useBotsStore.getState().memoryConflictServerLoadedByBot[bot.id],
+    ).toBe(false);
+    expect(useBotsStore.getState().memoryBaseRevisionByBot[bot.id]).toBe(
+      v3.revision,
+    );
+
+    // Even passing allowOverwriteConflict BEFORE loading V4 MUST be rejected without hitting disk!
+    memSaveSpy.mockClear();
+    await expect(
+      useBotsStore
+        .getState()
+        .saveMemory(bot.id, "collision draft from v3", v4.revision, {
+          allowOverwriteConflict: true,
+        }),
+    ).rejects.toMatchObject({
+      code: "conflict",
+      reasonCode: "memoryConflict",
+    });
+    expect(memSaveSpy).toHaveBeenCalledTimes(0);
+
+    // Load V4 while preserving draft -> serverLoaded flips to true, baseRevision remains V3.
+    await useBotsStore.getState().loadMemory(bot.id, { preserveDraft: true });
+    expect(
+      useBotsStore.getState().memoryConflictServerLoadedByBot[bot.id],
+    ).toBe(true);
+    expect(useBotsStore.getState().memoryBaseRevisionByBot[bot.id]).toBe(
+      v3.revision,
+    );
+
+    // If disk changes AGAIN (V4 -> V5) and summaries refresh detects it, stale preview flips serverLoaded back to false!
+    const v5 = await mock.botMemorySave({
+      botId: bot.id,
+      expectedRevision: v4.revision,
+      markdown: "external disk v5",
+    });
+    await useBotsStore.getState().refreshSummaries();
+    expect(useBotsStore.getState().memoryStaleByBot[bot.id]).toBe(true);
+    expect(
+      useBotsStore.getState().memoryConflictServerLoadedByBot[bot.id],
+    ).toBe(false);
+
+    memSaveSpy.mockClear();
+    await expect(
+      useBotsStore
+        .getState()
+        .saveMemory(bot.id, "collision draft from v3", v4.revision, {
+          allowOverwriteConflict: true,
+        }),
+    ).rejects.toMatchObject({
+      code: "conflict",
+      reasonCode: "memoryConflict",
+    });
+    expect(memSaveSpy).toHaveBeenCalledTimes(0);
+
+    // Reload V5 keeping draft -> explicit overwrite now succeeds cleanly!
+    await useBotsStore.getState().loadMemory(bot.id, { preserveDraft: true });
+    expect(
+      useBotsStore.getState().memoryConflictServerLoadedByBot[bot.id],
+    ).toBe(true);
+    const savedV6 = await useBotsStore
+      .getState()
+      .saveMemory(bot.id, "collision draft from v3", v5.revision, {
+        allowOverwriteConflict: true,
+      });
+    expect(savedV6.markdown).toBe("collision draft from v3");
+    expect(useBotsStore.getState().memoryBaseRevisionByBot[bot.id]).toBe(
+      savedV6.revision,
+    );
+    expect(useBotsStore.getState().memoryConflictByBot[bot.id]).toBe(false);
+    expect(
+      useBotsStore.getState().memoryConflictServerLoadedByBot[bot.id],
+    ).toBe(false);
+
+    // Unopened bot invariant: external edit + loadBotDetail + refreshSummaries triggers 0 botMemoryGet for unopenedBot.
+    const callsForUnopenedBefore = memGetSpy.mock.calls.filter(
+      (c) => c[0] === unopenedBot.id,
+    ).length;
+    await mock.botMemorySave({
+      botId: unopenedBot.id,
+      expectedRevision: unopenedBot.memoryRevision,
+      markdown: "external for unopened",
+    });
+    await useBotsStore.getState().loadBotDetail(unopenedBot.id);
+    await useBotsStore.getState().refreshSummaries();
+    const callsForUnopenedAfter = memGetSpy.mock.calls.filter(
+      (c) => c[0] === unopenedBot.id,
+    ).length;
+    expect(callsForUnopenedBefore).toBe(0);
+    expect(callsForUnopenedAfter).toBe(0);
   });
 });

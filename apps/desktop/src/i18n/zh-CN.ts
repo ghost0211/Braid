@@ -4960,7 +4960,9 @@ export const zhCN = {
   "bots.memory.clearDialogConfirm": "确认清空",
   "bots.memory.conflictTitle": "检测到记忆外部修改冲突（已保留你的草稿）",
   "bots.memory.conflictDesc":
-    "在你编辑期间，记忆文件版本已更新。你的草稿已完整保留，可先加载最新版本核对后再合并保存。",
+    "在你编辑期间，记忆文件版本已更新。你的草稿已完整保留；解决冲突前普通保存与清空已禁用，请先加载最新版本核对后再显式决定。",
+  "bots.memory.conflictDescReady":
+    "磁盘最新版本已加载到下方预览区，你的草稿完整保留。解决冲突前普通保存与清空已禁用，请核对后选择采用最新版本，或保留当前草稿并覆盖保存。",
   "bots.memory.conflictReloadKeepDraft": "加载最新版本（保留当前草稿）",
   "bots.memory.conflictServerHeading": "磁盘最新已保存内容（版本 {revision}）",
   "bots.memory.conflictUseServer": "采用最新版本替换草稿",

@@ -5201,7 +5201,9 @@ export const en: Record<MessageKey, string> = {
   "bots.memory.conflictTitle":
     "External Memory Edit Conflict (Your Draft Is Preserved)",
   "bots.memory.conflictDesc":
-    "The memory file changed since you loaded it. Your draft is preserved—reload the latest saved version to compare before saving.",
+    "The memory file changed while you were editing. Your draft is preserved; regular save and clear are disabled until you load the latest version and choose how to resolve the conflict.",
+  "bots.memory.conflictDescReady":
+    "The latest version from disk is shown below while your draft remains preserved. Regular save and clear stay disabled until you replace your draft with the latest version or explicitly save your draft over it.",
   "bots.memory.conflictReloadKeepDraft": "Load Latest (Keep My Draft)",
   "bots.memory.conflictServerHeading":
     "Latest saved content on disk (rev {revision})",

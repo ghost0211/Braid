@@ -1597,4 +1597,372 @@ describe("WP-157 BotsView workspace, workflows, edge states, i18n, and accessibi
       await screen.findByText("检测到记忆外部修改冲突（已保留你的草稿）"),
     ).toBeTruthy();
   });
+
+  test("WP-169 P1-04 (scenario 1): chat refresh conflict immediately shows latest disk preview & explicit resolution buttons, disables regular save/clear, blocks store saveMemory, and supports both adopt-latest and explicit overwrite", async () => {
+    let clock = 1_800_000_000_000;
+    const mock = createMockApi({
+      bots: { now: () => (clock += 1_000), seedDefault: false },
+    });
+    const workspaces = await mock.workspaceList();
+    const providers = await mock.providerList();
+    const bot = await mock.botSave({
+      id: null,
+      expectedRevision: null,
+      name: "Memory Guard Bot",
+      avatar: "shield",
+      purpose: "Verify P1-04 memory conflict overwrite protection",
+      rules: "",
+      workspaceId: "ws-braid",
+      coordinator: { key: "coordinator", provider: "agy" },
+      workers: [],
+      limits: {
+        maxWorkers: 2,
+        maxParallel: 1,
+        timeoutMinutes: 15,
+        dailySteps: 50,
+        dailyTokens: null,
+      },
+      enabled: true,
+      archived: false,
+    });
+
+    const ext2 = await mock.botMemorySave({
+      botId: bot.id,
+      expectedRevision: bot.memoryRevision,
+      markdown: "changed externally v2",
+    });
+
+    useBotsStore.getState().setApi(mock);
+
+    const { container } = render(
+      <MountedBotsWorkspace
+        initialBotId={bot.id}
+        workspaces={workspaces}
+        providers={providers}
+        onOpenTask={() => undefined}
+      />,
+    );
+
+    await screen.findByRole("heading", { level: 1, name: "Memory Guard Bot" });
+
+    // 1. Open Memory tab on V2, edit unsaved draft, return to Chat tab.
+    const memoryTab = screen.getByRole("tab", { name: "记忆" });
+    const chatTab = screen.getByRole("tab", { name: "聊天" });
+    fireEvent.mouseDown(memoryTab);
+    fireEvent.click(memoryTab);
+    const memEditor = (await screen.findByLabelText(
+      "Markdown 记忆正文",
+    )) as HTMLTextAreaElement;
+    await waitFor(() => {
+      expect(memEditor.value).toBe("changed externally v2");
+    });
+    fireEvent.change(memEditor, {
+      target: { value: "绝不可丢失的未保存记忆草稿" },
+    });
+
+    fireEvent.mouseDown(chatTab);
+    fireEvent.click(chatTab);
+    await screen.findByLabelText("委托目标");
+
+    // 2. External modification advances disk to V3; Chat conflict refresh loads V3 while keeping V2 draft.
+    const ext3 = await mock.botMemorySave({
+      botId: bot.id,
+      expectedRevision: ext2.revision,
+      markdown: "changed externally v3",
+    });
+
+    fireEvent.change(screen.getByLabelText("委托目标"), {
+      target: { value: "触发聊天页刷新并产生记忆冲突" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "发起委托" }));
+    fireEvent.click(
+      await screen.findByRole("button", { name: "刷新配置与记忆" }),
+    );
+    await waitFor(() => {
+      expect(
+        screen.queryByRole("button", { name: "刷新配置与记忆" }),
+      ).toBeNull();
+    });
+
+    // 3. Return to Memory tab -> conflict panel, V3 preview, and explicit resolution buttons are immediately visible!
+    fireEvent.mouseDown(memoryTab);
+    fireEvent.click(memoryTab);
+    const memEditorAfter = (await screen.findByLabelText(
+      "Markdown 记忆正文",
+    )) as HTMLTextAreaElement;
+    await waitFor(() => {
+      expect(useBotsStore.getState().memoryLoadingByBot[bot.id]).toBe(false);
+    });
+    expect(memEditorAfter.value).toBe("绝不可丢失的未保存记忆草稿");
+
+    const conflictPanel = await screen.findByTestId(
+      "bot-memory-conflict-panel",
+    );
+    expect(conflictPanel.textContent).toContain(
+      "检测到记忆外部修改冲突（已保留你的草稿）",
+    );
+    const serverPreview = await screen.findByTestId(
+      "bot-memory-conflict-server-preview",
+    );
+    expect(serverPreview.textContent).toContain("changed externally v3");
+
+    const useServerBtn = within(conflictPanel).getByRole("button", {
+      name: "采用最新版本替换草稿",
+    }) as HTMLButtonElement;
+    const overwriteBtn = within(conflictPanel).getByRole("button", {
+      name: "保留当前草稿并覆盖保存",
+    }) as HTMLButtonElement;
+    expect(useServerBtn.disabled).toBe(false);
+    expect(overwriteBtn.disabled).toBe(false);
+
+    // Ordinary Save and Clear buttons MUST both be disabled while conflict is unresolved!
+    const regularSaveBtn = screen.getByRole("button", {
+      name: "保存记忆",
+    }) as HTMLButtonElement;
+    const clearBtn = screen.getByRole("button", {
+      name: "清空记忆",
+    }) as HTMLButtonElement;
+    expect(regularSaveBtn.disabled).toBe(true);
+    expect(clearBtn.disabled).toBe(true);
+    assertAllIconButtonsAccessible(container);
+
+    // Clicking disabled ordinary Save does nothing, and direct store saveMemory without allowOverwriteConflict is rejected!
+    await act(async () => {
+      fireEvent.click(regularSaveBtn);
+    });
+    await expect(
+      useBotsStore.getState().saveMemory(bot.id, "绝不可丢失的未保存记忆草稿"),
+    ).rejects.toMatchObject({
+      code: "conflict",
+      reasonCode: "memoryConflict",
+    });
+    expect((await mock.botMemoryGet(bot.id)).markdown).toBe(ext3.markdown);
+    expect(useBotsStore.getState().memoryBaseRevisionByBot[bot.id]).toBe(
+      ext2.revision,
+    );
+
+    // 4. Resolution A: click "采用最新版本替换草稿" -> restores V3 and clears conflict!
+    fireEvent.click(useServerBtn);
+    await waitFor(() => {
+      expect(screen.queryByTestId("bot-memory-conflict-panel")).toBeNull();
+    });
+    expect(memEditorAfter.value).toBe("changed externally v3");
+    expect((await mock.botMemoryGet(bot.id)).markdown).toBe(ext3.markdown);
+    expect(useBotsStore.getState().memoryConflictByBot[bot.id]).toBe(false);
+    expect(useBotsStore.getState().memoryBaseRevisionByBot[bot.id]).toBe(
+      ext3.revision,
+    );
+
+    // 5. Resolution B: create another conflict (V3 -> V4) via Chat refresh, then explicitly overwrite with draft!
+    fireEvent.change(memEditorAfter, {
+      target: { value: "合并后的显式覆盖草稿" },
+    });
+    fireEvent.mouseDown(chatTab);
+    fireEvent.click(chatTab);
+    await screen.findByLabelText("委托目标");
+
+    await mock.botMemorySave({
+      botId: bot.id,
+      expectedRevision: ext3.revision,
+      markdown: "changed externally v4",
+    });
+
+    fireEvent.change(screen.getByLabelText("委托目标"), {
+      target: { value: "第二次冲突测试显式覆盖" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "发起委托" }));
+    fireEvent.click(
+      await screen.findByRole("button", { name: "刷新配置与记忆" }),
+    );
+    await waitFor(() => {
+      expect(
+        screen.queryByRole("button", { name: "刷新配置与记忆" }),
+      ).toBeNull();
+    });
+
+    fireEvent.mouseDown(memoryTab);
+    fireEvent.click(memoryTab);
+    await screen.findByTestId("bot-memory-conflict-server-preview");
+    await waitFor(() => {
+      expect(useBotsStore.getState().memoryLoadingByBot[bot.id]).toBe(false);
+    });
+    expect(
+      screen.getByTestId("bot-memory-conflict-server-preview").textContent,
+    ).toContain("changed externally v4");
+    expect(
+      (screen.getByRole("button", { name: "保存记忆" }) as HTMLButtonElement)
+        .disabled,
+    ).toBe(true);
+    expect(
+      (screen.getByRole("button", { name: "清空记忆" }) as HTMLButtonElement)
+        .disabled,
+    ).toBe(true);
+
+    // Verify English locale renders conflict resolution UI cleanly before clicking overwrite.
+    await act(async () => {
+      await useSettingsStore.getState().setLocale("en");
+    });
+    const enOverwriteBtn = screen.getByRole("button", {
+      name: "Save My Draft Over Latest",
+    });
+    expect(
+      screen.getByRole("button", { name: "Replace Draft with Latest" }),
+    ).toBeTruthy();
+    expect(
+      (
+        screen.getByRole("button", {
+          name: "Save Memory",
+        }) as HTMLButtonElement
+      ).disabled,
+    ).toBe(true);
+
+    fireEvent.click(enOverwriteBtn);
+    await waitFor(() => {
+      expect(screen.queryByTestId("bot-memory-conflict-panel")).toBeNull();
+    });
+    expect((await mock.botMemoryGet(bot.id)).markdown).toBe(
+      "合并后的显式覆盖草稿",
+    );
+    expect(useBotsStore.getState().memoryConflictByBot[bot.id]).toBe(false);
+    expect(
+      useBotsStore.getState().memoryConflictServerLoadedByBot[bot.id],
+    ).toBe(false);
+  });
+
+  test("WP-169 P1-04 (scenario 2): direct save collision disables regular save/clear and hides overwrite until latest version is loaded and previewed", async () => {
+    let clock = 1_800_000_000_000;
+    const mock = createMockApi({
+      bots: { now: () => (clock += 1_000), seedDefault: false },
+    });
+    const workspaces = await mock.workspaceList();
+    const providers = await mock.providerList();
+    const bot = await mock.botSave({
+      id: null,
+      expectedRevision: null,
+      name: "Direct Collision Bot",
+      avatar: "bot",
+      purpose:
+        "Verify direct save collision requires loading latest before overwrite",
+      rules: "",
+      workspaceId: "ws-braid",
+      coordinator: { key: "coordinator", provider: "agy" },
+      workers: [],
+      limits: {
+        maxWorkers: 2,
+        maxParallel: 1,
+        timeoutMinutes: 15,
+        dailySteps: 50,
+        dailyTokens: null,
+      },
+      enabled: true,
+      archived: false,
+    });
+
+    const v1 = await mock.botMemorySave({
+      botId: bot.id,
+      expectedRevision: bot.memoryRevision,
+      markdown: "initial memory v1",
+    });
+
+    useBotsStore.getState().setApi(mock);
+
+    const { container } = render(
+      <MountedBotsWorkspace
+        initialBotId={bot.id}
+        workspaces={workspaces}
+        providers={providers}
+        onOpenTask={() => undefined}
+      />,
+    );
+
+    await screen.findByRole("heading", {
+      level: 1,
+      name: "Direct Collision Bot",
+    });
+
+    // Open Memory tab on V1 and edit draft.
+    const memoryTab = screen.getByRole("tab", { name: "记忆" });
+    fireEvent.mouseDown(memoryTab);
+    fireEvent.click(memoryTab);
+    const memEditor = (await screen.findByLabelText(
+      "Markdown 记忆正文",
+    )) as HTMLTextAreaElement;
+    await waitFor(() => {
+      expect(memEditor.value).toBe("initial memory v1");
+    });
+
+    fireEvent.change(memEditor, {
+      target: { value: "直接保存碰撞本地草稿" },
+    });
+
+    // External modification updates disk to V2 without notifying UI first.
+    await mock.botMemorySave({
+      botId: bot.id,
+      expectedRevision: v1.revision,
+      markdown: "外部抢先写入 v2",
+    });
+
+    // Click ordinary Save -> backend rejects with memoryConflict!
+    fireEvent.click(screen.getByRole("button", { name: "保存记忆" }));
+
+    const conflictPanel = await screen.findByTestId(
+      "bot-memory-conflict-panel",
+    );
+    expect(conflictPanel.textContent).toContain(
+      "检测到记忆外部修改冲突（已保留你的草稿）",
+    );
+    expect(memEditor.value).toBe("直接保存碰撞本地草稿");
+
+    // Before loading latest V2: ordinary Save & Clear are disabled, AND preview/overwrite buttons are NOT shown!
+    expect(
+      (screen.getByRole("button", { name: "保存记忆" }) as HTMLButtonElement)
+        .disabled,
+    ).toBe(true);
+    expect(
+      (screen.getByRole("button", { name: "清空记忆" }) as HTMLButtonElement)
+        .disabled,
+    ).toBe(true);
+    expect(
+      screen.queryByTestId("bot-memory-conflict-server-preview"),
+    ).toBeNull();
+    expect(
+      screen.queryByRole("button", { name: "保留当前草稿并覆盖保存" }),
+    ).toBeNull();
+    expect(
+      screen.queryByRole("button", { name: "采用最新版本替换草稿" }),
+    ).toBeNull();
+    expect(
+      useBotsStore.getState().memoryConflictServerLoadedByBot[bot.id],
+    ).toBe(false);
+    assertAllIconButtonsAccessible(container);
+
+    // Click "加载最新版本（保留当前草稿）" -> V2 preview & explicit resolution buttons appear!
+    fireEvent.click(
+      screen.getByRole("button", { name: "加载最新版本（保留当前草稿）" }),
+    );
+    const preview = await screen.findByTestId(
+      "bot-memory-conflict-server-preview",
+    );
+    expect(preview.textContent).toContain("外部抢先写入 v2");
+    expect(memEditor.value).toBe("直接保存碰撞本地草稿");
+    expect(
+      (screen.getByRole("button", { name: "保存记忆" }) as HTMLButtonElement)
+        .disabled,
+    ).toBe(true);
+    expect(
+      (screen.getByRole("button", { name: "清空记忆" }) as HTMLButtonElement)
+        .disabled,
+    ).toBe(true);
+
+    // Explicitly choose overwrite -> succeeds and updates disk!
+    fireEvent.click(
+      screen.getByRole("button", { name: "保留当前草稿并覆盖保存" }),
+    );
+    await waitFor(() => {
+      expect(screen.queryByTestId("bot-memory-conflict-panel")).toBeNull();
+    });
+    expect((await mock.botMemoryGet(bot.id)).markdown).toBe(
+      "直接保存碰撞本地草稿",
+    );
+  });
 });
