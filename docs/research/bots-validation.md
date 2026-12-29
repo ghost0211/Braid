@@ -208,3 +208,66 @@
 - **合并与发布建议**：
   - **合入主干**：具备合入条件（待人工审阅后由合并者处理）。
   - **v0.9.0 正式发版前**：建议在 Windows 真机（重点验证 BUG-07 `GetFileInformationByHandle` 编译与 NTFS 硬链接/重解析点测试 + 真实 Tauri WebView 启动）及真实本机 CLI / 可选 OpenSSH 环境下补跑一次真机冒烟后再打 Tag 发版。
+
+---
+
+## 10. v0.9.0 复审 5 项缺陷修复复验（WP-166 – WP-168）
+
+> **范围声明**：本节记录对 Astra 复审（基线 `27e716f`，含复现补丁 3 项 Rust P1 与 2 项前端 P2）在集成 WP-166 与 WP-167 修复后的永久集成回归固化与全量复验结果。仍严格区分 **(A) Mock 浏览器 E2E（`mockApi` / `pnpm dev:web`）**、**(B) 真实 Rust 离线内核 + SQLite `0009` + 真实磁盘 `MEMORY.md` + 临时 Git 仓库集成测试** 与 **(C) 未实测真机范围**。复现补丁 `repro.patch` 仅用于只读核对 5 项断言，未合入仓库。
+
+### 10.1 复审修复复验基线与环境
+
+| 项 | 值 |
+|---|---|
+| 验收与回归固化工作包 | WP-168（复审 5 项缺陷永久集成回归、复现补丁核验与全量验收报告更新） |
+| 集成基线 SHA | `40abfe4ee17e7aca55a6df18ec9547fe95892677`（`bots/v0.9.0-recheck-integration`，已合入 WP-166 与 WP-167 全部修复） |
+| 验证分支 | `wp/168-bot-recheck-regression` |
+| 复验日期 | 2026-12-29 |
+| 操作系统与工具链 | Linux `x86_64` · `rustc 1.98.0` / `node v22.23.2` / `pnpm 10.27.0` / `git 2.43.0` / `python3 sqlite3 3.45.1` |
+| 构建缓存配置 | `CARGO_TARGET_DIR=/tmp/braid-bots-recheck-target`、`CARGO_PROFILE_DEV_DEBUG=0`、`CARGO_INCREMENTAL=0`、`CARGO_BUILD_JOBS=6`（worktree 内零独立 `target/` 目录） |
+| 契约版本 | `v1.67`（未发生任何契约变更） |
+
+### 10.2 Astra 复审 5 项缺陷逐条复验对照表（P1-01 ～ P2-02）
+
+| 缺陷编号 | 级别 | 归属修复包 | 复审复现问题（对照 `repro.patch`） | 修复后复验结果 | 永久自动化回归测试名 | 验收截图 / 证据 |
+|---|---|---|---|---|---|---|
+| **P1-01** | P1 | WP-166 | `review_alive`：`maxParallel = 1` 且本地 `HoldUntilReleased` Worker 仍在运行时进入 `Reconciling`，调用 `ConfirmStopped` 未探测本地存活回合即释放槽位，导致二次 `bot_run_start` 启动第 2 个 Worker（`launches == 2`），突破并发上限 | **通过**：`ConfirmStopped` Phase 1 探测到 `StillRunning` 立即返回 `conflict [stopUnverified]`，Run 保持 `Reconciling` 且 `revision` 不变、槽位继续占槽；二次 `bot_run_start` 被 `conflict [activeRunExists]` 拒绝、累计启动数严格为 `1`；待释放本地 Worker 退出且 `is_managed_turn_active` 转为非活动态后再核实释放槽位，二次委托方可启动 | `bots_integration.rs` → `wp168_p1_01_live_local_worker_reconcile_confirm_stopped_rejects_and_protects_max_parallel`、`wp165_bug03_max_parallel_cap_holds_when_worker_times_out_unverified`；`bot_runner_recovery.rs` → `wp166_p1_01_confirm_stopped_rejects_still_running_local_worker_and_preserves_max_parallel`、`wp163_bug03_worker_timeout_unverified_never_exceeds_max_parallel` | 真实 SQLite `0009` + 真实磁盘 `MEMORY.md` + 临时 Git 仓库实测 `launches == 1` |
+| **P1-02** | P1 | WP-166 | `review_confirm`：SSH 断连进入 `Reconciling` 后补入完整助手答复、Token 用量与 `TurnCompleted`，调用 `ConfirmStopped` 将已到达的完成证据覆写为 `Interrupted` | **通过**：Phase 2 先补结算所有已持久化终态步骤并清除瞬态错误，零真正未核实步骤时单步结为 `Review (Succeeded)` 且完整保留答复与 `TokenUsage`（零 `RunInterrupted` 审计）；双 Worker（W1 补回完成 + W2 仍真正未核实）调用 `ConfirmStopped` 保留 W1 `Completed`（答复与用量完整）并结为 `Partial`（仅 W2 标为 `Interrupted`） | `bots_integration.rs` → `wp168_p1_02_ssh_reconciling_confirm_stopped_preserves_arrived_completion_and_dual_worker_partial`；`bot_runner_recovery.rs` → `wp166_p1_02_confirm_stopped_preserves_arrived_completion_evidence_over_interrupted`；`bots_store.rs` → `wp166_store_reconciling_plan_draft_and_completed_error_cleanup` | 真实核心 + SQLite 原始事件流与审计表断言通过 |
+| **P1-03** | P1 | WP-166 | `review_plan`：`Plan` 模式协调器 SSH 断连进入 `Reconciling` 后补入非法计划 JSON（`"not-valid-plan-json"`），调用 `Reprobe` 未执行计划解析而误结为 `Review (Succeeded)` | **通过**：重启恢复 / `Reprobe` / `ConfirmStopped` 三条路径统一复用 `settle_reconciled_run` + `parse_coordinator_plan`；补入非法计划 JSON 在 `Reprobe` 与 `ConfirmStopped` 下均结为 `Failed(PlanParseFailed)`、`plan == None`、`bot_run_accept` 返回 `conflict` 并写入 `PlanRejected + RunReconciled` 审计；补入合法计划 JSON（含超 2 KiB 未截断正文）经 `Reprobe` 转为 `AwaitingPlan`（0 Worker，待用户显式确认） | `bots_integration.rs` → `wp168_p1_03_plan_mode_ssh_reconciling_validates_plan_json_on_reprobe_and_confirm_stopped`；`bot_runner_recovery.rs` → `wp166_p1_03_plan_mode_reprobe_and_confirm_stopped_validate_plan_json`；`bots_store.rs` → `wp166_store_reconciling_plan_draft_and_completed_error_cleanup` | 真实核心覆盖非法 JSON、含密钥计划与 >2 KiB 合法计划全路径通过 |
+| **P2-01** | P2 | WP-167 | `review transient detail failure`：终态轮询时 `botRunGet` 暂时失败（1 秒后恢复），活动轮询停止后卡片详情永久停留在 `executing` 无法追平至 `review` | **通过**：独立于活动轮询的有限次指数退避详情重试器（`1s → 2s → 4s → 8s → 16s`，最多 5 次）在短暂失败场景自动追平至 `review` 且零额外 `botList` 调用、绝不复活活动轮询；持续故障耗尽 5 次后彻底停表（静置 2.5s 零请求），在卡片展示 `bot-run-stale-detail-banner` 与「重试刷新详情」按钮，点击后恢复为 `review` | `e2e/bots.spec.ts` → `P2-01 终态详情短暂失败后通过有限次指数退避自动恢复至 review（零额外 botList 轮询）`、`P2-01 终态详情重试耗尽后停表展示 stale-detail-banner 并点击「重试刷新详情」按钮恢复`；Vitest：`sync.test.ts` (`WP-167 P2-01 ...` ×2)、`stores/bots.test.ts` (`WP-167 P2-01`)、`bots.test.tsx` (`WP-167 P2-01 UI`) | [wp168-01-stale-detail-banner-exhausted.png](../handoff/assets/wp168-01-stale-detail-banner-exhausted.png) |
+| **P2-02** | P2 | WP-167 | `review memory revision`：先打开记忆页加载 `MEMORY.md`，外部修改记忆触发 `memoryConflict` 后点击聊天页冲突刷新，重发仍携带旧版 `expectedMemoryRevision` | **通过**：未打开记忆页时 `botMemoryGet` 保持 0 次调用；先打开记忆页并键入未保存草稿后遭遇外部修改触发 `memoryConflict`，点击聊天页「刷新配置与记忆」并重新提交携带最新 `expectedMemoryRevision` 成功完成委托，切回记忆页核验未保存草稿 100% 完好且展示外部修改冲突面板与最新 12 位版本号 | `e2e/bots.spec.ts` → `P2-02 打开记忆页并保留未保存草稿时遭遇外部修改冲突，聊天页冲突刷新后提交成功且草稿不丢失`；Vitest：`stores/bots.test.ts` (`WP-167 P2-02`)、`bots.test.tsx` (`WP-167 P2-02 (review memory revision)`) | [wp168-02-memory-conflict-draft-preserved.png](../handoff/assets/wp168-02-memory-conflict-draft-preserved.png) |
+
+### 10.3 复审复验全量命令与门禁实测数据
+
+| # | 验证层级 | 执行命令 | 结果 | 通过 / 失败 / 跳过 | 耗时 / 备注 |
+|---|---|---|---|---|---|
+| 1 | Mock 浏览器 E2E（Chromium） | `pnpm e2e bots` | 通过 | `9 / 0 / 0` | 2.1m（原有 WP-161 3 项 + WP-165 3 项 + 新增 WP-168 3 项）；0 console errors、0 page errors、零横向溢出、退出后零残留 `vite`/`playwright`/`chromium` 进程；同时在 `e2e/bots.spec.ts` 内规避了 Playwright `{ times: 1 }` 在模块扇出时的 `Fetch.disable` 偶发挂起竞态 |
+| 2 | 真实 Rust 离线核心综合集成回归 | `cargo test -p braid-core --test bots_integration -- --nocapture` | 通过 | `13 / 0 / 1` | 1.57s（原有 10 项 + 新增 WP-168 P1-01/P1-02/P1-03 3 项）；1 项 `#[ignore]` 为真机外部 CLI/SSH 手工冒烟 |
+| 3 | 真实 Rust 恢复与防重发专项 | `cargo test -p braid-core --test bot_runner_recovery` | 通过 | `12 / 0 / 1` | 1.39s（含 WP-166 P1-01/P1-02/P1-03 3 项专项回归）；1 项 `#[ignore]` 为真机外部 CLI 冒烟 |
+| 4 | Tauri 桌面端 13 条命令与 `AppState` | `cargo test -p braid-desktop` | 通过 | `29 / 0 / 0` | 全绿，13 条冻结 Bot 命令与 `AppState` 闭环无回归 |
+| 5 | 远控网关与 CLI/MCP 回归 | `cargo test -p braid-server` | 通过 | `29 / 0 / 0` | 单元 19 + `gateway_e2e` 10；零新增 Bot 管理路由/工具 |
+| 6 | 全仓门禁：`pnpm check`（总退出码 `0`） | `pnpm check` | 通过 | 全绿（3m9s） | `biome ci .`（450 文件 0 errors，1 条既有 `reef-surface.ts:8` warning）、`pnpm typecheck`（`protocol-ts` 77ms + `desktop` 1.2s）、Vitest（`97 文件 828 / 0 / 0`，47.67s）、`check:types`（`up to date`）、`cargo fmt --all --check`（0 差异）、`cargo clippy --workspace --all-targets -- -D warnings`（0 警告）、`cargo test --workspace`（`77 套件 870 / 0 / 26`）、`pnpm build --debug`（前端 1.54s + Rust 12.03s，产物 `/tmp/braid-bots-recheck-target/debug/braid-desktop`） |
+
+### 10.4 复审复验脱敏截图清单（`docs/handoff/assets/wp168-*.png`）
+
+全部 2 张截图均由 `pnpm e2e bots` 在 `1440×900` 深色中文视口下生成并经逐张视觉核验（0 console errors、0 page errors、零横向溢出、零敏感数据；历史 `wp161-*.png` / `wp165-*.png` 保持字节级未改动）：
+
+| 截图路径 | 对应缺陷 | 核验内容 |
+|---|---|---|
+| [wp168-01-stale-detail-banner-exhausted.png](../handoff/assets/wp168-01-stale-detail-banner-exhausted.png) | P2-01 | 终态 `botRunGet` 持续失败并走完 5 步真实指数退避（`1s→2s→4s→8s→16s`）停表后：左侧摘要与头部准确显示「待审阅」，滞后卡片内展示红色 `bot-run-stale-detail-banner` 告警条与「重试刷新详情」显式恢复按钮 |
+| [wp168-02-memory-conflict-draft-preserved.png](../handoff/assets/wp168-02-memory-conflict-draft-preserved.png) | P2-02 | 打开记忆页键入未保存草稿、外部修改 `MEMORY.md` 触发 `memoryConflict` 并经聊天页「刷新配置与记忆」成功发起新委托后切回记忆页：顶部版本号已更新至外部最新 12 位 revision、展示「有未保存更改」徽标与「检测到记忆外部修改冲突（已保留你的草稿）」面板，编辑器内未保存草稿完整保留 |
+
+### 10.5 未验证真机范围声明（继续诚实保留）
+
+本轮复审修复与 WP-168 全量复验仍运行在 Linux `x86_64` 离线测试环境，以下真机范围**仍属未实测范围**，发布前须继续诚实披露并按需补验：
+1. **Windows 真机环境（重点：BUG-07）**：未在真实 Windows 10/11 主机上编译 `#[cfg(windows)]` 路径的 `GetFileInformationByHandle` 调用或实测 NTFS 硬链接（`mklink /H`）与重解析点/目录联接（`mklink /J` / `mklink /D`）拦截、Tauri 桌面壳启动与路径兼容。
+2. **真实已登录外部 CLI Agent**：未在真实账号下运行 `agy`、`codex`、`claude`、`opencode`、`pi` 等外部 CLI 进程（`cargo test --workspace` 中 26 项 `#[ignore]` 用例保持跳过）。
+3. **真实远端 OpenSSH 主机**：未连接真实远端 SSH 服务器实测网络中断、远端孤儿进程核查与 `bot_run_reconcile` 人工确认。
+4. **macOS 真机与真实桌面 Tauri WebView 图形界面**：`pnpm e2e bots` 基于 Chromium + `mockApi`（`pnpm dev:web`），尚未在真机图形窗口内完成真实 WebView ↔ Tauri IPC 人工点测。
+
+### 10.6 复审修复轮最终判定
+
+- **Astra 复审 5 项缺陷闭环状态**：P1-01、P1-02、P1-03（WP-166）与 P2-01、P2-02（WP-167）均已核验闭合，未发现修复遗漏或新增回归；永久集成回归（Rust + Vitest + Playwright）与全仓 `pnpm check` 均 100% 通过。
+- **合并与发版建议**：
+  - **合入主干**：WP-166 / WP-167 / WP-168 具备合入条件（由合并者统一处理并更新 `docs/STATUS.md`）。
+  - **正式对外发版前**：保持与 §9.6 一致，建议补跑 Windows 真机（含 BUG-07 编译与 NTFS 实测）及真实外部 CLI / 可选 OpenSSH 冒烟后再正式挂签发版。
