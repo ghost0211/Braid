@@ -446,11 +446,7 @@ async fn build_task_cli_resume_info(
                 Err(reason) => return Ok(unsupported(reason, Some(effective_session_id))),
             };
 
-            let mut remote_argv = Vec::with_capacity(1 + cli_args.len());
-            remote_argv.push(remote_program);
-            remote_argv.extend(cli_args);
-            let remote_cmd = format_posix_command(&remote_argv);
-            let remote_script = format!("cd -P -- {} && {}", posix_quote(&cwd), remote_cmd);
+            let remote_script = build_remote_resume_script(&cwd, &remote_program, &cli_args);
 
             let mut argv = vec!["ssh".to_owned(), "-t".to_owned()];
             if let Some(port) = host.port {
@@ -559,6 +555,49 @@ fn is_safe_remote_command(command: &str) -> bool {
                 .bytes()
                 .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
     }
+}
+
+/// Builds a single-line, double-quote-free POSIX command for interactive SSH session
+/// resumption (`ssh -t ... <script>`).
+///
+/// Non-login SSH command execution starts with a minimal system `PATH` (typically
+/// `/usr/bin:/bin`), omitting `~/.local/bin`, `~/.npm-global/bin`, nvm, Homebrew, etc.
+/// Prepending standard user/agent bin directories (plus an absolute binary's parent dir)
+/// and falling back to `~/.profile` + `nvm.sh` mirrors [`Ssh::agent_argv`] while keeping
+/// the script single-line and free of `"` so Windows PowerShell 5.1 passes it intact to
+/// `ssh.exe` both via `-EncodedCommand` and clipboard copy-paste.
+fn build_remote_resume_script(cwd: &str, remote_program: &str, cli_args: &[String]) -> String {
+    let mut path_prefix = String::new();
+    if remote_program.starts_with('/')
+        && let Some(parent) = Path::new(remote_program).parent()
+        && let Some(parent_str) = parent.to_str()
+        && !parent_str.is_empty()
+        && parent_str != "/"
+    {
+        path_prefix.push_str(&quote_posix_arg(parent_str));
+        path_prefix.push(':');
+    }
+
+    let quoted_program = quote_posix_arg(remote_program);
+    let mut remote_argv = Vec::with_capacity(1 + cli_args.len());
+    remote_argv.push(remote_program.to_owned());
+    remote_argv.extend(cli_args.iter().cloned());
+    let remote_cmd = format_posix_command(&remote_argv);
+
+    format!(
+        "PATH={path_prefix}$HOME/.local/bin:$HOME/.gemini/antigravity-cli/bin:$HOME/.opencode/bin:$HOME/.npm-global/bin:$HOME/.bun/bin:$HOME/.volta/bin:$HOME/.cargo/bin:$HOME/bin:/opt/homebrew/bin:/usr/local/bin:$PATH; \
+         export PATH; \
+         if ! command -v {quoted_program} >/dev/null 2>&1 || ! command -v node >/dev/null 2>&1; then \
+           [ -r $HOME/.profile ] && . $HOME/.profile >/dev/null 2>&1 || :; \
+           if [ -r ${{NVM_DIR:-$HOME/.nvm}}/nvm.sh ]; then \
+             NVM_DIR=${{NVM_DIR:-$HOME/.nvm}}; export NVM_DIR; \
+             . $NVM_DIR/nvm.sh >/dev/null 2>&1; \
+             nvm use --silent default >/dev/null 2>&1 || :; \
+           fi; \
+         fi; \
+         cd -P -- {} && exec {remote_cmd}",
+        posix_quote(cwd)
+    )
 }
 
 fn build_cli_args(
@@ -1282,13 +1321,33 @@ mod tests {
             assert!(info.argv.windows(2).any(|w| w == ["--", "dev.example.com"]));
 
             let remote_script = info.argv.last().unwrap();
-            assert_eq!(
-                remote_script,
-                &format!(
-                    "cd -P -- {} && {}",
+            assert!(
+                !remote_script.contains('"'),
+                "remote resume script must not contain double quotes (PowerShell 5.1 strips them): {remote_script}"
+            );
+            assert!(
+                !remote_script.contains('\n'),
+                "remote resume script must stay single-line: {remote_script}"
+            );
+            assert!(
+                remote_script.contains("$HOME/.local/bin")
+                    && remote_script.contains("$HOME/.gemini/antigravity-cli/bin")
+                    && remote_script.contains("nvm.sh"),
+                "remote resume script must bootstrap user PATH and nvm: {remote_script}"
+            );
+            if *provider == "ssh:ubuntu-dev:agy" {
+                assert!(
+                    remote_script.starts_with("PATH=/opt/agy/bin:"),
+                    "absolute remote program should prepend its parent dir to PATH: {remote_script}"
+                );
+            }
+            assert!(
+                remote_script.ends_with(&format!(
+                    "cd -P -- {} && exec {}",
                     posix_quote(remote_cwd),
                     expected_remote_cmd
-                )
+                )),
+                "unexpected remote_script tail: {remote_script}"
             );
             // Single quote inside remote cwd must be POSIX-escaped as '\''.
             assert!(remote_script.contains("it'\\''s a repo"));
@@ -1347,9 +1406,12 @@ mod tests {
         assert!(info.supported);
         // Remote script strictly wraps both cwd and session id in POSIX single quotes.
         let remote_script = info.argv.last().unwrap();
-        assert!(remote_script.starts_with(
-            "cd -P -- '/home/alice/$(touch /tmp/pwn); `id` \"中文\" '\\''q'\\''' && "
-        ));
+        assert!(
+            remote_script.contains(
+                "cd -P -- '/home/alice/$(touch /tmp/pwn); `id` \"中文\" '\\''q'\\''' && exec "
+            ),
+            "remote_script={remote_script}"
+        );
         assert!(remote_script.contains("--resume 'sess'\\''; rm -rf /; $(whoami) `id` \"$HOME\"'"));
 
         // Local POSIX and PowerShell command formatting preserve single-quoted safety.
@@ -1754,5 +1816,51 @@ mod tests {
         assert!(!mac_remote[0].args.last().unwrap().starts_with("cd -- "));
         let linux_remote = build_linux_external_commands(&remote_info);
         assert!(linux_remote[0].cwd.is_none());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn remote_resume_script_resolves_local_bin_in_minimal_non_login_ssh_env() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let temp = tempfile::tempdir().unwrap();
+        let fake_home = temp.path().join("home");
+        let local_bin = fake_home.join(".local").join("bin");
+        let work_dir = fake_home.join("项目 目录").join("it's a repo");
+        std::fs::create_dir_all(&local_bin).unwrap();
+        std::fs::create_dir_all(&work_dir).unwrap();
+
+        let agy_bin = local_bin.join("agy");
+        std::fs::write(
+            &agy_bin,
+            "#!/bin/sh\nprintf '%s|%s|%s\\n' \"$PWD\" \"$1\" \"$2\"\n",
+        )
+        .unwrap();
+        std::fs::set_permissions(&agy_bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        let script = build_remote_resume_script(
+            &work_dir.to_string_lossy(),
+            "agy",
+            &["--resume".into(), "105e0835-test".into()],
+        );
+        let output = std::process::Command::new("/bin/sh")
+            .args(["-c", &script])
+            .env_clear()
+            .env("HOME", &fake_home)
+            .env("PATH", "/usr/bin:/bin")
+            .output()
+            .expect("spawn /bin/sh");
+
+        assert!(
+            output.status.success(),
+            "script failed: stderr={}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        let canonical_work = std::fs::canonicalize(&work_dir).unwrap();
+        assert_eq!(
+            stdout.trim(),
+            format!("{}|--resume|105e0835-test", canonical_work.display())
+        );
     }
 }
