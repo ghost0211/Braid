@@ -7,7 +7,11 @@ import type {
 } from "@braid/protocol-ts";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { createMockApi } from "../../lib/ipc/mock";
-import { BOT_ACTIVE_POLL_INTERVAL_MS, useBotsStore } from "../../stores/bots";
+import {
+  BOT_ACTIVE_POLL_INTERVAL_MS,
+  selectRunSummaryFingerprint,
+  useBotsStore,
+} from "../../stores/bots";
 import { useUiStore } from "../../stores/ui";
 import { createBotShellSyncController } from "./sync";
 
@@ -1674,5 +1678,377 @@ describe("BotShellSyncController anti-leak, coalescing, sleep/wake & error backo
     expect(controller.getDebugState().hasPollTimer).toBe(false);
     expect(controller.getDebugState().hasCoalesceTimer).toBe(false);
     expect(controller.getDebugState().hasDetailRetryTimer).toBe(false);
+  });
+
+  test.each(["focus", "refresh"] as const)(
+    "WP-174 P2-09 (%s): hung old-version fetch preserves same-version dedup across reset, never blocks newer terminal revision, and discards late response",
+    async (mode) => {
+      const mockApi = createMockApi({
+        bots: {
+          seedDefault: false,
+          asyncTransitionDelayMs: null,
+          emitAsyncTaskEvents: false,
+        },
+      });
+      const bot = await mockApi.botSave({
+        id: null,
+        expectedRevision: null,
+        name: `Version Isolation Bot (${mode})`,
+        avatar: "bot",
+        purpose: "Verify focus/refresh does not wedge newer revision sync",
+        rules: "",
+        workspaceId: "ws-braid",
+        coordinator: { key: "coordinator", provider: "agy" },
+        workers: [{ key: "reviewer", provider: "codex" }],
+        limits: {
+          maxWorkers: 2,
+          maxParallel: 1,
+          timeoutMinutes: 15,
+          dailySteps: 20,
+          dailyTokens: null,
+        },
+        enabled: true,
+        archived: false,
+      });
+
+      useBotsStore.getState().setApi(mockApi);
+      const controller = createBotShellSyncController({
+        client: mockApi,
+        pollIntervalMs: BOT_ACTIVE_POLL_INTERVAL_MS,
+      });
+      controller.start();
+      await vi.advanceTimersByTimeAsync(0);
+
+      const run = await useBotsStore
+        .getState()
+        .startRun(
+          bot.id,
+          "plan",
+          "[mock:async-plan] [mock:async-exec] [mock:silent-async] P2-09 version isolation",
+        );
+      await vi.advanceTimersByTimeAsync(0);
+
+      // Advance backend to awaitingPlan (fp1) and capture its snapshot before cancel
+      // so the hung call resolves with genuinely stale data when later unblocked.
+      expect(mockApi.advanceAsyncTransitions(run.id)).toBe(1);
+      const origGet = mockApi.botRunGet.bind(mockApi);
+      const staleFp1Snapshot = await origGet(run.id);
+      expect(staleFp1Snapshot.status).toBe("awaitingPlan");
+
+      let unblockFirst!: () => void;
+      const hungFirst = new Promise<void>((resolve) => {
+        unblockFirst = resolve;
+      });
+      let getCalls = 0;
+
+      vi.spyOn(mockApi, "botRunGet").mockImplementation(async (id) => {
+        if (id === run.id) {
+          getCalls += 1;
+          if (getCalls === 1) {
+            await hungFirst;
+            return staleFp1Snapshot;
+          }
+        }
+        return origGet(id);
+      });
+
+      try {
+        // First poll discovers awaitingPlan (fp1) and launches call #1, which hangs.
+        await vi.advanceTimersByTimeAsync(BOT_ACTIVE_POLL_INTERVAL_MS + 1_000);
+        expect(getCalls).toBe(1);
+        const stateAtHang = useBotsStore.getState();
+        const fp1 = selectRunSummaryFingerprint(stateAtHang, run.id);
+        expect(stateAtHang.runLoadingById[run.id]).toBe(true);
+        expect(stateAtHang.runLoadingTargetFingerprintById[run.id]).toBe(fp1);
+
+        // Trigger window focus or manual refresh while summary is STILL fp1:
+        // same-version deduplication MUST hold (still strictly 1 call).
+        if (mode === "focus") {
+          window.dispatchEvent(new Event("focus"));
+        } else {
+          controller.triggerRefresh();
+        }
+        await vi.advanceTimersByTimeAsync(0);
+        expect(getCalls).toBe(1);
+
+        // Advance backend to newer terminal revision fp2 (cancelled).
+        const terminal = await mockApi.botRunCancel(run.id);
+        expect(terminal.status).toBe("cancelled");
+
+        // Next poll sees fp2 !== fp1 and immediately fetches fp2 despite hung call #1.
+        await vi.advanceTimersByTimeAsync(BOT_ACTIVE_POLL_INTERVAL_MS * 2);
+        const settled = useBotsStore.getState();
+        expect(getCalls).toBe(2);
+        expect(settled.runsById[run.id]?.status).toBe("cancelled");
+        expect(settled.runsById[run.id]?.revision).toBe(terminal.revision);
+        expect(settled.runLoadingById[run.id]).toBe(false);
+        expect(settled.runLoadingTargetFingerprintById[run.id]).toBeUndefined();
+        expect(settled.runErrorById[run.id]).toBeNull();
+        expect(controller.getDebugState().hasPollTimer).toBe(false);
+        expect(controller.getDebugState().hasDetailRetryTimer).toBe(false);
+
+        // Late unblock of hung call #1 while controller is STILL active must NOT
+        // overwrite cancelled detail, flip loading, or re-arm timers.
+        unblockFirst();
+        await vi.advanceTimersByTimeAsync(10_000);
+        const afterLate = useBotsStore.getState();
+        expect(getCalls).toBe(2);
+        expect(afterLate.runsById[run.id]?.status).toBe("cancelled");
+        expect(afterLate.runsById[run.id]?.revision).toBe(terminal.revision);
+        expect(afterLate.runLoadingById[run.id]).toBe(false);
+        expect(afterLate.runErrorById[run.id]).toBeNull();
+        expect(controller.getDebugState().hasPollTimer).toBe(false);
+        expect(controller.getDebugState().hasDetailRetryTimer).toBe(false);
+      } finally {
+        unblockFirst();
+        controller.dispose();
+        await vi.advanceTimersByTimeAsync(0);
+      }
+    },
+  );
+
+  test("WP-174 P2-10: hung old-version retry never blocks newer version transient-failure backoff recovery, and late retry unblock is a no-op", async () => {
+    const mockApi = createMockApi({
+      bots: {
+        seedDefault: false,
+        asyncTransitionDelayMs: null,
+        emitAsyncTaskEvents: false,
+      },
+    });
+    const bot = await mockApi.botSave({
+      id: null,
+      expectedRevision: null,
+      name: "Retry Version Isolation Bot",
+      avatar: "bot",
+      purpose: "Verify hung old-version retry does not block new-version retry",
+      rules: "",
+      workspaceId: "ws-braid",
+      coordinator: { key: "coordinator", provider: "agy" },
+      workers: [{ key: "reviewer", provider: "codex" }],
+      limits: {
+        maxWorkers: 2,
+        maxParallel: 1,
+        timeoutMinutes: 15,
+        dailySteps: 20,
+        dailyTokens: null,
+      },
+      enabled: true,
+      archived: false,
+    });
+
+    useBotsStore.getState().setApi(mockApi);
+    const controller = createBotShellSyncController({
+      client: mockApi,
+      pollIntervalMs: BOT_ACTIVE_POLL_INTERVAL_MS,
+    });
+    controller.start();
+    await vi.advanceTimersByTimeAsync(0);
+
+    const run = await useBotsStore
+      .getState()
+      .startRun(
+        bot.id,
+        "plan",
+        "[mock:async-plan] [mock:async-exec] [mock:silent-async] P2-10 retry isolation",
+      );
+    await vi.advanceTimersByTimeAsync(0);
+
+    expect(mockApi.advanceAsyncTransitions(run.id)).toBe(1);
+    const origGet = mockApi.botRunGet.bind(mockApi);
+    const staleFp1Snapshot = await origGet(run.id);
+
+    let unblockHungRetry!: () => void;
+    const hungRetry = new Promise<void>((resolve) => {
+      unblockHungRetry = resolve;
+    });
+    let getCalls = 0;
+
+    vi.spyOn(mockApi, "botRunGet").mockImplementation(async (id) => {
+      if (id === run.id) {
+        getCalls += 1;
+        // Call 1 (fp1 first fetch) and Call 3 (fp2 first fetch) fail transiently.
+        if (getCalls === 1 || getCalls === 3) {
+          throw new Error(`transient failure #${getCalls}`);
+        }
+        // Call 2 (fp1 backoff retry) hangs indefinitely, then resolves stale snapshot.
+        if (getCalls === 2) {
+          await hungRetry;
+          return staleFp1Snapshot;
+        }
+      }
+      return origGet(id);
+    });
+
+    try {
+      // +3s poll: Call 1 fails -> arms +1s retry. +1s: Call 2 (fp1 retry) hangs.
+      await vi.advanceTimersByTimeAsync(BOT_ACTIVE_POLL_INTERVAL_MS + 1_000);
+      expect(getCalls).toBe(2);
+      expect(useBotsStore.getState().runLoadingById[run.id]).toBe(true);
+
+      // Advance run to newer terminal revision fp2 (cancelled).
+      const terminal = await mockApi.botRunCancel(run.id);
+      expect(terminal.status).toBe("cancelled");
+
+      // Next poll (+2s remaining of 3s poll cadence) launches Call 3 for fp2,
+      // which fails transiently; fp2 MUST still arm its own +1s backoff retry!
+      await vi.advanceTimersByTimeAsync(BOT_ACTIVE_POLL_INTERVAL_MS - 1_000);
+      expect(getCalls).toBe(3);
+      expect(useBotsStore.getState().runLoadingById[run.id]).toBe(false);
+      expect(controller.getDebugState().hasDetailRetryTimer).toBe(true);
+
+      // +1s backoff retry fires Call 4 and recovers cancelled cleanly!
+      await vi.advanceTimersByTimeAsync(1_000);
+      const settled = useBotsStore.getState();
+      expect(getCalls).toBe(4);
+      expect(settled.runsById[run.id]?.status).toBe("cancelled");
+      expect(settled.runsById[run.id]?.revision).toBe(terminal.revision);
+      expect(settled.runLoadingById[run.id]).toBe(false);
+      expect(settled.runLoadingTargetFingerprintById[run.id]).toBeUndefined();
+      expect(settled.runErrorById[run.id]).toBeNull();
+      expect(controller.getDebugState().hasPollTimer).toBe(false);
+      expect(controller.getDebugState().hasDetailRetryTimer).toBe(false);
+
+      // Late unblock of hung Call 2 (old fp1 retry) while controller is active must be a no-op.
+      unblockHungRetry();
+      await vi.advanceTimersByTimeAsync(10_000);
+      const afterLate = useBotsStore.getState();
+      expect(getCalls).toBe(4);
+      expect(afterLate.runsById[run.id]?.status).toBe("cancelled");
+      expect(afterLate.runsById[run.id]?.revision).toBe(terminal.revision);
+      expect(afterLate.runErrorById[run.id]).toBeNull();
+      expect(afterLate.runLoadingById[run.id]).toBe(false);
+      expect(controller.getDebugState().hasPollTimer).toBe(false);
+      expect(controller.getDebugState().hasDetailRetryTimer).toBe(false);
+    } finally {
+      unblockHungRetry();
+      controller.dispose();
+      await vi.advanceTimersByTimeAsync(0);
+    }
+  });
+
+  test("WP-174 P2-09/P2-10 edge: mid-backoff unblock of hung old-version retry and external hung loadRunDetail never disrupt newer revision recovery", async () => {
+    const mockApi = createMockApi({
+      bots: {
+        seedDefault: false,
+        asyncTransitionDelayMs: null,
+        emitAsyncTaskEvents: false,
+      },
+    });
+    const bot = await mockApi.botSave({
+      id: null,
+      expectedRevision: null,
+      name: "Mid-Backoff & External Load Bot",
+      avatar: "bot",
+      purpose: "Verify mid-backoff old retry unblock and external hung load",
+      rules: "",
+      workspaceId: "ws-braid",
+      coordinator: { key: "coordinator", provider: "agy" },
+      workers: [{ key: "reviewer", provider: "codex" }],
+      limits: {
+        maxWorkers: 2,
+        maxParallel: 1,
+        timeoutMinutes: 15,
+        dailySteps: 20,
+        dailyTokens: null,
+      },
+      enabled: true,
+      archived: false,
+    });
+
+    useBotsStore.getState().setApi(mockApi);
+    const controller = createBotShellSyncController({
+      client: mockApi,
+      pollIntervalMs: BOT_ACTIVE_POLL_INTERVAL_MS,
+    });
+    controller.start();
+    await vi.advanceTimersByTimeAsync(0);
+
+    const run = await useBotsStore
+      .getState()
+      .startRun(
+        bot.id,
+        "plan",
+        "[mock:async-plan] [mock:async-exec] [mock:silent-async] Mid-backoff isolation",
+      );
+    await vi.advanceTimersByTimeAsync(0);
+
+    const origGet = mockApi.botRunGet.bind(mockApi);
+    let unblockExternal!: () => void;
+    const hungExternal = new Promise<void>((resolve) => {
+      unblockExternal = resolve;
+    });
+    let getCalls = 0;
+
+    vi.spyOn(mockApi, "botRunGet").mockImplementation(async (id) => {
+      if (id === run.id) {
+        getCalls += 1;
+        if (getCalls === 1) {
+          await hungExternal;
+          throw new Error("late error from hung external load");
+        }
+        if (getCalls === 2) {
+          throw new Error("transient fp2 error");
+        }
+      }
+      return origGet(id);
+    });
+
+    try {
+      // Advance backend to awaitingPlan (fp1) and refresh summaries only so run is stale
+      // while inflightDetailFetchRuns is still empty.
+      expect(mockApi.advanceAsyncTransitions(run.id)).toBe(1);
+      await useBotsStore
+        .getState()
+        .refreshSummaries(undefined, { skipDetailSync: true });
+      const fp1 = selectRunSummaryFingerprint(useBotsStore.getState(), run.id);
+
+      // Simulate an external UI-triggered loadRunDetail hanging on stale fp1
+      // (without going through sync.ts inflightDetailFetchRuns).
+      const externalPromise = useBotsStore
+        .getState()
+        .loadRunDetail(run.id, { background: true })
+        .catch(() => null);
+      expect(getCalls).toBe(1);
+      expect(
+        useBotsStore.getState().runLoadingTargetFingerprintById[run.id],
+      ).toBe(fp1);
+
+      // Focus while summary is still stale fp1 -> deduplicated purely via
+      // store runLoadingTargetFingerprintById (still 1 call).
+      window.dispatchEvent(new Event("focus"));
+      await vi.advanceTimersByTimeAsync(0);
+      expect(getCalls).toBe(1);
+
+      // Run moves to cancelled (fp2); next poll sees fp2 !== fp1 and launches Call 2,
+      // which fails transiently and arms a +1s backoff retry.
+      const terminal = await mockApi.botRunCancel(run.id);
+      await vi.advanceTimersByTimeAsync(BOT_ACTIVE_POLL_INTERVAL_MS);
+      expect(getCalls).toBe(2);
+      expect(controller.getDebugState().hasDetailRetryTimer).toBe(true);
+
+      // Unblock hung external Call 1 IN THE MIDDLE of fp2's backoff window (+500ms):
+      // must NOT clobber fp2's error/retry schedule!
+      await vi.advanceTimersByTimeAsync(500);
+      unblockExternal();
+      await externalPromise;
+      await vi.advanceTimersByTimeAsync(0);
+      expect(getCalls).toBe(2);
+      expect(controller.getDebugState().hasDetailRetryTimer).toBe(true);
+
+      // Remaining +500ms triggers Call 3 and recovers cancelled cleanly!
+      await vi.advanceTimersByTimeAsync(500);
+      const settled = useBotsStore.getState();
+      expect(getCalls).toBe(3);
+      expect(settled.runsById[run.id]?.status).toBe("cancelled");
+      expect(settled.runsById[run.id]?.revision).toBe(terminal.revision);
+      expect(settled.runErrorById[run.id]).toBeNull();
+      expect(settled.runLoadingById[run.id]).toBe(false);
+      expect(controller.getDebugState().hasPollTimer).toBe(false);
+      expect(controller.getDebugState().hasDetailRetryTimer).toBe(false);
+    } finally {
+      unblockExternal();
+      controller.dispose();
+      await vi.advanceTimersByTimeAsync(0);
+    }
   });
 });

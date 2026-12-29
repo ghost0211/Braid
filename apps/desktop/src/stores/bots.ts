@@ -494,6 +494,8 @@ export interface BotsState {
   runsPagesByBot: Record<BotId, BotRunPageState | undefined>;
   runsById: Record<BotRunId, BotRun | undefined>;
   runLoadingById: Record<BotRunId, boolean>;
+  /** Authoritative summary fingerprint targeted by the latest in-flight `loadRunDetail` request. */
+  runLoadingTargetFingerprintById: Record<BotRunId, string | undefined>;
   runErrorById: Record<BotRunId, BotActionError | null>;
   runDetailRetryExhaustedById: Record<BotRunId, boolean>;
   /** Summary fingerprint recorded when each Run exhausted automatic detail retries. */
@@ -572,7 +574,7 @@ export interface BotsState {
   loadMoreRuns: (botId: BotId, limit?: number) => Promise<BotRunPage | null>;
   loadRunDetail: (
     runId: BotRunId,
-    options?: { background?: boolean },
+    options?: { background?: boolean; targetFingerprint?: string },
   ) => Promise<BotRun | null>;
 
   saveBot: (input: BotSaveInput) => Promise<BotProfile>;
@@ -627,6 +629,7 @@ const initialStateData = () => ({
   runsPagesByBot: {} as Record<BotId, BotRunPageState | undefined>,
   runsById: {} as Record<BotRunId, BotRun | undefined>,
   runLoadingById: {} as Record<BotRunId, boolean>,
+  runLoadingTargetFingerprintById: {} as Record<BotRunId, string | undefined>,
   runErrorById: {} as Record<BotRunId, BotActionError | null>,
   runDetailRetryExhaustedById: {} as Record<BotRunId, boolean>,
   runDetailExhaustedFingerprintById: {} as Record<BotRunId, string | undefined>,
@@ -681,7 +684,11 @@ export const useBotsStore = create<BotsState>((set, get) => {
   const inflightReconciles = new Map<BotRunId, Promise<BotRun>>();
   const inflightSyncDetails = new Map<
     BotRunId,
-    { targetRevision: number; promise: Promise<BotRun | null> }
+    {
+      targetRevision: number;
+      targetFingerprint: string;
+      promise: Promise<BotRun | null>;
+    }
   >();
   let inflightStopAll: Promise<BotStopReport> | null = null;
 
@@ -1070,13 +1077,18 @@ export const useBotsStore = create<BotsState>((set, get) => {
         ) {
           continue;
         }
+        const targetFingerprint = selectRunSummaryFingerprint(state, runId);
         const inflight = inflightSyncDetails.get(runId);
-        if (inflight && inflight.targetRevision >= targetRevision) {
+        if (
+          inflight &&
+          inflight.targetRevision >= targetRevision &&
+          inflight.targetFingerprint === targetFingerprint
+        ) {
           promises.push(inflight.promise);
           continue;
         }
         const fetchPromise = get()
-          .loadRunDetail(runId, { background: true })
+          .loadRunDetail(runId, { background: true, targetFingerprint })
           .catch(() => null)
           .finally(() => {
             if (inflightSyncDetails.get(runId)?.promise === fetchPromise) {
@@ -1085,6 +1097,7 @@ export const useBotsStore = create<BotsState>((set, get) => {
           });
         inflightSyncDetails.set(runId, {
           targetRevision,
+          targetFingerprint,
           promise: fetchPromise,
         });
         promises.push(fetchPromise);
@@ -1375,6 +1388,8 @@ export const useBotsStore = create<BotsState>((set, get) => {
       const seq = (runDetailReqSeq.get(runId) ?? 0) + 1;
       runDetailReqSeq.set(runId, seq);
       const isBackground = Boolean(options?.background);
+      const targetFingerprint =
+        options?.targetFingerprint ?? selectRunSummaryFingerprint(get(), runId);
       if (!isBackground) {
         inflightSyncDetails.delete(runId);
       }
@@ -1383,6 +1398,10 @@ export const useBotsStore = create<BotsState>((set, get) => {
         if (isBackground) {
           return {
             runLoadingById: { ...state.runLoadingById, [runId]: true },
+            runLoadingTargetFingerprintById: {
+              ...state.runLoadingTargetFingerprintById,
+              [runId]: targetFingerprint,
+            },
           };
         }
         let nextExhausted = state.runDetailRetryExhaustedById;
@@ -1395,6 +1414,10 @@ export const useBotsStore = create<BotsState>((set, get) => {
         }
         return {
           runLoadingById: { ...state.runLoadingById, [runId]: true },
+          runLoadingTargetFingerprintById: {
+            ...state.runLoadingTargetFingerprintById,
+            [runId]: targetFingerprint,
+          },
           runErrorById: { ...state.runErrorById, [runId]: null },
           runDetailRetryExhaustedById: nextExhausted,
           runDetailExhaustedFingerprintById: nextExhaustedFp,
@@ -1418,8 +1441,11 @@ export const useBotsStore = create<BotsState>((set, get) => {
             nextExhausted = rest;
             nextExhaustedFp = restFp;
           }
+          const { [runId]: _clearedLoadingFp, ...restLoadingFp } =
+            state.runLoadingTargetFingerprintById;
           return {
             runLoadingById: { ...state.runLoadingById, [runId]: false },
+            runLoadingTargetFingerprintById: restLoadingFp,
             runErrorById: { ...state.runErrorById, [runId]: null },
             runDetailRetryExhaustedById: nextExhausted,
             runDetailExhaustedFingerprintById: nextExhaustedFp,
@@ -1428,13 +1454,18 @@ export const useBotsStore = create<BotsState>((set, get) => {
         return get().runsById[runId] ?? run;
       } catch (error) {
         if (epoch === storeEpoch && runDetailReqSeq.get(runId) === seq) {
-          set((state) => ({
-            runLoadingById: { ...state.runLoadingById, [runId]: false },
-            runErrorById: {
-              ...state.runErrorById,
-              [runId]: parseBotError(error),
-            },
-          }));
+          set((state) => {
+            const { [runId]: _clearedLoadingFp, ...restLoadingFp } =
+              state.runLoadingTargetFingerprintById;
+            return {
+              runLoadingById: { ...state.runLoadingById, [runId]: false },
+              runLoadingTargetFingerprintById: restLoadingFp,
+              runErrorById: {
+                ...state.runErrorById,
+                [runId]: parseBotError(error),
+              },
+            };
+          });
         }
         throw error;
       }
