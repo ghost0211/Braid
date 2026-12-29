@@ -141,7 +141,13 @@ export function BotRunsTab({
     (selectedRunIsStale && selectedRunRetryExhausted);
 
   useEffect(() => {
-    if (effectiveRunId && !selectedRun && !loadingDetail && !selectedRunError) {
+    if (
+      effectiveRunId &&
+      !selectedRun &&
+      !loadingDetail &&
+      !selectedRunError &&
+      !useBotsStore.getState().runDetailRetryExhaustedById[effectiveRunId]
+    ) {
       void loadRunDetail(effectiveRunId, { background: true }).catch(
         () => undefined,
       );

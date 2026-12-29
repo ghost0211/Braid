@@ -110,7 +110,6 @@ export function BotsView({
   const profilesById = useBotsStore((state) => state.profilesById);
   const profileLoadingById = useBotsStore((state) => state.profileLoadingById);
   const profileErrorById = useBotsStore((state) => state.profileErrorById);
-  const runsById = useBotsStore((state) => state.runsById);
   const stoppingAll = useBotsStore((state) => state.stoppingAll);
   const hasActiveRuns = useBotsStore(selectHasActiveBotRuns);
 
@@ -176,13 +175,22 @@ export function BotsView({
     void loadRuns(effectiveBotId, true).catch(() => undefined);
   }, [effectiveBotId, loadBotDetail, loadRuns]);
 
-  // Load deep-linked Run detail when provided.
+  // Load deep-linked Run detail when provided (background mode so automatic
+  // hydration never bumps manualDetailRefreshSeq or restarts exhausted retries).
   useEffect(() => {
     if (!effectiveRunId) return;
-    if (!runsById[effectiveRunId]) {
-      void loadRunDetail(effectiveRunId).catch(() => undefined);
+    const state = useBotsStore.getState();
+    if (
+      state.runsById[effectiveRunId] ||
+      state.runLoadingById[effectiveRunId] ||
+      state.runDetailRetryExhaustedById[effectiveRunId]
+    ) {
+      return;
     }
-  }, [effectiveRunId, runsById, loadRunDetail]);
+    void loadRunDetail(effectiveRunId, { background: true }).catch(
+      () => undefined,
+    );
+  }, [effectiveRunId, loadRunDetail]);
 
   // 3-second active-run polling fallback; stops completely when idle.
   // `refreshSummaries` automatically reconciles stale/active/selected run details.

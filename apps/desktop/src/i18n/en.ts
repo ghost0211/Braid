@@ -5222,6 +5222,9 @@ export const en: Record<MessageKey, string> = {
     "Excerpt appended to draft from a run result. Review and click Save Memory manually (never auto-saved).",
   "bots.memory.externalUpdateNotice":
     "MEMORY.md was updated on disk. Reload to view the latest content.",
+  "bots.memory.loadFailedNotice":
+    "Long-term memory has not loaded yet. Editing and saving are disabled until MEMORY.md loads—please retry.",
+  "bots.memory.retryLoadButton": "Retry Loading Memory",
 
   "bots.settings.aria": "Bot settings",
   "bots.settings.projectCard": "Bound Project & Host",

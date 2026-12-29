@@ -654,10 +654,17 @@ export function BotChatTab({
     }
     if (activeCount >= MAX_CONCURRENT_RUN_DETAIL_LOADS) return;
 
+    const retryExhaustedById =
+      useBotsStore.getState().runDetailRetryExhaustedById;
     let remainingSlots = MAX_CONCURRENT_RUN_DETAIL_LOADS - activeCount;
     for (const id of targetDetailIds) {
       if (remainingSlots <= 0) break;
-      if (!runsById[id] && !runLoadingById[id] && !runErrorById[id]) {
+      if (
+        !runsById[id] &&
+        !runLoadingById[id] &&
+        !runErrorById[id] &&
+        !retryExhaustedById[id]
+      ) {
         remainingSlots -= 1;
         void loadRunDetail(id, { background: true }).catch(() => undefined);
       }

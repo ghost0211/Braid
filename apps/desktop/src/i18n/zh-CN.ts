@@ -4979,6 +4979,9 @@ export const zhCN = {
     "已从委托结果带入草稿片段，请检查并手动点击“保存记忆”（系统不会自动写入）。",
   "bots.memory.externalUpdateNotice":
     "检测到磁盘上的 MEMORY.md 已更新，请重新加载以查看最新内容。",
+  "bots.memory.loadFailedNotice":
+    "长期记忆尚未成功加载，编辑与保存已暂时禁用，请重试加载 MEMORY.md。",
+  "bots.memory.retryLoadButton": "重试加载记忆",
 
   "bots.settings.aria": "Bot 设置",
   "bots.settings.projectCard": "绑定项目与主机",
