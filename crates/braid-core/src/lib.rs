@@ -1,6 +1,7 @@
 //! Public interfaces and runtime services for Braid's session coordination.
 
 pub mod approval;
+pub mod bot_context;
 pub mod cli_resume;
 pub mod compare;
 pub mod compare_verify;
