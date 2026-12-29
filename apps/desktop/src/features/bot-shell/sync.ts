@@ -223,25 +223,41 @@ export function createBotShellSyncController(
   }
 
   /**
-   * Reconciles per-run backoff entries against current stale runs and fingerprints:
-   * - Deletes entries for runs that are no longer stale.
-   * - Deletes entries whose authoritative summary fingerprint changed so the run
-   *   gets an immediate fresh attempt and fresh backoff budget.
+   * Reconciles per-run backoff entries and in-flight version trackers against
+   * current stale runs and fingerprints:
+   * - Deletes retry entries for runs that are no longer stale.
+   * - Deletes retry entries whose authoritative summary fingerprint changed so the
+   *   run gets an immediate fresh attempt and fresh backoff budget.
+   * - Invalidates stale-fingerprint in-flight retry tokens and fetch trackers so a
+   *   hung older-version request never blocks a newer version or mutates its retry
+   *   state when unblocking later.
    */
   function reconcilePerRunRetryEntries(): Map<BotRunId, string> {
     const staleFingerprints = getStaleRunFingerprints();
+    const botState = useBotsStore.getState();
     const clearedExhaustedIds: BotRunId[] = [];
 
     for (const [runId, entry] of detailRetryByRun) {
       const currentFp = staleFingerprints.get(runId);
       if (currentFp === undefined || currentFp !== entry.fingerprint) {
         detailRetryByRun.delete(runId);
-        if (
-          entry.exhausted ||
-          useBotsStore.getState().runDetailRetryExhaustedById[runId]
-        ) {
+        if (entry.exhausted || botState.runDetailRetryExhaustedById[runId]) {
           clearedExhaustedIds.push(runId);
         }
+      }
+    }
+
+    for (const [runId, inflight] of inflightDetailRetryRuns) {
+      const currentFp = staleFingerprints.get(runId);
+      if (currentFp === undefined || currentFp !== inflight.fingerprint) {
+        inflightDetailRetryRuns.delete(runId);
+      }
+    }
+
+    for (const [runId, inflight] of inflightDetailFetchRuns) {
+      const currentFp = staleFingerprints.get(runId);
+      if (currentFp !== undefined && currentFp !== inflight.fingerprint) {
+        inflightDetailFetchRuns.delete(runId);
       }
     }
 
@@ -257,20 +273,37 @@ export function createBotShellSyncController(
   function isRunDetailInFlight(
     botState: ReturnType<typeof useBotsStore.getState>,
     runId: BotRunId,
+    currentFp: string,
   ): boolean {
-    return (
-      Boolean(botState.runLoadingById[runId]) ||
-      inflightDetailFetchRuns.has(runId) ||
-      inflightDetailRetryRuns.has(runId)
-    );
+    const inflightFetch = inflightDetailFetchRuns.get(runId);
+    if (inflightFetch?.fingerprint === currentFp) {
+      return true;
+    }
+    const inflightRetry = inflightDetailRetryRuns.get(runId);
+    if (inflightRetry?.fingerprint === currentFp) {
+      return true;
+    }
+    if (!botState.runLoadingById[runId]) {
+      return false;
+    }
+    const loadingFp = botState.runLoadingTargetFingerprintById[runId];
+    if (loadingFp !== undefined) {
+      return loadingFp === currentFp;
+    }
+    if (inflightFetch || inflightRetry) {
+      return false;
+    }
+    return true;
   }
 
   function resetDetailRetryState() {
     detailRetryEpoch += 1;
     clearDetailRetryTimer();
     detailRetryByRun.clear();
-    inflightDetailFetchRuns.clear();
-    inflightDetailRetryRuns.clear();
+    // Preserve inflightDetailFetchRuns and inflightDetailRetryRuns because those
+    // requests are still genuinely in-flight on their recorded fingerprints:
+    // keeping them maintains same-version deduplication while allowing newer
+    // revisions/fingerprints to supersede hung requests cleanly.
     useBotsStore.getState().setStaleDetailRetryExhausted([]);
   }
 
@@ -321,7 +354,7 @@ export function createBotShellSyncController(
 
     for (const [runId, fp] of staleFingerprints) {
       if (detailRetryByRun.has(runId)) continue;
-      if (isRunDetailInFlight(botState, runId)) {
+      if (isRunDetailInFlight(botState, runId, fp)) {
         continue;
       }
       const recordedFp = botState.runDetailExhaustedFingerprintById[runId];
@@ -348,7 +381,7 @@ export function createBotShellSyncController(
     let earliestDue: number | null = null;
     for (const [runId, entry] of detailRetryByRun) {
       if (entry.exhausted) continue;
-      if (isRunDetailInFlight(botState, runId)) {
+      if (isRunDetailInFlight(botState, runId, entry.fingerprint)) {
         continue;
       }
       if (earliestDue === null || entry.nextRetryAt < earliestDue) {
@@ -390,6 +423,7 @@ export function createBotShellSyncController(
         skipExhausted: true,
       });
       if (disposed || retryEpochAtStart !== detailRetryEpoch) return;
+      if (inflightDetailRetryRuns.get(runId)?.token !== token) return;
       if (detailRetryByRun.get(runId) !== entryAtStart) return;
 
       const afterStale = getStaleRunFingerprints();
@@ -451,6 +485,7 @@ export function createBotShellSyncController(
           // Best-effort reconciliation; bounded retry limit still caps execution.
         }
         if (disposed || retryEpochAtStart !== detailRetryEpoch) return;
+        if (inflightDetailRetryRuns.get(runId)?.token !== token) return;
         if (detailRetryByRun.get(runId) !== entryAtStart) return;
 
         const afterSummaryStale = getStaleRunFingerprints();
@@ -520,14 +555,15 @@ export function createBotShellSyncController(
     for (const [runId, entry] of detailRetryByRun) {
       if (entry.exhausted) continue;
       if (entry.nextRetryAt > currentNow) continue;
-      if (!staleFingerprints.has(runId)) continue;
-      if (isRunDetailInFlight(botStateBefore, runId)) {
+      const currentFp = staleFingerprints.get(runId);
+      if (currentFp === undefined) continue;
+      if (isRunDetailInFlight(botStateBefore, runId, currentFp)) {
         continue;
       }
       const token = ++detailFetchTokenSeq;
       inflightDetailRetryRuns.set(runId, {
         token,
-        fingerprint: entry.fingerprint,
+        fingerprint: currentFp,
       });
       dueEntries.push({ runId, entry, token });
     }
@@ -646,15 +682,7 @@ export function createBotShellSyncController(
       for (const [runId, fp] of staleFingerprints) {
         if (excludeRunIds.has(runId)) continue;
         if (!retryableStaleIds.has(runId)) continue;
-        const inflightFetch = inflightDetailFetchRuns.get(runId);
-        const inflightRetry = inflightDetailRetryRuns.get(runId);
-        if (inflightFetch?.fingerprint === fp) continue;
-        if (inflightRetry?.fingerprint === fp) continue;
-        if (
-          !inflightFetch &&
-          !inflightRetry &&
-          botState.runLoadingById[runId]
-        ) {
+        if (isRunDetailInFlight(botState, runId, fp)) {
           continue;
         }
         runsToFetch.push({ runId, fingerprint: fp });
