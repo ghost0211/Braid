@@ -18,6 +18,7 @@ const MIGRATIONS: &[(u32, &str)] = &[
     (6, include_str!("../migrations/0006_scheduled_tasks.sql")),
     (7, include_str!("../migrations/0007_task_parent.sql")),
     (8, include_str!("../migrations/0008_comparisons.sql")),
+    (9, include_str!("../migrations/0009_bots.sql")),
 ];
 
 type Job = Box<dyn FnOnce(&mut Connection) + Send>;
@@ -159,5 +160,13 @@ pub(crate) fn open_version_seven(path: &std::path::Path) -> rusqlite::Result<Con
     let connection = open_version_six(path)?;
     connection.execute_batch(MIGRATIONS[6].1)?;
     connection.pragma_update(None, "user_version", 7)?;
+    Ok(connection)
+}
+
+#[cfg(test)]
+pub(crate) fn open_version_eight(path: &std::path::Path) -> rusqlite::Result<Connection> {
+    let connection = open_version_seven(path)?;
+    connection.execute_batch(MIGRATIONS[7].1)?;
+    connection.pragma_update(None, "user_version", 8)?;
     Ok(connection)
 }

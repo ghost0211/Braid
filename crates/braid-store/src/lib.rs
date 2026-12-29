@@ -1,6 +1,7 @@
 //! Async repositories for Braid's local SQLite database.
 
 mod analytics;
+mod bots;
 mod comparisons;
 mod custom_acp;
 mod db;
@@ -29,6 +30,14 @@ pub use analytics::{
     Analytics, ExternalOpenCodeRecord, StoredQualityCheckCall, StoredQualityComparison,
     StoredQualitySnapshot, StoredQualityTask, StoredQualityTurn, StoredTurnUsage,
     StoredUsageSnapshot, default_user_home_dir, read_opencode_db_readonly,
+};
+pub use bots::{
+    AppendBotAuditInput, BotAuditQuery, BotCancelTarget, BotClock, BotStepRuntimeMeta, Bots,
+    CancelRunOutcome, ConfirmPlanInput, ConfirmPlanOutcome, CreateBotRunInput, CreateBotRunOutcome,
+    FinalizeRunInput, MS_PER_UTC_DAY, ManualBotClock, MarkRunInterruptedInput,
+    MarkRunReconcilingInput, MarkStepRunningInput, PreallocatedStepIds, RecordPlanDraftInput,
+    SetStepWaitingInput, SettleStepInput, SettleStepOutcome, StepLaunchClaim, StepWaitingState,
+    StopAllPlan, StopAllRunPlan, UpdateMemoryRevisionInput, next_utc_midnight_ms, utc_day_from_ms,
 };
 pub use comparisons::Comparisons;
 pub use custom_acp::CustomAcpProviders;
@@ -74,6 +83,34 @@ pub enum StoreError {
     SequenceExhausted(String),
     #[error("{0}")]
     InvalidInput(String),
+    /// Structured domain conflict from Bot transactional persistence (never carries raw prompts/memory).
+    #[error("{message}")]
+    BotConflict {
+        reason: braid_protocol::BotReasonCode,
+        message: String,
+    },
+}
+
+impl StoreError {
+    /// Returns the structured [`braid_protocol::BotReasonCode`] when this error is a [`StoreError::BotConflict`].
+    pub fn bot_reason(&self) -> Option<braid_protocol::BotReasonCode> {
+        match self {
+            Self::BotConflict { reason, .. } => Some(*reason),
+            _ => None,
+        }
+    }
+
+    /// Returns `true` when this error is a transient SQLite lock/busy error safe to retry.
+    pub fn is_retryable(&self) -> bool {
+        matches!(
+            self,
+            Self::Sqlite(rusqlite::Error::SqliteFailure(err, _))
+                if matches!(
+                    err.code,
+                    rusqlite::ErrorCode::DatabaseBusy | rusqlite::ErrorCode::DatabaseLocked
+                )
+        )
+    }
 }
 
 /// Result returned by store operations.
@@ -185,6 +222,11 @@ impl Store {
     /// Accesses persisted voice input settings.
     pub fn voice_config(&self) -> VoiceConfigRepo<'_> {
         VoiceConfigRepo(&self.db)
+    }
+
+    /// Accesses transactional Bot profiles, runs, atomic step reservations, daily quotas, and audit logs.
+    pub fn bots(&self) -> Bots<'_> {
+        Bots::new(&self.db)
     }
 }
 
