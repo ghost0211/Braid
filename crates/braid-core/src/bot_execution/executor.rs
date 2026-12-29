@@ -33,7 +33,9 @@ use parking_lot::Mutex;
 use tokio::sync::{broadcast, watch};
 use tracing::debug;
 
-use crate::bot_context::truncate_error_text;
+use crate::bot_context::{
+    sanitize_optional_secret_text, sanitize_secret_text, truncate_error_text, truncate_summary,
+};
 use crate::bot_execution::error::{BotExecutionError, BotExecutionResult};
 use crate::bot_execution::isolation::validate_workspace_and_target;
 use crate::bot_execution::outcome::{
@@ -426,7 +428,7 @@ impl BotStepExecutor {
                     turn_id: Some(turn_id),
                     reason_code: reconcile.reason_code,
                     after_seq: reconcile.after_seq,
-                    message: reconcile.message,
+                    message: truncate_error_text(&sanitize_secret_text(&reconcile.message)),
                     worktree_path: Some(wt_path),
                     worktree_branch: Some(wt_branch),
                 },
@@ -480,6 +482,10 @@ impl BotStepExecutor {
         match persisted {
             PersistedStepOutcome::Settled(extracted) => {
                 self.sessions.clear_managed_bot_turn(&task_id, &turn_id);
+                let safe_summary = sanitize_optional_secret_text(extracted.summary.as_deref())
+                    .map(|text| truncate_summary(&text));
+                let safe_error = sanitize_optional_secret_text(extracted.error.as_deref())
+                    .map(|text| truncate_error_text(&text));
                 let settled = bots
                     .settle_and_finish_step(SettleStepInput {
                         step_id: claimed_step.id.clone(),
@@ -488,8 +494,8 @@ impl BotStepExecutor {
                         reason_code: extracted.reason_code,
                         after_seq: Some(extracted.after_seq),
                         usage: extracted.usage,
-                        summary: extracted.summary,
-                        error: extracted.error,
+                        summary: safe_summary,
+                        error: safe_error,
                         diff_stats: extracted.diff_stats,
                         worktree_path: Some(wt_path),
                         worktree_branch: Some(wt_branch),
@@ -516,7 +522,9 @@ impl BotStepExecutor {
                         after_seq: Some(after_seq.max(watch_outcome.after_seq)),
                         usage,
                         summary: None,
-                        error: Some(truncate_error_text("关联的 Braid 任务已被删除。")),
+                        error: Some(truncate_error_text(&sanitize_secret_text(
+                            "关联的 Braid 任务已被删除。",
+                        ))),
                         diff_stats: None,
                         worktree_path: Some(wt_path),
                         worktree_branch: Some(wt_branch),
@@ -543,7 +551,7 @@ impl BotStepExecutor {
                     turn_id: Some(turn_id),
                     reason_code,
                     after_seq: after_seq.max(watch_outcome.after_seq),
-                    message: error,
+                    message: truncate_error_text(&sanitize_secret_text(&error)),
                     worktree_path: Some(wt_path),
                     worktree_branch: Some(wt_branch),
                 },
@@ -555,7 +563,9 @@ impl BotStepExecutor {
                     turn_id: Some(turn_id),
                     reason_code: BotReasonCode::ReconciliationPending,
                     after_seq: after_seq.max(watch_outcome.after_seq),
-                    message: truncate_error_text("监听结束时托管回合仍在执行，待核实。"),
+                    message: truncate_error_text(&sanitize_secret_text(
+                        "监听结束时托管回合仍在执行，待核实。",
+                    )),
                     worktree_path: Some(wt_path),
                     worktree_branch: Some(wt_branch),
                 }),
@@ -673,12 +683,27 @@ impl BotStepExecutor {
             }
         }
 
-        self.sessions
+        let outcome = self
+            .sessions
             .cancel_managed_turn(task_id, turn_id, remaining)
             .await
             .map_err(|err| BotExecutionError::Internal {
-                detail: err.message,
-            })
+                detail: sanitize_secret_text(&err.message),
+            })?;
+        Ok(match outcome {
+            ManagedCancelOutcome::Unverified {
+                task_id,
+                turn_id,
+                reason_code,
+                message,
+            } => ManagedCancelOutcome::Unverified {
+                task_id,
+                turn_id,
+                reason_code,
+                message: truncate_error_text(&sanitize_secret_text(&message)),
+            },
+            other => other,
+        })
     }
 
     /// Checks whether one specific managed `(task_id, turn_id)` is currently active.
@@ -699,7 +724,7 @@ impl BotStepExecutor {
             .is_managed_turn_active(task_id, turn_id)
             .await
             .map_err(|err| BotExecutionError::Internal {
-                detail: err.message,
+                detail: sanitize_secret_text(&err.message),
             })
     }
 
@@ -843,7 +868,7 @@ impl BotStepExecutor {
                 after_seq: None,
                 usage: Some(zero_usage()),
                 summary: None,
-                error: Some(truncate_error_text(&error_text)),
+                error: Some(truncate_error_text(&sanitize_secret_text(&error_text))),
                 diff_stats: None,
                 worktree_path,
                 worktree_branch,
@@ -1082,7 +1107,7 @@ impl BotStepExecutor {
             .cancel_managed_turn(task_id, turn_id, wait_timeout)
             .await
             .map_err(|err| BotExecutionError::Internal {
-                detail: err.message,
+                detail: sanitize_secret_text(&err.message),
             })?;
         match outcome {
             ManagedCancelOutcome::Unverified {
@@ -1092,12 +1117,14 @@ impl BotStepExecutor {
             } => Ok(Some(WatchReconcile {
                 reason_code,
                 after_seq,
-                message: truncate_error_text(&message),
+                message: truncate_error_text(&sanitize_secret_text(&message)),
             })),
             ManagedCancelOutcome::CancelRequested { .. } => Ok(Some(WatchReconcile {
                 reason_code: BotReasonCode::StopUnverified,
                 after_seq,
-                message: truncate_error_text("已发出取消指令，等待确认停止。"),
+                message: truncate_error_text(&sanitize_secret_text(
+                    "已发出取消指令，等待确认停止。",
+                )),
             })),
             ManagedCancelOutcome::Stopped { .. }
             | ManagedCancelOutcome::AlreadyFinished { .. }

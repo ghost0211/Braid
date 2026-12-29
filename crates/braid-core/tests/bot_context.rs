@@ -16,12 +16,13 @@ use std::sync::{Arc, Barrier};
 use std::thread;
 
 use braid_core::bot_context::{
-    BotContextError, BotMemoryStore, CoordinatorPromptInput, PlanConfirmReplayCheck, SecretKind,
-    WorkerPromptInput, assemble_coordinator_prompt, assemble_worker_prompt,
-    compare_confirmed_digest, compute_confirmed_plan_digest, compute_sha256_hex, ensure_no_secrets,
+    BOT_REDACTED_SECRET_PLACEHOLDER, BotContextError, BotMemoryStore, CoordinatorPromptInput,
+    FileIdentity, PlanConfirmReplayCheck, SecretKind, WorkerPromptInput,
+    assemble_coordinator_prompt, assemble_worker_prompt, compare_confirmed_digest,
+    compute_confirmed_plan_digest, compute_sha256_hex, ensure_no_secrets,
     parse_confirmed_plan_input_json, parse_coordinator_plan, preview_plan_send_scope,
-    preview_send_scope, scan_for_secrets, truncate_summary, truncate_utf8_bytes,
-    validate_canonical_bot_id, validate_confirmed_plan,
+    preview_send_scope, sanitize_optional_secret_text, sanitize_secret_text, scan_for_secrets,
+    truncate_summary, truncate_utf8_bytes, validate_canonical_bot_id, validate_confirmed_plan,
 };
 use braid_core::error::BraidError;
 use braid_protocol::{
@@ -745,6 +746,94 @@ fn bot_context_secret_detector_catches_common_credentials_and_never_leaks_values
             .unwrap()
             .exists()
     );
+}
+
+#[test]
+fn bot_context_sanitize_secret_text_and_generic_assignments_and_file_identity() {
+    // 1. Generic token=... / api_key=... / access_token=... / secret_key=... patterns must be caught.
+    let generic_secrets = [
+        "token=live_canary_tok_9876543210abcdef",
+        "api_key=custom_live_api_key_1234567890",
+        "API_KEY=\"quoted_live_key_998877665544\"",
+        "https://api.example.com/v1/run?token=query_secret_9876543210ab&ok=1",
+        "x-api-key: header_secret_value_1234567890",
+        r#"{"access_token": "json_access_tok_9876543210abcdef"}"#,
+        "client_secret=cs_live_secret_99887766554433",
+        "provider error sk-ant-api03-CANARYSECRET998877665544332211",
+    ];
+    for sample in generic_secrets {
+        assert!(
+            !scan_for_secrets(sample).is_empty(),
+            "expected secret detection for sample (len={})",
+            sample.len()
+        );
+        assert_eq!(
+            sanitize_secret_text(sample),
+            BOT_REDACTED_SECRET_PLACEHOLDER
+        );
+        assert_eq!(
+            sanitize_optional_secret_text(Some(sample)),
+            Some(BOT_REDACTED_SECRET_PLACEHOLDER.to_owned())
+        );
+    }
+
+    // Placeholder itself must be clean (idempotent sanitization).
+    assert!(scan_for_secrets(BOT_REDACTED_SECRET_PLACEHOLDER).is_empty());
+    assert_eq!(
+        sanitize_secret_text(BOT_REDACTED_SECRET_PLACEHOLDER),
+        BOT_REDACTED_SECRET_PLACEHOLDER
+    );
+    assert_eq!(sanitize_optional_secret_text(None), None);
+
+    // 2. Non-secret lookalikes must remain untouched.
+    let clean_samples = [
+        "普通执行摘要：已完成 2 个文件核对。",
+        "token: string",
+        "invalid token: UnexpectedEndOfInput",
+        "api_key=YOUR_API_KEY_HERE_123456",
+        "token=PLACEHOLDER_VALUE_987654321",
+        "api_key=process.env.OPENAI_API_KEY",
+        "self.api_key = settings.openai_api_key",
+        "next_page_token=abc123def456ghi789",
+        "max_tokens=1234567890123456",
+    ];
+    for clean in clean_samples {
+        assert!(
+            scan_for_secrets(clean).is_empty(),
+            "unexpected false positive secret match for: {clean}"
+        );
+        assert_eq!(sanitize_secret_text(clean), clean);
+        assert_eq!(
+            sanitize_optional_secret_text(Some(clean)),
+            Some(clean.to_owned())
+        );
+    }
+
+    // 3. Cross-platform FileIdentity comparison semantics (Unix & Windows).
+    let unix_a = FileIdentity::Unix { dev: 1, ino: 42 };
+    let unix_b = FileIdentity::Unix { dev: 1, ino: 42 };
+    let unix_c = FileIdentity::Unix { dev: 1, ino: 43 };
+    assert!(unix_a.matches(unix_b));
+    assert!(!unix_a.matches(unix_c));
+
+    let win_a = FileIdentity::Windows {
+        volume_serial: 0x1020_3040,
+        index_high: 0x0000_0001,
+        index_low: 0x0000_0002,
+    };
+    let win_b = FileIdentity::Windows {
+        volume_serial: 0x1020_3040,
+        index_high: 0x0000_0001,
+        index_low: 0x0000_0002,
+    };
+    let win_diff = FileIdentity::Windows {
+        volume_serial: 0x1020_3040,
+        index_high: 0x0000_0001,
+        index_low: 0x0000_0003,
+    };
+    assert!(win_a.matches(win_b));
+    assert!(!win_a.matches(win_diff));
+    assert!(!unix_a.matches(win_a));
 }
 
 // ---------------------------------------------------------------------------
