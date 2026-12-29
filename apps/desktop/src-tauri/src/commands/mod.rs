@@ -218,5 +218,6 @@ pub(crate) fn register<R: Runtime>(builder: Builder<R>) -> Builder<R> {
         bots::bot_run_cancel,
         bots::bot_stop_all,
         bots::bot_run_accept,
+        bots::bot_run_reconcile,
     ])
 }
