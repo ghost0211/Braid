@@ -170,12 +170,17 @@ export function BotMemoryTab({
   async function handleConfirmClear() {
     if (!memory || lockReason || saving || hasConflict) return;
     try {
-      await saveMemory(profile.id, "");
+      await saveMemory(profile.id, "", undefined, { clear: true });
       setClearDialogOpen(false);
       setReloadedForConflict(false);
       toast(t("bots.memory.clearedToast"));
     } catch {
       setClearDialogOpen(false);
+      if (
+        !useBotsStore.getState().memoryConflictServerLoadedByBot[profile.id]
+      ) {
+        setReloadedForConflict(false);
+      }
     }
   }
 
