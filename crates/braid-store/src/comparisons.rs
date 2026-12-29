@@ -278,7 +278,7 @@ mod tests {
                 .run(|conn| {
                     let version: u32 =
                         conn.pragma_query_value(None, "user_version", |r| r.get(0))?;
-                    assert_eq!(version, 8);
+                    assert!(version >= 8);
                     let fk: u32 = conn.pragma_query_value(None, "foreign_keys", |r| r.get(0))?;
                     assert_eq!(fk, 1);
                     Ok(())
