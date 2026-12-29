@@ -22,6 +22,9 @@ use tracing::{error, warn};
 use ulid::Ulid;
 
 use crate::approval::ApprovalBroker;
+use crate::bot_execution::error::BotExecutionError;
+use crate::bot_execution::isolation::verify_managed_session_isolation;
+use crate::bot_execution::types::{ManagedCancelOutcome, ManagedTurnActivity};
 use crate::error::{BraidError, Result};
 use crate::event_bus::{EventBus, SessionMap};
 use crate::handoff;
@@ -63,11 +66,45 @@ pub struct SessionManager {
     pub(crate) worktree_ownership: tokio::sync::Mutex<()>,
     import_lock: tokio::sync::Mutex<()>,
     prepared_starts: Mutex<HashMap<TaskId, Arc<PreparedStart>>>,
+    managed_bot_turns: Mutex<HashMap<TaskId, Arc<ManagedBotTurnState>>>,
 }
 
 struct PreparedStart {
     turn_id: TurnId,
     cancelled: AtomicBool,
+}
+
+/// Runtime guard attached to an active managed Bot first turn inside [`SessionManager`].
+pub(crate) struct ManagedBotTurnState {
+    pub step_id: braid_protocol::BotStepId,
+    pub turn_id: TurnId,
+    pub expected_base_commit: String,
+    pub workspace_path: String,
+    pub is_remote: bool,
+    pub cancelled: Arc<AtomicBool>,
+    pub deleted: AtomicBool,
+    pub deleted_notify: tokio::sync::Notify,
+    pub provider_dispatched: AtomicBool,
+}
+
+/// Core-internal request for creating a managed Bot Task using pre-allocated `task_id` / `turn_id`.
+pub(crate) struct ManagedBotTaskRequest {
+    pub step_id: braid_protocol::BotStepId,
+    pub task_id: TaskId,
+    pub turn_id: TurnId,
+    pub workspace: Workspace,
+    pub prepared_worktree: crate::worktree::PreparedWorktree,
+    pub expected_base_commit: String,
+    pub target: braid_protocol::BotTarget,
+    pub explicit_title: String,
+    pub prompt: Vec<ContentBlock>,
+    pub cancelled: Arc<AtomicBool>,
+}
+
+/// Handle returned after a managed Bot Task and initial `TurnStarted` event are persisted and queued.
+pub(crate) struct ManagedBotTaskLaunch {
+    pub turn_start_seq: u64,
+    pub turn_state: Arc<ManagedBotTurnState>,
 }
 
 async fn report_persistence_failure(
@@ -151,6 +188,38 @@ impl SessionManager {
             worktree_ownership: tokio::sync::Mutex::new(()),
             import_lock: tokio::sync::Mutex::new(()),
             prepared_starts: Mutex::new(HashMap::new()),
+            managed_bot_turns: Mutex::new(HashMap::new()),
+        }
+    }
+
+    pub(crate) fn store(&self) -> &Store {
+        &self.store
+    }
+
+    pub(crate) fn git(&self) -> Option<&Git> {
+        self.git.as_ref()
+    }
+
+    pub(crate) fn registry(&self) -> &Arc<ProviderRegistry> {
+        &self.registry
+    }
+
+    pub(crate) fn event_bus(&self) -> &Arc<EventBus> {
+        &self.event_bus
+    }
+
+    pub(crate) fn worktrees(&self) -> &Arc<WorktreeService> {
+        &self.worktrees
+    }
+
+    /// Removes the in-memory managed Bot turn guard once its first turn reaches a terminal outcome.
+    pub(crate) fn clear_managed_bot_turn(&self, task_id: &str, turn_id: &str) {
+        let mut map = self.managed_bot_turns.lock();
+        if map
+            .get(task_id)
+            .is_some_and(|state| state.turn_id == turn_id)
+        {
+            map.remove(task_id);
         }
     }
 
@@ -1056,7 +1125,32 @@ impl SessionManager {
         }
 
         let turn_id = Ulid::generate().to_string();
-        let content = input.initial_prompt;
+        let (task, _turn_start_seq, _queued) = self
+            .persist_initial_turn_and_dispatch(
+                task,
+                &workspace,
+                turn_id,
+                input.initial_prompt,
+                now,
+                None,
+            )
+            .await?;
+        Ok(task)
+    }
+
+    /// Persists the initial `TurnStarted` event for an already-inserted `Task`, registers its
+    /// `PreparedStart` guard, and submits it to [`TaskScheduler`]. Shared by both ordinary
+    /// [`Self::create_task`] and managed Bot [`Self::create_managed_bot_task`].
+    async fn persist_initial_turn_and_dispatch(
+        self: &Arc<Self>,
+        mut task: Task,
+        workspace: &Workspace,
+        turn_id: TurnId,
+        content: Vec<ContentBlock>,
+        now: i64,
+        managed_state: Option<&Arc<ManagedBotTurnState>>,
+    ) -> Result<(Task, u64, bool)> {
+        let task_id = task.id.clone();
         let saved = self
             .store
             .events()
@@ -1076,30 +1170,57 @@ impl SessionManager {
             Ok(envelopes) => envelopes,
             Err(error) => {
                 self.event_bus.remove_task_meta(&task_id);
+                if let Some(state) = managed_state {
+                    self.clear_managed_bot_turn(&task_id, &state.turn_id);
+                    self.lifecycle.clear_no_auto_retry(&task_id);
+                }
                 if let Err(err) = self.store.tasks().delete(&task_id).await {
                     warn!(%task_id, %err, "Could not clean up incomplete task");
                 }
                 if let Some(wt) = &task.worktree {
-                    self.worktrees.rollback_prepared(&workspace, wt).await;
+                    self.worktrees.rollback_prepared(workspace, wt).await;
                 }
                 return Err(map_store_error(error));
             }
         };
-        let mut task = task;
         let envelope = envelopes.pop().expect("one saved initial prompt");
-        task.last_event_seq = envelope.seq;
+        let turn_start_seq = envelope.seq;
+        task.last_event_seq = turn_start_seq;
         self.event_bus
             .note_turn_started(&task.id, turn_id.clone(), 0, None);
         self.event_bus
             .broadcast_prepared_turn(envelope, turn_id.clone());
         self.event_bus.broadcast_task_updated(task.clone());
-        self.prepared_starts.lock().insert(
-            task.id.clone(),
-            Arc::new(PreparedStart {
-                turn_id: turn_id.clone(),
-                cancelled: AtomicBool::new(false),
-            }),
-        );
+        let prepared = Arc::new(PreparedStart {
+            turn_id: turn_id.clone(),
+            cancelled: AtomicBool::new(false),
+        });
+        self.prepared_starts
+            .lock()
+            .insert(task.id.clone(), Arc::clone(&prepared));
+
+        if let Some(state) = managed_state
+            && state.cancelled.load(Ordering::Acquire)
+        {
+            prepared.cancelled.store(true, Ordering::Release);
+            self.remove_prepared_start(&task.id, &turn_id);
+            self.event_bus.clear_prepared_turn(&task.id, &turn_id);
+            self.event_bus
+                .publish_immediate(
+                    task.id.clone(),
+                    Some(turn_id.clone()),
+                    TaskEvent::TurnCompleted {
+                        turn_id,
+                        stop_reason: StopReason::Cancelled,
+                        usage: None,
+                        duration_ms: 0,
+                    },
+                )
+                .await?;
+            let latest = self.get_task(&task.id).await.unwrap_or(task);
+            return Ok((latest, turn_start_seq, false));
+        }
+
         let queued = QueuedTask {
             task_id: task.id.clone(),
             provider_id: task.provider.clone(),
@@ -1107,11 +1228,13 @@ impl SessionManager {
             content,
             is_new_task: true,
         };
+        let mut is_queued = false;
         match self.scheduler.try_acquire_or_enqueue(queued.clone()).await {
             Ok(AcquireOutcome::Acquired) => {
                 self.spawn_queued_task(queued);
             }
             Ok(AcquireOutcome::Queued { ahead }) => {
+                is_queued = true;
                 self.event_bus
                     .publish_immediate(
                         task.id.clone(),
@@ -1125,18 +1248,167 @@ impl SessionManager {
                 task = self.get_task(&task.id).await?;
             }
             Err(err) => {
-                let prepared = self.prepared_starts.lock().get(&task.id).cloned();
+                let prepared_ref = self.prepared_starts.lock().get(&task.id).cloned();
                 self.cleanup_failed_start(
                     &task.id,
-                    prepared.as_ref().map(|start| start.turn_id.as_str()),
-                    prepared.as_deref(),
+                    prepared_ref.as_ref().map(|start| start.turn_id.as_str()),
+                    prepared_ref.as_deref(),
                     err,
                 )
                 .await;
                 task = self.get_task(&task.id).await?;
             }
         }
-        Ok(task)
+        Ok((task, turn_start_seq, is_queued))
+    }
+
+    /// Core-internal managed Bot task launch path using pre-allocated `(task_id, turn_id)` from
+    /// WP-155's atomic step reservation.
+    ///
+    /// Strictly enforces:
+    /// - Explicit non-prompt title (`has_explicit_title = true`).
+    /// - Fixed [`ApprovalPolicy::Ask`] (never inherits workspace/global `FullAuto`).
+    /// - Isolated Git worktree pinned to `expected_base_commit` with empty `additional_dirs`.
+    /// - Implicit automatic crash retry disabled for the managed first turn.
+    pub(crate) async fn create_managed_bot_task(
+        self: &Arc<Self>,
+        req: ManagedBotTaskRequest,
+    ) -> std::result::Result<ManagedBotTaskLaunch, BotExecutionError> {
+        let task_id = req.task_id.trim().to_owned();
+        let turn_id = req.turn_id.trim().to_owned();
+        let explicit_title = req.explicit_title.trim().to_owned();
+        if task_id.is_empty() || turn_id.is_empty() {
+            return Err(BotExecutionError::InvalidStepReservation {
+                detail: "托管 Bot 步骤缺少预分配的 task_id 或 turn_id。".into(),
+            });
+        }
+        if explicit_title.is_empty() {
+            return Err(BotExecutionError::InvalidStepReservation {
+                detail: "托管 Bot 任务必须提供非空显式标题，禁止以提示正文命名。".into(),
+            });
+        }
+        if req.prompt.is_empty() {
+            return Err(BotExecutionError::InvalidStepReservation {
+                detail: "托管 Bot 首轮提示内容不能为空。".into(),
+            });
+        }
+
+        let is_remote = req.workspace.ssh_host_id.is_some();
+        let now = now_ms();
+        let task = Task {
+            id: task_id.clone(),
+            workspace_id: req.workspace.id.clone(),
+            title: explicit_title,
+            provider: req.target.provider.clone(),
+            model: req.target.model.clone(),
+            mode: None,
+            effort: req.target.effort.clone(),
+            approval_policy: ApprovalPolicy::Ask,
+            status: TaskStatus::Starting,
+            unread: false,
+            cwd: req.prepared_worktree.cwd.clone(),
+            worktree: Some(req.prepared_worktree.info.clone()),
+            provider_session_id: None,
+            diff_stats: DiffStats {
+                files: 0,
+                additions: 0,
+                deletions: 0,
+            },
+            pinned: false,
+            archived: false,
+            created_at: now,
+            updated_at: now,
+            last_event_seq: 0,
+            parent: None,
+        };
+
+        let prospective_spec = SessionSpec {
+            task_id: task.id.clone(),
+            cwd: PathBuf::from(&task.cwd),
+            additional_dirs: Vec::new(),
+            model: task.model.clone(),
+            mode: task.mode.clone(),
+            effort: task.effort.clone(),
+            approval_policy: task.approval_policy.clone(),
+            extra_args: Vec::new(),
+            env: Vec::new(),
+            raw_log_path: self.raw_log_path(&task.id),
+        };
+        verify_managed_session_isolation(
+            &task,
+            &prospective_spec,
+            &req.workspace.path,
+            &req.expected_base_commit,
+            is_remote,
+        )?;
+
+        let task_lock = self.task_lock(&task_id);
+        let _guard = task_lock.lock().await;
+
+        if req.cancelled.load(Ordering::Acquire) {
+            return Err(BotExecutionError::CancelledBeforeDispatch {
+                reason: braid_protocol::BotReasonCode::UserCancelled,
+                detail: "托管步骤在创建 Task 前已收到取消请求。".into(),
+            });
+        }
+
+        let turn_state = Arc::new(ManagedBotTurnState {
+            step_id: req.step_id,
+            turn_id: turn_id.clone(),
+            expected_base_commit: req.expected_base_commit,
+            workspace_path: req.workspace.path.clone(),
+            is_remote,
+            cancelled: Arc::clone(&req.cancelled),
+            deleted: AtomicBool::new(false),
+            deleted_notify: tokio::sync::Notify::new(),
+            provider_dispatched: AtomicBool::new(false),
+        });
+        self.managed_bot_turns
+            .lock()
+            .insert(task_id.clone(), Arc::clone(&turn_state));
+        self.lifecycle
+            .disable_auto_retry_for_turn(&task_id, &turn_id);
+
+        if let Err(err) = self.store.tasks().insert(&task).await {
+            self.clear_managed_bot_turn(&task_id, &turn_id);
+            self.lifecycle.clear_no_auto_retry(&task_id);
+            if let Some(wt) = &task.worktree {
+                self.worktrees.rollback_prepared(&req.workspace, wt).await;
+            }
+            let mapped = map_store_error(err);
+            let reason = if mapped.code == BraidError::CONFLICT {
+                Some(braid_protocol::BotReasonCode::IdempotencyConflict)
+            } else {
+                None
+            };
+            return Err(BotExecutionError::TaskCreationFailed {
+                reason,
+                detail: mapped.message,
+            });
+        }
+
+        self.event_bus
+            .init_task_meta(&task_id, true, false, Some(task.provider.clone()));
+
+        let (_task, turn_start_seq, _queued) = self
+            .persist_initial_turn_and_dispatch(
+                task,
+                &req.workspace,
+                turn_id.clone(),
+                req.prompt,
+                now,
+                Some(&turn_state),
+            )
+            .await
+            .map_err(|err| BotExecutionError::TaskCreationFailed {
+                reason: None,
+                detail: err.message,
+            })?;
+
+        Ok(ManagedBotTaskLaunch {
+            turn_start_seq,
+            turn_state,
+        })
     }
 
     async fn start_initial_prompt(&self, task: &Task, content: Vec<ContentBlock>) -> Result<Task> {
@@ -1512,6 +1784,11 @@ impl SessionManager {
             self.sessions.write().remove(task_id);
         }
 
+        // User follow-up prompt on a previously managed Bot task constitutes explicit takeover:
+        // detach the managed first-turn guard and restore ordinary crash/auto-retry behavior.
+        self.managed_bot_turns.lock().remove(task_id);
+        self.lifecycle.clear_no_auto_retry(task_id);
+
         let turn_id = Ulid::generate().to_string();
         let queued_entry = QueuedTask {
             task_id: task.id.clone(),
@@ -1710,6 +1987,49 @@ impl SessionManager {
         let dispatch_turn_id = turn_id
             .clone()
             .or_else(|| prepared.as_ref().map(|start| start.turn_id.clone()));
+
+        let managed_state = self
+            .managed_bot_turns
+            .lock()
+            .get(&task_id)
+            .cloned()
+            .filter(|state| dispatch_turn_id.as_deref() == Some(state.turn_id.as_str()));
+        if let Some(ref state) = managed_state {
+            let cancelled_mem = state.cancelled.load(Ordering::Acquire)
+                || prepared
+                    .as_ref()
+                    .is_some_and(|start| start.cancelled.load(Ordering::Acquire));
+            let cancelled_db = self
+                .store
+                .bots()
+                .get_step_runtime_meta(&state.step_id)
+                .await
+                .ok()
+                .flatten()
+                .is_some_and(|meta| meta.cancel_requested_at.is_some());
+            if cancelled_mem || cancelled_db {
+                state.cancelled.store(true, Ordering::Release);
+                if let Some(start) = prepared.as_ref() {
+                    start.cancelled.store(true, Ordering::Release);
+                }
+                self.remove_prepared_start(&task_id, &state.turn_id);
+                self.event_bus.clear_prepared_turn(&task_id, &state.turn_id);
+                self.scheduler.release(&task_id);
+                self.publish_best_effort(
+                    task_id.clone(),
+                    Some(state.turn_id.clone()),
+                    TaskEvent::TurnCompleted {
+                        turn_id: state.turn_id.clone(),
+                        stop_reason: StopReason::Cancelled,
+                        usage: None,
+                        duration_ms: 0,
+                    },
+                )
+                .await;
+                return;
+            }
+        }
+
         let res = if queued.is_new_task {
             self.start_new_task_session_and_prompt(&task, queued.content, prepared.as_deref())
                 .await
@@ -1731,6 +2051,33 @@ impl SessionManager {
                 // The turn is running now; cancellation should use the live provider session.
                 if let Some(turn_id) = dispatch_turn_id.as_deref() {
                     self.remove_prepared_start(&task_id, turn_id);
+                }
+                // If a managed Bot turn was cancelled mid-start while this task held `task_lock`,
+                // ensure `TurnCompleted(Cancelled)` is persisted and the scheduler slot is released.
+                if let Some(ref state) = managed_state
+                    && state.cancelled.load(Ordering::Acquire)
+                    && self
+                        .store
+                        .tasks()
+                        .get(&task_id)
+                        .await
+                        .ok()
+                        .flatten()
+                        .is_some_and(|t| t.status == TaskStatus::Starting)
+                {
+                    self.event_bus.clear_prepared_turn(&task_id, &state.turn_id);
+                    self.scheduler.release(&task_id);
+                    self.publish_best_effort(
+                        task_id.clone(),
+                        Some(state.turn_id.clone()),
+                        TaskEvent::TurnCompleted {
+                            turn_id: state.turn_id.clone(),
+                            stop_reason: StopReason::Cancelled,
+                            usage: None,
+                            duration_ms: 0,
+                        },
+                    )
+                    .await;
                 }
             }
             Err(err) => {
@@ -2284,6 +2631,7 @@ impl SessionManager {
 
         let task = self.get_task(task_id).await?;
         self.prepared_starts.lock().remove(task_id);
+        let removed_bot_turn = self.managed_bot_turns.lock().remove(task_id);
 
         self.scheduler.remove_task(task_id);
         self.lifecycle.remove_task(task_id);
@@ -2308,6 +2656,10 @@ impl SessionManager {
             .delete(task_id)
             .await
             .map_err(map_store_error)?;
+        if let Some(state) = removed_bot_turn {
+            state.deleted.store(true, Ordering::Release);
+            state.deleted_notify.notify_waiters();
+        }
         if !shared {
             self.worktrees.cleanup_deleted_task(&task).await;
         }
@@ -2374,13 +2726,679 @@ impl SessionManager {
     }
 
     /// Attempts an automatic crash retry only if the task's consecutive crash circuit breaker
-    /// has not tripped. Returns `Ok(false)` when automatic retry is blocked by the breaker.
+    /// has not tripped. Returns `Ok(false)` when automatic retry is blocked by the breaker
+    /// or when the task is still on its managed Bot first turn.
     pub async fn try_auto_retry(&self, task_id: &str) -> Result<bool> {
         if !self.lifecycle.can_auto_retry(task_id) {
             return Ok(false);
         }
+        // Persistent safeguard (survives app restarts): never auto-retry a managed Bot first turn.
+        if let Ok(Some(step)) = self.store.bots().get_step_by_task_id(task_id).await
+            && let Ok(turns) = self.store.turns().list_by_task(task_id).await
+            && turns.len() <= 1
+            && turns
+                .first()
+                .is_none_or(|t| step.turn_id.as_deref() == Some(t.id.as_str()))
+        {
+            return Ok(false);
+        }
         self.retry(task_id).await?;
         Ok(true)
+    }
+
+    /// Inspects whether a specific managed `(task_id, turn_id)` is still queued, preparing,
+    /// running, awaiting approval/question, inactive, deleted, or unverified (`Unknown`).
+    pub(crate) async fn is_managed_turn_active(
+        &self,
+        task_id: &str,
+        turn_id: &str,
+    ) -> Result<ManagedTurnActivity> {
+        let task_lock = self.task_lock(task_id);
+        let guard = match task_lock.try_lock() {
+            Ok(guard) => Some(guard),
+            Err(_) => {
+                // `execute_queued_task` holds `task_lock` while `provider.start` runs.
+                if self
+                    .prepared_starts
+                    .lock()
+                    .get(task_id)
+                    .is_some_and(|start| start.turn_id == turn_id)
+                {
+                    return Ok(ManagedTurnActivity::Preparing);
+                }
+                Some(task_lock.lock().await)
+            }
+        };
+        let _guard = guard;
+
+        let Some(task) = self
+            .store
+            .tasks()
+            .get(task_id)
+            .await
+            .map_err(map_store_error)?
+        else {
+            return Ok(ManagedTurnActivity::TaskDeleted);
+        };
+
+        let turns = self
+            .store
+            .turns()
+            .list_by_task(task_id)
+            .await
+            .map_err(map_store_error)?;
+        let managed_turn = turns.iter().find(|t| t.id == turn_id);
+        let later_turn_exists = turns
+            .iter()
+            .any(|t| t.id != turn_id && managed_turn.is_none_or(|m| t.idx > m.idx));
+        if later_turn_exists {
+            return Ok(ManagedTurnActivity::Inactive);
+        }
+
+        if let Some(mt) = managed_turn
+            && mt.ended_at.is_some()
+        {
+            if mt.stop_reason == Some(StopReason::Error)
+                && crate::ssh::provider_host(&task.provider).is_some()
+                && self
+                    .turn_had_ssh_disconnect_without_completion(task_id, turn_id)
+                    .await
+            {
+                return Ok(ManagedTurnActivity::Unknown);
+            }
+            return Ok(ManagedTurnActivity::Inactive);
+        }
+
+        if self.scheduler.is_queued_turn(task_id, turn_id) {
+            return Ok(ManagedTurnActivity::Queued);
+        }
+
+        if self
+            .prepared_starts
+            .lock()
+            .get(task_id)
+            .is_some_and(|start| start.turn_id == turn_id)
+        {
+            return Ok(ManagedTurnActivity::Preparing);
+        }
+
+        if let Some(pending) = self
+            .approvals
+            .list_pending()
+            .into_iter()
+            .find(|p| p.task_id == task_id)
+        {
+            return Ok(ManagedTurnActivity::WaitingApproval {
+                request_id: Some(pending.request_id),
+            });
+        }
+
+        if let Some(pending) = self
+            .questions
+            .list_pending()
+            .into_iter()
+            .find(|q| q.task_id == task_id && q.mode == QuestionReplyMode::BlockingRpc)
+        {
+            return Ok(ManagedTurnActivity::WaitingQuestion {
+                request_id: Some(pending.request_id),
+            });
+        }
+
+        let live_session = self.sessions.read().get(task_id).cloned();
+        let active_bus_turn = self.event_bus.active_turn_id(task_id);
+        let is_remote = crate::ssh::provider_host(&task.provider).is_some();
+
+        match live_session {
+            Some(session) => {
+                if active_bus_turn.as_deref() == Some(turn_id) || task_is_active(&task.status) {
+                    if session.has_active_turn() {
+                        Ok(ManagedTurnActivity::Running)
+                    } else if task_is_active(&task.status) {
+                        Ok(ManagedTurnActivity::Unknown)
+                    } else {
+                        Ok(ManagedTurnActivity::Inactive)
+                    }
+                } else {
+                    Ok(ManagedTurnActivity::Inactive)
+                }
+            }
+            None => match task.status {
+                TaskStatus::Starting | TaskStatus::Running | TaskStatus::AwaitingApproval => {
+                    Ok(ManagedTurnActivity::Unknown)
+                }
+                TaskStatus::Disconnected => {
+                    if is_remote {
+                        Ok(ManagedTurnActivity::Unknown)
+                    } else {
+                        Ok(ManagedTurnActivity::Inactive)
+                    }
+                }
+                TaskStatus::Idle | TaskStatus::Failed | TaskStatus::Cancelled => {
+                    Ok(ManagedTurnActivity::Inactive)
+                }
+            },
+        }
+    }
+
+    /// Cancels ONLY the exact managed `(task_id, turn_id)` inside the per-task lock.
+    ///
+    /// Guarantees:
+    /// - Checks turn ownership and executes cancellation under the same `task_lock` so a stale
+    ///   cancel request can never interrupt a user's later takeover turn.
+    /// - Never touches ordinary non-Bot tasks or sibling tasks sharing a provider process pool.
+    /// - Never fabricates `Stopped` when cancellation times out, SSH disconnects, or process
+    ///   state is unknown (returns [`ManagedCancelOutcome::Unverified`]).
+    pub(crate) async fn cancel_managed_turn(
+        &self,
+        task_id: &str,
+        turn_id: &str,
+        wait_timeout: Duration,
+    ) -> Result<ManagedCancelOutcome> {
+        // Flip turn-scoped atomic cancellation flags immediately so an in-flight `provider.start`
+        // or queued start observing `task_lock` aborts as soon as possible.
+        if let Some(state) = self.managed_bot_turns.lock().get(task_id).cloned()
+            && state.turn_id == turn_id
+        {
+            state.cancelled.store(true, Ordering::Release);
+        }
+        if let Some(start) = self.prepared_starts.lock().get(task_id).cloned()
+            && start.turn_id == turn_id
+        {
+            start.cancelled.store(true, Ordering::Release);
+        }
+        let dequeued_early = self.scheduler.cancel_queued_turn(task_id, turn_id);
+
+        let task_lock = self.task_lock(task_id);
+        let started_wait = tokio::time::Instant::now();
+        let lock_wait = if wait_timeout.is_zero() {
+            Duration::from_millis(50)
+        } else {
+            wait_timeout
+        };
+        let Ok(guard) = tokio::time::timeout(lock_wait, task_lock.lock()).await else {
+            return Ok(if wait_timeout.is_zero() {
+                ManagedCancelOutcome::CancelRequested {
+                    task_id: task_id.to_owned(),
+                    turn_id: turn_id.to_owned(),
+                }
+            } else {
+                ManagedCancelOutcome::Unverified {
+                    task_id: task_id.to_owned(),
+                    turn_id: turn_id.to_owned(),
+                    reason_code: braid_protocol::BotReasonCode::StopUnverified,
+                    message: "等待任务锁取消托管回合超时，进程状态待核实。".into(),
+                }
+            });
+        };
+
+        self.event_bus.flush().await;
+        let Some(task) = self
+            .store
+            .tasks()
+            .get(task_id)
+            .await
+            .map_err(map_store_error)?
+        else {
+            return Ok(ManagedCancelOutcome::TaskDeleted {
+                task_id: task_id.to_owned(),
+                turn_id: turn_id.to_owned(),
+            });
+        };
+
+        let turns = self
+            .store
+            .turns()
+            .list_by_task(task_id)
+            .await
+            .map_err(map_store_error)?;
+        let managed_turn = turns.iter().find(|t| t.id == turn_id);
+        let later_turn_exists = turns
+            .iter()
+            .any(|t| t.id != turn_id && managed_turn.is_none_or(|m| t.idx > m.idx));
+        let active_bus_turn = self.event_bus.active_turn_id(task_id);
+        let prepared_turn = self
+            .prepared_starts
+            .lock()
+            .get(task_id)
+            .map(|p| p.turn_id.clone());
+        let queued_other = self
+            .scheduler
+            .queued_turn_id(task_id)
+            .is_some_and(|queued_tid| queued_tid != turn_id);
+
+        // Strict turn-ownership gate under `task_lock`: never disturb a user's takeover turn.
+        if later_turn_exists
+            || active_bus_turn
+                .as_deref()
+                .is_some_and(|active_tid| active_tid != turn_id)
+            || prepared_turn
+                .as_deref()
+                .is_some_and(|prep_tid| prep_tid != turn_id)
+            || queued_other
+        {
+            return Ok(ManagedCancelOutcome::TurnNotOwned {
+                task_id: task_id.to_owned(),
+                turn_id: turn_id.to_owned(),
+                taken_over: later_turn_exists,
+                managed_turn_stop_reason: managed_turn.and_then(|t| t.stop_reason.clone()),
+            });
+        }
+
+        let is_remote = crate::ssh::provider_host(&task.provider).is_some();
+
+        // Check if our managed turn already ended cleanly before we needed to cancel.
+        if let Some(mt) = managed_turn
+            && mt.ended_at.is_some()
+            && !dequeued_early
+        {
+            if mt.stop_reason == Some(StopReason::Cancelled) {
+                return Ok(ManagedCancelOutcome::Stopped {
+                    task_id: task_id.to_owned(),
+                    turn_id: turn_id.to_owned(),
+                });
+            }
+            if mt.stop_reason == Some(StopReason::Error)
+                && is_remote
+                && self
+                    .turn_had_ssh_disconnect_without_completion(task_id, turn_id)
+                    .await
+            {
+                return Ok(ManagedCancelOutcome::Unverified {
+                    task_id: task_id.to_owned(),
+                    turn_id: turn_id.to_owned(),
+                    reason_code: braid_protocol::BotReasonCode::StopUnverified,
+                    message: "SSH 连接已断开，无法确认远端托管回合已停止。".into(),
+                });
+            }
+            return Ok(ManagedCancelOutcome::AlreadyFinished {
+                task_id: task_id.to_owned(),
+                turn_id: turn_id.to_owned(),
+                stop_reason: mt.stop_reason.clone(),
+            });
+        }
+
+        // Case 1: Cancelled while queued in TaskScheduler.
+        if dequeued_early || self.scheduler.cancel_queued_turn(task_id, turn_id) {
+            self.remove_prepared_start(task_id, turn_id);
+            self.approvals.clear_task_pending(task_id);
+            self.questions.clear_task_blocking(task_id);
+            self.event_bus.clear_prepared_turn(task_id, turn_id);
+            self.scheduler.release(task_id);
+            self.event_bus
+                .publish_immediate(
+                    task_id.to_owned(),
+                    Some(turn_id.to_owned()),
+                    TaskEvent::TurnCompleted {
+                        turn_id: turn_id.to_owned(),
+                        stop_reason: StopReason::Cancelled,
+                        usage: None,
+                        duration_ms: 0,
+                    },
+                )
+                .await?;
+            self.publish_best_effort(
+                task_id.to_owned(),
+                None,
+                TaskEvent::Notice {
+                    level: NoticeLevel::Info,
+                    message: "已取消排队。".into(),
+                },
+            )
+            .await;
+            return Ok(ManagedCancelOutcome::Stopped {
+                task_id: task_id.to_owned(),
+                turn_id: turn_id.to_owned(),
+            });
+        }
+
+        // Case 2: Cancelled while in `Starting` (prepared before live turn dispatch).
+        if task.status == TaskStatus::Starting
+            && (prepared_turn.as_deref() == Some(turn_id) || managed_turn.is_some())
+        {
+            self.remove_prepared_start(task_id, turn_id);
+            self.approvals.clear_task_pending(task_id);
+            self.questions.clear_task_blocking(task_id);
+            self.event_bus.clear_prepared_turn(task_id, turn_id);
+            self.scheduler.release(task_id);
+            let old_session = self.sessions.write().remove(task_id);
+            if let Some(session) = old_session
+                && let Err(err) = session.shutdown().await
+            {
+                warn!(task_id, error = %err, "Failed to shut down prepared managed bot session");
+            }
+            self.event_bus
+                .publish_immediate(
+                    task_id.to_owned(),
+                    Some(turn_id.to_owned()),
+                    TaskEvent::TurnCompleted {
+                        turn_id: turn_id.to_owned(),
+                        stop_reason: StopReason::Cancelled,
+                        usage: None,
+                        duration_ms: 0,
+                    },
+                )
+                .await?;
+            return Ok(ManagedCancelOutcome::Stopped {
+                task_id: task_id.to_owned(),
+                turn_id: turn_id.to_owned(),
+            });
+        }
+
+        // Case 3: Active live turn (`Running` or `AwaitingApproval` / `WaitingQuestion`).
+        if !task_is_active(&task.status) {
+            if task.status == TaskStatus::Cancelled {
+                return Ok(ManagedCancelOutcome::Stopped {
+                    task_id: task_id.to_owned(),
+                    turn_id: turn_id.to_owned(),
+                });
+            }
+            if managed_turn.is_some_and(|t| t.ended_at.is_none()) {
+                return Ok(ManagedCancelOutcome::Unverified {
+                    task_id: task_id.to_owned(),
+                    turn_id: turn_id.to_owned(),
+                    reason_code: braid_protocol::BotReasonCode::StopUnverified,
+                    message: "托管回合未记录终态且无活动会话，状态待核实。".into(),
+                });
+            }
+            return Ok(ManagedCancelOutcome::AlreadyFinished {
+                task_id: task_id.to_owned(),
+                turn_id: turn_id.to_owned(),
+                stop_reason: managed_turn.and_then(|t| t.stop_reason.clone()),
+            });
+        }
+
+        let live_session = self.sessions.read().get(task_id).cloned();
+        let Some(session) = live_session else {
+            return Ok(ManagedCancelOutcome::Unverified {
+                task_id: task_id.to_owned(),
+                turn_id: turn_id.to_owned(),
+                reason_code: braid_protocol::BotReasonCode::StopUnverified,
+                message: "找不到活动会话句柄，无法确认托管回合已停止。".into(),
+            });
+        };
+
+        // Subscribe BEFORE invoking `session.cancel()` so immediate `TurnCompleted` cannot be missed.
+        let mut bus_rx = self.event_bus.subscribe();
+        self.approvals.clear_task_pending(task_id);
+        self.questions.clear_task_blocking(task_id);
+        self.lifecycle.touch_activity(task_id);
+
+        let session_has_active = session.has_active_turn();
+        let remaining_for_rpc = if wait_timeout.is_zero() {
+            Duration::from_secs(5)
+        } else {
+            wait_timeout
+                .saturating_sub(started_wait.elapsed())
+                .max(Duration::from_millis(100))
+        };
+        let cancel_res = tokio::time::timeout(remaining_for_rpc, session.cancel()).await;
+        match cancel_res {
+            Err(_) => {
+                return Ok(ManagedCancelOutcome::Unverified {
+                    task_id: task_id.to_owned(),
+                    turn_id: turn_id.to_owned(),
+                    reason_code: braid_protocol::BotReasonCode::StopUnverified,
+                    message: "发送取消指令超时，无法确认托管回合已停止。".into(),
+                });
+            }
+            Ok(Err(err)) => {
+                return Ok(ManagedCancelOutcome::Unverified {
+                    task_id: task_id.to_owned(),
+                    turn_id: turn_id.to_owned(),
+                    reason_code: braid_protocol::BotReasonCode::StopUnverified,
+                    message: format!("取消托管回合失败，进程状态待核实：{}", err.message),
+                });
+            }
+            Ok(Ok(())) => {}
+        }
+
+        if wait_timeout.is_zero() {
+            return Ok(ManagedCancelOutcome::CancelRequested {
+                task_id: task_id.to_owned(),
+                turn_id: turn_id.to_owned(),
+            });
+        }
+
+        if !session_has_active {
+            self.event_bus.flush().await;
+            let refreshed = self
+                .store
+                .turns()
+                .list_by_task(task_id)
+                .await
+                .map_err(map_store_error)?;
+            if let Some(mt) = refreshed.into_iter().find(|t| t.id == turn_id)
+                && mt.ended_at.is_some()
+            {
+                return Ok(if mt.stop_reason == Some(StopReason::Cancelled) {
+                    ManagedCancelOutcome::Stopped {
+                        task_id: task_id.to_owned(),
+                        turn_id: turn_id.to_owned(),
+                    }
+                } else {
+                    ManagedCancelOutcome::AlreadyFinished {
+                        task_id: task_id.to_owned(),
+                        turn_id: turn_id.to_owned(),
+                        stop_reason: mt.stop_reason,
+                    }
+                });
+            }
+            if !is_remote {
+                self.scheduler.release(task_id);
+                self.event_bus.clear_prepared_turn(task_id, turn_id);
+                let started_at = managed_turn.map_or_else(now_ms, |t| t.started_at);
+                self.event_bus
+                    .publish_immediate(
+                        task_id.to_owned(),
+                        Some(turn_id.to_owned()),
+                        TaskEvent::TurnCompleted {
+                            turn_id: turn_id.to_owned(),
+                            stop_reason: StopReason::Cancelled,
+                            usage: None,
+                            duration_ms: now_ms().saturating_sub(started_at).max(0) as u64,
+                        },
+                    )
+                    .await?;
+                return Ok(ManagedCancelOutcome::Stopped {
+                    task_id: task_id.to_owned(),
+                    turn_id: turn_id.to_owned(),
+                });
+            }
+        }
+
+        // Release `task_lock` while awaiting asynchronous `TurnCompleted` confirmation from the provider.
+        drop(guard);
+
+        let deadline = started_wait + wait_timeout;
+        loop {
+            let now = tokio::time::Instant::now();
+            if now >= deadline {
+                break;
+            }
+            let wait_slice = deadline.saturating_duration_since(now);
+            match tokio::time::timeout(wait_slice, bus_rx.recv()).await {
+                Ok(Ok(crate::event_bus::CoreEvent::TaskEvent(env))) if env.task_id == task_id => {
+                    match env.event {
+                        TaskEvent::TurnCompleted {
+                            turn_id: tid,
+                            stop_reason,
+                            ..
+                        } if tid == turn_id => {
+                            return Ok(if stop_reason == StopReason::Cancelled {
+                                ManagedCancelOutcome::Stopped {
+                                    task_id: task_id.to_owned(),
+                                    turn_id: turn_id.to_owned(),
+                                }
+                            } else {
+                                ManagedCancelOutcome::AlreadyFinished {
+                                    task_id: task_id.to_owned(),
+                                    turn_id: turn_id.to_owned(),
+                                    stop_reason: Some(stop_reason),
+                                }
+                            });
+                        }
+                        TaskEvent::Notice { message, .. }
+                            if message == crate::ssh::SSH_DISCONNECT_NOTICE =>
+                        {
+                            return Ok(ManagedCancelOutcome::Unverified {
+                                task_id: task_id.to_owned(),
+                                turn_id: turn_id.to_owned(),
+                                reason_code: braid_protocol::BotReasonCode::StopUnverified,
+                                message: "取消期间 SSH 连接断开，无法确认远端回合已停止。".into(),
+                            });
+                        }
+                        TaskEvent::Error { .. } => {
+                            if let Some(outcome) = self
+                                .check_cancel_confirmed_in_store(task_id, turn_id, is_remote)
+                                .await?
+                            {
+                                return Ok(outcome);
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+                Ok(Ok(crate::event_bus::CoreEvent::TaskUpdated(updated)))
+                    if updated.id == task_id
+                        && matches!(
+                            updated.status,
+                            TaskStatus::Cancelled
+                                | TaskStatus::Failed
+                                | TaskStatus::Idle
+                                | TaskStatus::Disconnected
+                        ) =>
+                {
+                    if let Some(outcome) = self
+                        .check_cancel_confirmed_in_store(task_id, turn_id, is_remote)
+                        .await?
+                    {
+                        return Ok(outcome);
+                    }
+                }
+                Ok(Ok(_)) => {}
+                Ok(Err(tokio::sync::broadcast::error::RecvError::Lagged(_))) => {
+                    if let Some(outcome) = self
+                        .check_cancel_confirmed_in_store(task_id, turn_id, is_remote)
+                        .await?
+                    {
+                        return Ok(outcome);
+                    }
+                }
+                Ok(Err(tokio::sync::broadcast::error::RecvError::Closed)) | Err(_) => break,
+            }
+        }
+
+        // Final authoritative DB re-check before reporting Unverified.
+        self.event_bus.flush().await;
+        if let Some(outcome) = self
+            .check_cancel_confirmed_in_store(task_id, turn_id, is_remote)
+            .await?
+        {
+            return Ok(outcome);
+        }
+
+        Ok(ManagedCancelOutcome::Unverified {
+            task_id: task_id.to_owned(),
+            turn_id: turn_id.to_owned(),
+            reason_code: braid_protocol::BotReasonCode::StopUnverified,
+            message: "等待托管回合停止确认超时，进程状态待核实。".into(),
+        })
+    }
+
+    async fn check_cancel_confirmed_in_store(
+        &self,
+        task_id: &str,
+        turn_id: &str,
+        is_remote: bool,
+    ) -> Result<Option<ManagedCancelOutcome>> {
+        let Some(_) = self
+            .store
+            .tasks()
+            .get(task_id)
+            .await
+            .map_err(map_store_error)?
+        else {
+            return Ok(Some(ManagedCancelOutcome::TaskDeleted {
+                task_id: task_id.to_owned(),
+                turn_id: turn_id.to_owned(),
+            }));
+        };
+        let turns = self
+            .store
+            .turns()
+            .list_by_task(task_id)
+            .await
+            .map_err(map_store_error)?;
+        let Some(mt) = turns.into_iter().find(|t| t.id == turn_id) else {
+            return Ok(None);
+        };
+        if mt.ended_at.is_none() {
+            return Ok(None);
+        }
+        if mt.stop_reason == Some(StopReason::Cancelled) {
+            return Ok(Some(ManagedCancelOutcome::Stopped {
+                task_id: task_id.to_owned(),
+                turn_id: turn_id.to_owned(),
+            }));
+        }
+        if mt.stop_reason == Some(StopReason::Error)
+            && is_remote
+            && self
+                .turn_had_ssh_disconnect_without_completion(task_id, turn_id)
+                .await
+        {
+            return Ok(Some(ManagedCancelOutcome::Unverified {
+                task_id: task_id.to_owned(),
+                turn_id: turn_id.to_owned(),
+                reason_code: braid_protocol::BotReasonCode::StopUnverified,
+                message: "取消期间 SSH 连接断开，无法确认远端回合已停止。".into(),
+            }));
+        }
+        Ok(Some(ManagedCancelOutcome::AlreadyFinished {
+            task_id: task_id.to_owned(),
+            turn_id: turn_id.to_owned(),
+            stop_reason: mt.stop_reason,
+        }))
+    }
+
+    async fn turn_had_ssh_disconnect_without_completion(
+        &self,
+        task_id: &str,
+        turn_id: &str,
+    ) -> bool {
+        let mut cursor = 0u64;
+        let mut saw_disconnect = false;
+        let mut saw_completion = false;
+        let mut in_turn = false;
+        while let Ok(page) = self.store.events().after(task_id, cursor, 1000).await {
+            if page.is_empty() {
+                break;
+            }
+            for env in &page {
+                cursor = env.seq;
+                match &env.event {
+                    TaskEvent::TurnStarted { turn_id: tid, .. } => {
+                        in_turn = tid == turn_id;
+                    }
+                    TaskEvent::TurnCompleted { turn_id: tid, .. } if tid == turn_id => {
+                        saw_completion = true;
+                        in_turn = false;
+                    }
+                    TaskEvent::Notice { message, .. }
+                        if message == crate::ssh::SSH_DISCONNECT_NOTICE
+                            && (env.turn_id.as_deref() == Some(turn_id)
+                                || (env.turn_id.is_none() && in_turn)) =>
+                    {
+                        saw_disconnect = true;
+                    }
+                    _ => {}
+                }
+            }
+            if page.len() < 1000 {
+                break;
+            }
+        }
+        saw_disconnect && !saw_completion
     }
 
     /// Releases idle sessions while retaining their provider session IDs for automatic resume.
@@ -2869,7 +3887,18 @@ impl SessionManager {
             || Ulid::generate().to_string(),
             |start| start.turn_id.clone(),
         );
-        let cancelled = || prepared.is_some_and(|start| start.cancelled.load(Ordering::Acquire));
+        let managed_state = self
+            .managed_bot_turns
+            .lock()
+            .get(&task.id)
+            .cloned()
+            .filter(|state| state.turn_id == turn_id);
+        let cancelled = || {
+            prepared.is_some_and(|start| start.cancelled.load(Ordering::Acquire))
+                || managed_state
+                    .as_ref()
+                    .is_some_and(|state| state.cancelled.load(Ordering::Acquire))
+        };
         if cancelled() {
             return Ok(turn_id);
         }
@@ -3275,7 +4304,18 @@ impl SessionManager {
             self.snapshot_turn_baseline(task, &turn_id).await;
         }
 
-        if prepared.is_some_and(|start| start.cancelled.load(Ordering::Acquire)) {
+        let managed_state = self
+            .managed_bot_turns
+            .lock()
+            .get(&task.id)
+            .cloned()
+            .filter(|state| state.turn_id == turn_id);
+
+        if prepared.is_some_and(|start| start.cancelled.load(Ordering::Acquire))
+            || managed_state
+                .as_ref()
+                .is_some_and(|state| state.cancelled.load(Ordering::Acquire))
+        {
             self.abort_prepared_session(&task.id).await;
             return Ok(turn_id);
         }
@@ -3296,8 +4336,19 @@ impl SessionManager {
 
         self.notify_same_dir_conflict(task, &turn_id).await;
 
+        if let Some(ref state) = managed_state {
+            if state.cancelled.load(Ordering::Acquire) {
+                self.abort_prepared_session(&task.id).await;
+                return Ok(turn_id);
+            }
+            state.provider_dispatched.store(true, Ordering::Release);
+        }
+
         if let Err(err) = session.prompt(turn_id.clone(), content).await {
             let cancelled = prepared.is_some_and(|start| start.cancelled.load(Ordering::Acquire))
+                || managed_state
+                    .as_ref()
+                    .is_some_and(|state| state.cancelled.load(Ordering::Acquire))
                 || self
                     .get_task(&task.id)
                     .await
@@ -3423,7 +4474,10 @@ impl SessionManager {
                 )
             })?;
 
-        let additional_dirs = if crate::workspace::is_scratch_workspace_id(&task.workspace_id) {
+        let managed_guard = self.managed_bot_turns.lock().get(&task.id).cloned();
+        let additional_dirs = if managed_guard.is_some()
+            || crate::workspace::is_scratch_workspace_id(&task.workspace_id)
+        {
             Vec::new()
         } else {
             self.store
@@ -3436,7 +4490,7 @@ impl SessionManager {
                 .unwrap_or_default()
         };
 
-        Ok(SessionSpec {
+        let spec = SessionSpec {
             task_id: task.id.clone(),
             cwd: PathBuf::from(&task.cwd),
             additional_dirs,
@@ -3447,7 +4501,20 @@ impl SessionManager {
             extra_args: Vec::new(),
             env: Vec::new(),
             raw_log_path: self.raw_log_path(&task.id),
-        })
+        };
+
+        if let Some(guard) = managed_guard {
+            verify_managed_session_isolation(
+                task,
+                &spec,
+                &guard.workspace_path,
+                &guard.expected_base_commit,
+                guard.is_remote,
+            )
+            .map_err(BraidError::from)?;
+        }
+
+        Ok(spec)
     }
 
     fn raw_log_path(&self, task_id: &str) -> PathBuf {
