@@ -5291,4 +5291,62 @@ export const en: Record<MessageKey, string> = {
     "Stop signal sent, but process exit is not yet verified.",
   "bots.reason.timeout":
     "Request timed out. Your draft and request ID are preserved for safe retry.",
+
+  // Bot shell navigation, sidebar entry, return banner & unified inbox (WP-160)
+  "nav.bots": "My Bots",
+  "nav.botsRunning": "My Bots · {count} running",
+  "nav.botsPending": "My Bots · {count} pending",
+  "shell.collapseBotsSidebar": "Collapse Bots sidebar",
+  "command.botsOpen": "Open My Bots",
+  "command.botsNew": "New Bot",
+  "command.botsStopAll": "Stop All Bots",
+
+  "botShell.sidebar.sectionAria": "My Bots",
+  "botShell.sidebar.toggleAria": "Toggle My Bots ({count})",
+  "botShell.sidebar.openAll": "Open Bots workspace",
+  "botShell.sidebar.viewAllCount": "View all {count} Bots",
+  "botShell.sidebar.emptyAction": "No bots yet · Create",
+  "botShell.sidebar.runningBadge": "{count} bot(s) running",
+  "botShell.sidebar.pendingBadge": "{count} bot item(s) pending",
+  "botShell.sidebar.loadFailed": "Failed to load Bots",
+
+  "botShell.return.bannerAria": "Return to originating Bot Run",
+  "botShell.return.fromBot": 'From Bot "{botName}" delegation',
+  "botShell.return.viewDiff": "View Diff",
+  "botShell.return.backToRun": "Back to Bot Run",
+  "botShell.missingTask.toast":
+    "Original session was deleted or is unavailable; historical Bot Run summary and records remain preserved.",
+  "botShell.missingTask.bannerTitle":
+    "Linked original session is no longer available ({taskId})",
+  "botShell.missingTask.bannerDesc":
+    "The original task was deleted or could not be loaded. This run's summary, usage, and records remain preserved.",
+  "botShell.missingTask.deletedReturned":
+    "The linked Bot session was deleted; returned safely to the originating Bot Run.",
+  "botShell.missingTask.dismiss": "Dismiss",
+
+  "botShell.stopAll.aria": "Stop all active Bot runs",
+  "botShell.stopAll.scopeNote":
+    "Cancels active Bot-managed turns only; ordinary project and scratch chats are unaffected",
+  "botShell.stopAll.reportSummary":
+    "Requested stop for {requested}, {unverified} unverified",
+
+  "attention.kind.botPlanConfirm": "Confirm Plan",
+  "attention.kind.botReviewAccept": "Review & Accept",
+  "attention.kind.botReconcile": "Verify Stop",
+  "attention.bot.planConfirmTitle": "Plan awaiting confirmation: {goal}",
+  "attention.bot.planConfirmFallback":
+    "Execution plan awaiting confirmation (0 workers before confirm)",
+  "attention.bot.reviewAcceptTitle": "Run ready for acceptance: {goal}",
+  "attention.bot.reviewAcceptFallback":
+    "Delegation finished; review results before accepting",
+  "attention.bot.reconcileTitle": "Status needs verification: {goal}",
+  "attention.bot.reconcileFallback":
+    "Stop or recovery is unverified; inspect linked sessions and worktrees manually",
+  "attention.bot.openPlanAction": "Review Plan",
+  "attention.bot.openReviewAction": "Review & Accept",
+  "attention.bot.openReconcileAction": "Inspect Status",
+  "attention.bot.planShortcutGuardNote":
+    "Review and confirm manually in workspace (unaffected by Y/A/N approval shortcuts)",
+  "attention.bot.originBadge": "Bot · {name}",
+  "attention.bot.openRunLink": "Open Bot Run",
 };

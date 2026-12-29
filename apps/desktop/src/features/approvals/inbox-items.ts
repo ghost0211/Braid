@@ -1,4 +1,6 @@
 import type {
+  BotPendingAction,
+  BotSummary,
   PendingApproval,
   PendingQuestion,
   Task,
@@ -13,6 +15,7 @@ import {
   isTaskDismissed,
   useAttentionPrefsStore,
 } from "../../stores/attention-prefs";
+import { useBotsStore } from "../../stores/bots";
 import { questionKey, useQuestionsStore } from "../../stores/questions";
 import { useTasksStore } from "../../stores/tasks";
 import {
@@ -24,10 +27,19 @@ import {
   isScratchWorkspace,
   useWorkspacesStore,
 } from "../../stores/workspaces";
+import {
+  type BotPendingTaskLink,
+  botPendingActionItemId,
+  deduplicateBotPendingActions,
+} from "../bot-shell/inbox-dedup";
+import { openBotWorkspace } from "../bot-shell/navigation";
 
 export type InboxItemKind =
   | "approval"
   | "question"
+  | "botPlanConfirm"
+  | "botReconcile"
+  | "botReviewAccept"
   | "failed"
   | "stalled"
   | "completed";
@@ -42,14 +54,26 @@ export const INBOX_FILTER_ORDER: readonly InboxFilter[] = [
   "muted",
 ];
 
-/** Priority ranking from most urgent (0) to normal (4). */
+/** Priority ranking from most urgent (0) to normal (7). */
 export const INBOX_KIND_PRIORITY: Readonly<Record<InboxItemKind, number>> = {
   approval: 0,
   question: 1,
-  failed: 2,
-  stalled: 3,
-  completed: 4,
+  botPlanConfirm: 2,
+  botReconcile: 3,
+  botReviewAccept: 4,
+  failed: 5,
+  stalled: 6,
+  completed: 7,
 };
+
+/** Returns whether an inbox item kind represents a Bot-unique action. */
+export function isBotInboxKind(kind: InboxItemKind): boolean {
+  return (
+    kind === "botPlanConfirm" ||
+    kind === "botReconcile" ||
+    kind === "botReviewAccept"
+  );
+}
 
 export interface UnifiedInboxItem {
   /** Stable unique identifier across all 5 categories. */
@@ -83,6 +107,18 @@ export interface UnifiedInboxItem {
   approval?: PendingApproval;
   question?: PendingQuestion;
   task?: Task;
+  botAction?: BotPendingAction;
+  botName?: string;
+  botRunGoal?: string;
+  botLink?: BotPendingTaskLink;
+}
+
+export interface InboxBotCounts {
+  planConfirm: number;
+  reviewAccept: number;
+  reconcile: number;
+  total: number;
+  deduplicated: number;
 }
 
 export interface InboxCounts {
@@ -96,9 +132,9 @@ export interface InboxCounts {
   question: number;
   failed: number;
   stalled: number;
-  /** Strong blocking count: active (non-muted, non-snoozed) approval + question + failed. */
+  /** Strong blocking count: active (non-muted, non-snoozed) approval + question + Bot pending + failed. */
   blocking: number;
-  /** Backwards-compatible interactive blocking count: active approval + blocking question. */
+  /** Interactive actionable count: active approval + blocking question + Bot plan/reconcile/review. */
   interactiveBlocking: number;
 }
 
@@ -108,6 +144,7 @@ export interface InboxAggregation {
   mutedItems: UnifiedInboxItem[];
   allItems: UnifiedInboxItem[];
   counts: InboxCounts;
+  botCounts: InboxBotCounts;
 }
 
 export interface BuildInboxItemsInput {
@@ -117,6 +154,7 @@ export interface BuildInboxItemsInput {
   workspaces: readonly Workspace[];
   transcripts: Readonly<Record<string, TranscriptState | undefined>>;
   prefs: AttentionPrefs;
+  botSummaries?: readonly BotSummary[];
   nowMs?: number;
 }
 
@@ -230,6 +268,8 @@ function compareInboxItems(
     if (
       left.kind === "approval" ||
       left.kind === "question" ||
+      left.kind === "botPlanConfirm" ||
+      left.kind === "botReconcile" ||
       left.kind === "stalled"
     ) {
       return left.waitingSince - right.waitingSince;
@@ -240,8 +280,9 @@ function compareInboxItems(
 }
 
 /**
- * Aggregates all 5 attention categories (`approval`, `question`, `failed`,
- * `stalled`, `completed`) using purely local state and local timestamps.
+ * Aggregates existing attention categories (`approval`, `question`, `failed`,
+ * `stalled`, `completed`) together with strictly deduplicated Bot-unique pending actions
+ * (`botPlanConfirm`, `botReconcile`, `botReviewAccept`).
  */
 export function buildInboxItems(input: BuildInboxItemsInput): InboxAggregation {
   const nowMs = input.nowMs ?? Date.now();
@@ -251,6 +292,12 @@ export function buildInboxItems(input: BuildInboxItemsInput): InboxAggregation {
   );
   const blockedTaskIds = new Set<string>();
   const rawItems: UnifiedInboxItem[] = [];
+
+  const botDedup = deduplicateBotPendingActions({
+    botSummaries: input.botSummaries ?? [],
+    approvals: input.approvals,
+    questions: input.questions,
+  });
 
   const workspaceMeta = (task: Task | undefined) => {
     if (!task || isScratchWorkspace(task.workspaceId)) {
@@ -262,7 +309,7 @@ export function buildInboxItems(input: BuildInboxItemsInput): InboxAggregation {
     };
   };
 
-  // 1. Approvals (highest priority)
+  // 1. Approvals (highest priority; Bot-managed approvals stay single rows annotated with botLink)
   for (const approval of input.approvals) {
     blockedTaskIds.add(approval.taskId);
     const task = tasksById.get(approval.taskId);
@@ -276,6 +323,9 @@ export function buildInboxItems(input: BuildInboxItemsInput): InboxAggregation {
     const id = approvalInboxItemId(approval.taskId, approval.requestId);
     const activity = resolveActivityText(task, transcript);
     const { planTotal, planDone } = resolvePlanStats(transcript);
+    const botLink = botDedup.approvalBotLinks.get(
+      approvalKey(approval.taskId, approval.requestId),
+    );
 
     rawItems.push({
       id,
@@ -304,10 +354,11 @@ export function buildInboxItems(input: BuildInboxItemsInput): InboxAggregation {
       snoozedUntil: getSnoozeUntil(input.prefs, id, approval.taskId, nowMs),
       approval,
       task,
+      ...(botLink ? { botLink } : {}),
     });
   }
 
-  // 2. Blocking questionnaires
+  // 2. Blocking questionnaires (Bot-managed questions stay single rows annotated with botLink)
   for (const question of input.questions) {
     if (question.mode !== "blockingRpc") continue;
     blockedTaskIds.add(question.taskId);
@@ -324,6 +375,9 @@ export function buildInboxItems(input: BuildInboxItemsInput): InboxAggregation {
       question.title?.trim() || question.questions[0]?.prompt?.trim() || "";
     const activity = resolveActivityText(task, transcript);
     const { planTotal, planDone } = resolvePlanStats(transcript);
+    const botLink = botDedup.questionBotLinks.get(
+      questionKey(question.taskId, question.requestId),
+    );
 
     rawItems.push({
       id,
@@ -351,6 +405,58 @@ export function buildInboxItems(input: BuildInboxItemsInput): InboxAggregation {
       snoozedUntil: getSnoozeUntil(input.prefs, id, question.taskId, nowMs),
       question,
       task,
+      ...(botLink ? { botLink } : {}),
+    });
+  }
+
+  // 2.5. Deduplicated Bot-unique actions: planConfirm, reconcile, reviewAccept
+  for (const { action, summary } of botDedup.botOnlyActions) {
+    const kind: InboxItemKind =
+      action.kind === "planConfirm"
+        ? "botPlanConfirm"
+        : action.kind === "reconcile"
+          ? "botReconcile"
+          : "botReviewAccept";
+    const id = botPendingActionItemId(action);
+    const workspaceId =
+      summary.workspaceId && !isScratchWorkspace(summary.workspaceId)
+        ? summary.workspaceId
+        : null;
+    const workspaceName =
+      summary.workspaceName ??
+      (workspaceId ? (workspacesById.get(workspaceId)?.name ?? null) : null);
+    const muted = Boolean(
+      workspaceId && input.prefs.mutedWorkspaceIds.includes(workspaceId),
+    );
+    const goalPreview = summary.currentRun?.goalPreview?.trim() ?? "";
+
+    rawItems.push({
+      id,
+      kind,
+      priority: INBOX_KIND_PRIORITY[kind],
+      taskId: action.taskId ?? "",
+      taskTitle: summary.name,
+      provider: summary.coordinatorProvider,
+      workspaceId,
+      workspaceName,
+      title: goalPreview,
+      lastActivityText: null,
+      diffFiles: 0,
+      diffAdditions: 0,
+      diffDeletions: 0,
+      planTotal: summary.currentRun?.stepCount ?? 0,
+      planDone: summary.currentRun?.completedStepCount ?? 0,
+      waitingSince: action.createdAt,
+      waitingMs: Math.max(0, nowMs - action.createdAt),
+      unread: false,
+      disconnected: false,
+      lastEventSeq: 0,
+      muted,
+      mutedBy: muted ? "workspace" : null,
+      snoozedUntil: getSnoozeUntil(input.prefs, id, "", nowMs),
+      botAction: action,
+      botName: summary.name,
+      botRunGoal: goalPreview,
     });
   }
 
@@ -408,6 +514,7 @@ export function buildInboxItems(input: BuildInboxItemsInput): InboxAggregation {
     if (
       (task.status === "running" || task.status === "starting") &&
       !blockedTaskIds.has(task.id) &&
+      !botDedup.suppressedCompletedTaskIds.has(task.id) &&
       !dismissed
     ) {
       const idleMs = nowMs - lastProgressAt;
@@ -443,11 +550,12 @@ export function buildInboxItems(input: BuildInboxItemsInput): InboxAggregation {
       continue;
     }
 
-    // 5. Completed task with unread flag awaiting review
+    // 5. Completed task with unread flag awaiting review (suppressed if already covered by Bot review/plan action)
     if (
       task.status === "idle" &&
       task.unread &&
       !blockedTaskIds.has(task.id) &&
+      !botDedup.suppressedCompletedTaskIds.has(task.id) &&
       !dismissed
     ) {
       const id = taskInboxItemId("completed", task.id);
@@ -505,6 +613,9 @@ export function buildInboxItems(input: BuildInboxItemsInput): InboxAggregation {
 
   let approval = 0;
   let question = 0;
+  let botPlanConfirm = 0;
+  let botReconcile = 0;
+  let botReviewAccept = 0;
   let failed = 0;
   let stalled = 0;
   let completed = 0;
@@ -515,6 +626,15 @@ export function buildInboxItems(input: BuildInboxItemsInput): InboxAggregation {
         break;
       case "question":
         question += 1;
+        break;
+      case "botPlanConfirm":
+        botPlanConfirm += 1;
+        break;
+      case "botReconcile":
+        botReconcile += 1;
+        break;
+      case "botReviewAccept":
+        botReviewAccept += 1;
         break;
       case "failed":
         failed += 1;
@@ -528,9 +648,10 @@ export function buildInboxItems(input: BuildInboxItemsInput): InboxAggregation {
     }
   }
 
+  const botTotal = botPlanConfirm + botReconcile + botReviewAccept;
   const counts: InboxCounts = {
     all: activeItems.length,
-    action: approval + question,
+    action: approval + question + botTotal,
     problem: failed + stalled,
     completed,
     muted: mutedItems.length,
@@ -539,8 +660,8 @@ export function buildInboxItems(input: BuildInboxItemsInput): InboxAggregation {
     question,
     failed,
     stalled,
-    blocking: approval + question + failed,
-    interactiveBlocking: approval + question,
+    blocking: approval + question + botTotal + failed,
+    interactiveBlocking: approval + question + botTotal,
   };
 
   return {
@@ -549,6 +670,13 @@ export function buildInboxItems(input: BuildInboxItemsInput): InboxAggregation {
     mutedItems,
     allItems: [...activeItems, ...snoozedItems, ...mutedItems],
     counts,
+    botCounts: {
+      planConfirm: botPlanConfirm,
+      reviewAccept: botReviewAccept,
+      reconcile: botReconcile,
+      total: botTotal,
+      deduplicated: botDedup.deduplicatedCount,
+    },
   };
 }
 
@@ -562,7 +690,10 @@ export function filterInboxItems(
       return aggregation.activeItems;
     case "action":
       return aggregation.activeItems.filter(
-        (item) => item.kind === "approval" || item.kind === "question",
+        (item) =>
+          item.kind === "approval" ||
+          item.kind === "question" ||
+          isBotInboxKind(item.kind),
       );
     case "problem":
       return aggregation.activeItems.filter(
@@ -577,32 +708,40 @@ export function filterInboxItems(
   }
 }
 
+function attentionTargetKey(item: UnifiedInboxItem): string {
+  if (item.botAction) {
+    return `bot:${item.botAction.botId}:${item.botAction.runId}`;
+  }
+  return item.taskId;
+}
+
 /**
  * Picks the next unique unmuted, unsnoozed attention item in priority order
- * (`approval -> question -> failed -> stalled -> completed`), cycling cleanly
- * when the user is already viewing one of the attention tasks.
+ * (`approval -> question -> botPlanConfirm -> botReconcile -> botReviewAccept -> failed -> stalled -> completed`),
+ * cycling cleanly when the user is already viewing one of the attention tasks or Bot runs.
  */
 export function pickNextAttentionItem(
   activeItems: readonly UnifiedInboxItem[],
-  currentTaskId: string | null,
+  currentTargetKey: string | null,
 ): UnifiedInboxItem | null {
-  const uniqueByTask: UnifiedInboxItem[] = [];
+  const uniqueByTarget: UnifiedInboxItem[] = [];
   const seen = new Set<string>();
   for (const item of activeItems) {
-    if (seen.has(item.taskId)) continue;
-    seen.add(item.taskId);
-    uniqueByTask.push(item);
+    const key = attentionTargetKey(item);
+    if (!key || seen.has(key)) continue;
+    seen.add(key);
+    uniqueByTarget.push(item);
   }
-  if (uniqueByTask.length === 0) return null;
-  if (!currentTaskId) return uniqueByTask[0];
-  const currentIndex = uniqueByTask.findIndex(
-    (item) => item.taskId === currentTaskId,
+  if (uniqueByTarget.length === 0) return null;
+  if (!currentTargetKey) return uniqueByTarget[0];
+  const currentIndex = uniqueByTarget.findIndex(
+    (item) => attentionTargetKey(item) === currentTargetKey,
   );
-  if (currentIndex < 0) return uniqueByTask[0];
-  return uniqueByTask[(currentIndex + 1) % uniqueByTask.length];
+  if (currentIndex < 0) return uniqueByTarget[0];
+  return uniqueByTarget[(currentIndex + 1) % uniqueByTarget.length];
 }
 
-/** Selects the next highest-priority task needing attention from live stores. */
+/** Selects the next highest-priority task or Bot Run needing attention from live stores. */
 export function jumpToNextAttentionTask(options?: {
   nowMs?: number;
   closeInbox?: boolean;
@@ -614,6 +753,7 @@ export function jumpToNextAttentionTask(options?: {
     tasks: useTasksStore.getState().tasks,
     workspaces: useWorkspacesStore.getState().workspaces,
     transcripts: useTranscriptStore.getState().tasks,
+    botSummaries: useBotsStore.getState().summaries,
     prefs: {
       snoozedUntil: prefsState.snoozedUntil,
       mutedTaskIds: prefsState.mutedTaskIds,
@@ -625,14 +765,23 @@ export function jumpToNextAttentionTask(options?: {
   });
 
   const ui = useUiStore.getState();
-  const currentTaskId = ui.view === "main" ? ui.selectedTaskId : null;
-  const next = pickNextAttentionItem(aggregation.activeItems, currentTaskId);
+  const currentTargetKey =
+    ui.view === "main"
+      ? ui.selectedTaskId
+      : ui.view === "bots" && ui.selectedBotId && ui.selectedBotRunId
+        ? `bot:${ui.selectedBotId}:${ui.selectedBotRunId}`
+        : null;
+  const next = pickNextAttentionItem(aggregation.activeItems, currentTargetKey);
   if (!next) {
     toast(t("attention.jump.empty"), "info");
     return null;
   }
 
-  ui.selectTask(next.taskId);
+  if (next.botAction) {
+    openBotWorkspace(next.botAction.botId, next.botAction.runId, "chat");
+  } else {
+    ui.selectTask(next.taskId);
+  }
   if (options?.closeInbox !== false) {
     useApprovalsStore.getState().setInboxOpen(false);
   }

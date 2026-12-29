@@ -1,6 +1,9 @@
 import { useEffect } from "react";
+import { toast } from "../components/ui";
+import { connectBotShellSync } from "../features/bot-shell/sync";
 import { shouldShowOnboarding } from "../features/onboarding/should-show";
 import { useProviderConfigsStore } from "../features/settings/provider-meta";
+import { t } from "../i18n";
 import { useProvidersStore } from "../stores/providers";
 import { bindAppearance, useSettingsStore } from "../stores/settings";
 import { useSshHostsStore } from "../stores/ssh-hosts";
@@ -86,6 +89,7 @@ export function useBootstrap() {
       bindShortcuts(),
       useTasksStore.getState().connect(),
       useProvidersStore.getState().connect(),
+      connectBotShellSync(),
       useTasksStore.subscribe(({ tasks }, previous) => {
         const ui = useUiStore.getState();
         const id = ui.selectedTaskId;
@@ -96,6 +100,29 @@ export function useBootstrap() {
         )
           return;
         if (!previous.tasks.some((task) => task.id === id)) return;
+
+        const returnCtx = ui.botReturnContext;
+        if (returnCtx && returnCtx.taskId === id) {
+          useUiStore.setState({
+            selectedTaskId: null,
+            recentTaskIds: ui.recentTaskIds.filter((taskId) => taskId !== id),
+            rightPanelPayload: undefined,
+            botReturnContext: null,
+            missingBotTaskNotice: {
+              taskId: id,
+              botId: returnCtx.botId,
+              runId: returnCtx.runId,
+              reason: "deleted",
+            },
+            selectedBotId: returnCtx.botId,
+            selectedBotRunId: returnCtx.runId,
+            selectedBotTab: returnCtx.tab ?? "chat",
+            view: ui.view === "main" ? "bots" : ui.view,
+          });
+          toast(t("botShell.missingTask.deletedReturned"), "info");
+          return;
+        }
+
         useUiStore.setState({
           selectedTaskId: null,
           recentTaskIds: ui.recentTaskIds.filter((taskId) => taskId !== id),
