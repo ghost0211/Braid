@@ -3539,3 +3539,242 @@ async fn wp163_block_unstarted_steps_late_cancel_and_reconcile_store_transaction
     );
     assert!(bots.list_recoverable_runs().await.unwrap().is_empty());
 }
+
+#[tokio::test]
+async fn wp166_store_reconciling_plan_draft_and_completed_error_cleanup() {
+    let dir = TempDir::new().unwrap();
+    let store = Store::open_in(dir.path()).await.unwrap();
+    store
+        .workspaces()
+        .insert(&sample_workspace("ws-wp166", "D:/repo/wp166", true, None))
+        .await
+        .unwrap();
+    let bots = store.bots().at(DAY_1_NOON);
+    let mut input = sample_bot_input("ws-wp166");
+    input.name = "WP-166 Store Bot".into();
+    let bot = bots.save_bot(input).await.unwrap();
+
+    // 1. Pre-plan `Reconciling` run (even after a prior cancel attempt set `cancel_requested_at`)
+    //    can record a validated plan draft into `AwaitingPlan`, clear stale error/reason/cancel
+    //    fields, append BOTH `PlanParsed` and `RunReconciled`, and be confirmed cleanly.
+    let plan_run = bots
+        .create_or_reuse_run(CreateBotRunInput {
+            bot_id: bot.id.clone(),
+            request_id: "req-wp166-plan-reconcile".into(),
+            mode: BotRunMode::Plan,
+            goal: "验证 Reconciling -> AwaitingPlan".into(),
+            expected_profile_revision: bot.revision,
+            expected_memory_revision: bot.memory_revision.clone(),
+            base_commit: "a1b2c3d4".into(),
+            base_branch: Some("main".into()),
+            coordinator_step_title: "协调规划".into(),
+            run_id: None,
+            coordinator_step_id: None,
+            coordinator_task_id: None,
+            coordinator_turn_id: None,
+        })
+        .await
+        .unwrap()
+        .run;
+    let coord_id = plan_run.steps[0].id.clone();
+    bots.claim_step_launch(&coord_id).await.unwrap();
+    bots.mark_step_running(MarkStepRunningInput {
+        step_id: coord_id.clone(),
+        worktree_path: None,
+        worktree_branch: None,
+    })
+    .await
+    .unwrap();
+    let rec = bots
+        .mark_run_reconciling(MarkRunReconcilingInput {
+            run_id: plan_run.id.clone(),
+            expected_revision: None,
+            step_ids: vec![coord_id.clone()],
+            reason_code: BotReasonCode::ReconciliationPending,
+            error: Some("断连待核实".into()),
+        })
+        .await
+        .unwrap();
+    assert_eq!(rec.status, BotRunStatus::Reconciling);
+    assert_eq!(rec.steps[0].error.as_deref(), Some("断连待核实"));
+
+    // Simulate user cancel attempt during SSH disconnect (keeps Reconciling, sets cancel_requested_at).
+    let rec_cancelled_intent = bots
+        .request_run_cancel(&rec.id, BotReasonCode::UserCancelled)
+        .await
+        .unwrap()
+        .run;
+    assert_eq!(rec_cancelled_intent.status, BotRunStatus::Reconciling);
+
+    // Settling coordinator Completed clears stale reconciling error & preserves `bot_runs.revision`!
+    let rev_before_step_settle = rec_cancelled_intent.revision;
+    let settled_coord = bots
+        .settle_and_finish_step(SettleStepInput {
+            step_id: coord_id.clone(),
+            status: BotStepStatus::Completed,
+            stop_reason: Some(StopReason::EndTurn),
+            reason_code: None,
+            after_seq: Some(5),
+            usage: Some(TokenUsage {
+                input: 80,
+                output: 30,
+                cached: None,
+                reasoning: None,
+            }),
+            summary: Some("合法两项计划".into()),
+            error: None,
+            diff_stats: None,
+            worktree_path: None,
+            worktree_branch: None,
+        })
+        .await
+        .unwrap();
+    assert_eq!(settled_coord.step.status, BotStepStatus::Completed);
+    assert!(
+        settled_coord.step.error.is_none(),
+        "settling a reconciling step to Completed must clear stale reconciling error"
+    );
+    let run_after_step_settle = bots.get_run(&rec.id).await.unwrap().unwrap();
+    assert_eq!(
+        run_after_step_settle.revision, rev_before_step_settle,
+        "settle_and_finish_step must not alter bot_runs.revision"
+    );
+
+    // Record plan draft directly from `Reconciling` -> `AwaitingPlan`.
+    let awaiting = bots
+        .record_plan_draft(RecordPlanDraftInput {
+            run_id: rec.id.clone(),
+            expected_revision: rev_before_step_settle,
+            plan: sample_plan_draft(),
+        })
+        .await
+        .unwrap();
+    assert_eq!(awaiting.status, BotRunStatus::AwaitingPlan);
+    assert_eq!(awaiting.revision, rev_before_step_settle + 1);
+    assert!(awaiting.reason_code.is_none());
+    assert!(awaiting.error.is_none());
+    assert_eq!(awaiting.plan.as_ref().unwrap().items.len(), 2);
+    assert_eq!(awaiting.steps.len(), 1, "zero workers before confirm");
+
+    let audits = bots
+        .list_audit(BotAuditQuery {
+            bot_id: Some(bot.id.clone()),
+            run_id: Some(awaiting.id.clone()),
+            limit: Some(50),
+        })
+        .await
+        .unwrap();
+    assert!(
+        audits
+            .iter()
+            .any(|a| a.action == BotAuditAction::PlanParsed)
+    );
+    assert!(
+        audits
+            .iter()
+            .any(|a| a.action == BotAuditAction::RunReconciled)
+    );
+
+    // Subsequent `confirm_plan_and_reserve_workers` succeeds cleanly (stale cancel_requested_at cleared!).
+    let exec = bots
+        .confirm_plan_and_reserve_workers(ConfirmPlanInput {
+            run_id: awaiting.id.clone(),
+            expected_revision: awaiting.revision,
+            items: sample_confirm_items(),
+            preallocated_ids: None,
+        })
+        .await
+        .unwrap()
+        .run;
+    assert_eq!(exec.status, BotRunStatus::Executing);
+    assert_eq!(exec.steps.len(), 3);
+
+    // 2. Once Workers exist and run enters `Reconciling`, `record_plan_draft` MUST be rejected,
+    //    while settling W1 Completed before `confirm_reconciling_run_stopped` preserves W1's
+    //    evidence and settles Run to `Partial` without revision conflicts!
+    let w1 = exec.steps[1].id.clone();
+    let w2 = exec.steps[2].id.clone();
+    for wid in [&w1, &w2] {
+        bots.claim_step_launch(wid).await.unwrap();
+        bots.mark_step_running(MarkStepRunningInput {
+            step_id: wid.clone(),
+            worktree_path: None,
+            worktree_branch: None,
+        })
+        .await
+        .unwrap();
+    }
+    let rec_exec = bots
+        .mark_run_reconciling(MarkRunReconcilingInput {
+            run_id: exec.id.clone(),
+            expected_revision: None,
+            step_ids: vec![w1.clone(), w2.clone()],
+            reason_code: BotReasonCode::ReconciliationPending,
+            error: Some("双 Worker 待核实".into()),
+        })
+        .await
+        .unwrap();
+
+    assert_eq!(
+        bots.record_plan_draft(RecordPlanDraftInput {
+            run_id: rec_exec.id.clone(),
+            expected_revision: rec_exec.revision,
+            plan: sample_plan_draft(),
+        })
+        .await
+        .unwrap_err()
+        .bot_reason(),
+        Some(BotReasonCode::InvalidStateTransition)
+    );
+
+    // Settle W1 as Completed while W2 remains Reconciling -> revision stays identical ->
+    // `confirm_reconciling_run_stopped` preserves W1 Completed + interrupts only W2 -> Partial!
+    bots.settle_and_finish_step(SettleStepInput {
+        step_id: w1.clone(),
+        status: BotStepStatus::Completed,
+        stop_reason: Some(StopReason::EndTurn),
+        reason_code: None,
+        after_seq: Some(8),
+        usage: Some(TokenUsage {
+            input: 150,
+            output: 70,
+            cached: None,
+            reasoning: None,
+        }),
+        summary: Some("W1 补读完成产出".into()),
+        error: None,
+        diff_stats: Some(DiffStats {
+            files: 1,
+            additions: 12,
+            deletions: 4,
+        }),
+        worktree_path: None,
+        worktree_branch: None,
+    })
+    .await
+    .unwrap();
+
+    let confirmed = bots
+        .confirm_reconciling_run_stopped(
+            braid_protocol::BotRunReconcileInput {
+                run_id: rec_exec.id.clone(),
+                expected_revision: rec_exec.revision,
+                action: braid_protocol::BotReconcileAction::ConfirmStopped,
+            },
+            Some("人工确认 W2 已停"),
+        )
+        .await
+        .unwrap();
+    assert_eq!(confirmed.status, BotRunStatus::Partial);
+    let w1_final = confirmed.steps.iter().find(|s| s.id == w1).unwrap();
+    let w2_final = confirmed.steps.iter().find(|s| s.id == w2).unwrap();
+    assert_eq!(w1_final.status, BotStepStatus::Completed);
+    assert_eq!(w1_final.summary.as_deref(), Some("W1 补读完成产出"));
+    assert!(w1_final.error.is_none());
+    assert_eq!(w2_final.status, BotStepStatus::Interrupted);
+    let res = confirmed.result.as_ref().unwrap();
+    assert_eq!(res.outcome, BotExecutionOutcome::Partial);
+    assert_eq!(res.diff_stats.files, 1);
+    assert_eq!(res.usage.input_tokens, 230); // coord 80 + W1 150
+    assert_eq!(res.usage.output_tokens, 100); // coord 30 + W1 70
+}

@@ -595,7 +595,9 @@ impl<'a> Bots<'a> {
             .await
     }
 
-    /// Persists a validated coordinator plan draft and transitions the Run `planning -> awaitingPlan`.
+    /// Persists a validated coordinator plan draft and transitions the Run `planning -> awaitingPlan`
+    /// (or `reconciling -> awaitingPlan` when a plan-mode coordinator step completes during
+    /// recovery / reconciliation with zero worker steps and no existing plan).
     pub async fn record_plan_draft(&self, input: RecordPlanDraftInput) -> Result<BotRun> {
         let now_ms = self.now_ms();
         validate_plan_draft_for_store(&input.plan)?;
@@ -614,13 +616,22 @@ impl<'a> Bots<'a> {
                         "run revision mismatch while recording plan draft",
                     ));
                 }
+                let from_reconciling = loaded.run.status == BotRunStatus::Reconciling;
+                let can_record_from_reconciling = from_reconciling
+                    && loaded.run.plan.is_none()
+                    && !loaded
+                        .run
+                        .steps
+                        .iter()
+                        .any(|s| s.kind == BotStepKind::Worker);
                 if loaded.run.mode != BotRunMode::Plan
-                    || loaded.run.status != BotRunStatus::Planning
-                    || loaded.cancel_requested_at.is_some()
+                    || (loaded.run.status != BotRunStatus::Planning && !can_record_from_reconciling)
+                    || (loaded.run.status == BotRunStatus::Planning
+                        && loaded.cancel_requested_at.is_some())
                 {
                     return Err(bot_conflict(
                         BotReasonCode::InvalidStateTransition,
-                        "only an active non-cancelled plan-mode run in planning status can record a plan draft",
+                        "only an active non-cancelled plan-mode run in planning or pre-plan reconciling status can record a plan draft",
                     ));
                 }
 
@@ -629,9 +640,19 @@ impl<'a> Bots<'a> {
                     "UPDATE bot_runs
                      SET status = 'awaitingPlan',
                          plan_json = ?2,
+                         reason_code = NULL,
+                         error = NULL,
+                         cancel_requested_at = CASE
+                             WHEN status = 'reconciling' THEN NULL
+                             ELSE cancel_requested_at
+                         END,
+                         cancel_reason_code = CASE
+                             WHEN status = 'reconciling' THEN NULL
+                             ELSE cancel_reason_code
+                         END,
                          revision = ?3,
                          updated_at = max(updated_at, ?4)
-                     WHERE id = ?1 AND revision = ?5 AND status = 'planning'",
+                     WHERE id = ?1 AND revision = ?5 AND status IN ('planning', 'reconciling')",
                     params![
                         loaded.run.id,
                         plan_json,
@@ -657,6 +678,18 @@ impl<'a> Bots<'a> {
                     None,
                     now_ms,
                 )?;
+                if from_reconciling {
+                    append_audit_in(
+                        &tx,
+                        &loaded.run.bot_id,
+                        Some(&loaded.run.id),
+                        None,
+                        BotAuditAction::RunReconciled,
+                        Some(next_rev),
+                        None,
+                        now_ms,
+                    )?;
+                }
 
                 let run = load_run_row_in(&tx, &loaded.run.id)?
                     .ok_or_else(|| StoreError::NotFound {
@@ -1686,7 +1719,10 @@ impl<'a> Bots<'a> {
                          usage_settled = ?8,
                          settled_tokens = ?9,
                          summary = COALESCE(?10, summary),
-                         error = COALESCE(?11, error),
+                         error = CASE
+                             WHEN ?2 = 'completed' THEN ?11
+                             ELSE COALESCE(?11, error)
+                         END,
                          diff_json = COALESCE(?12, diff_json),
                          worktree_path = COALESCE(?13, worktree_path),
                          worktree_branch = COALESCE(?14, worktree_branch),

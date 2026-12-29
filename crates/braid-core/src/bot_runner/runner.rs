@@ -1382,6 +1382,10 @@ impl BotRunner {
 
         if latest_run.mode == BotRunMode::Plan
             && latest_run.plan.is_none()
+            && !latest_run
+                .steps
+                .iter()
+                .any(|s| s.kind == BotStepKind::Worker)
             && latest_run
                 .steps
                 .iter()
