@@ -4555,4 +4555,533 @@ export const zhCN = {
   "changes.aiDraft.appliedPr": "已填入 PR 草稿，请确认后手动创建",
   "changes.aiDraft.applyFailed":
     "未找到可回填的提交/PR 表单，请先打开对应弹窗后重试",
+
+  // Bots workspace (WP-157)
+  "bots.title": "我的 Bots",
+  "bots.workspaceAria": "Bot 工作区",
+  "bots.listAria": "Bot 列表",
+  "bots.newBot": "新建 Bot",
+  "bots.editBot": "编辑配置",
+  "bots.createFromTemplate": "用“交接检查员”模板新建",
+  "bots.searchPlaceholder": "搜索 Bot 名称、职责或项目…",
+  "bots.searchAria": "搜索 Bots",
+  "bots.showArchived": "显示已归档",
+  "bots.hideArchived": "隐藏已归档",
+  "bots.toggleListAria": "切换 Bot 列表",
+  "bots.backToList": "返回 Bot 列表",
+  "bots.stopAll": "停止全部 Bot",
+  "bots.stopAllRunning": "正在停止全部…",
+  "bots.stopAllDone":
+    "已向 {count} 个活动 Bot 委托发送停止请求（不影响普通任务）。",
+  "bots.stopAllUnverified":
+    "已请求停止 {requested} 个委托，另有 {unverified} 个停止状态待核实，请人工检查关联会话与 Worktree。",
+  "bots.stopAllNone": "当前没有活动中的 Bot 委托。",
+  "bots.emptyTitle": "还没有配置 Bot",
+  "bots.emptyDesc":
+    "为反复出现的项目工作创建固定职责的 Bot：沿用受审阅的 Markdown 项目记忆，每次委托可选择直接回答或确认后再拆分派发。",
+  "bots.emptyFiltered": "没有匹配的 Bot",
+  "bots.selectPromptTitle": "选择一个 Bot 开始委托",
+  "bots.selectPromptDesc":
+    "从左侧选择已有 Bot，或新建一个绑定 Git 项目的 Bot。",
+  "bots.hostLocal": "本机",
+  "bots.hostSsh": "SSH · {host}",
+  "bots.badge.enabled": "已启用",
+  "bots.badge.disabled": "已停用",
+  "bots.badge.archived": "已归档",
+  "bots.badge.workspaceMissing": "项目缺失",
+  "bots.badge.activeRun": "运行中",
+  "bots.list.pendingCount": "{count} 项待处理",
+  "bots.list.dailyQuota": "今日 {used}/{limit} 步",
+  "bots.list.workersCount": "{count} 个执行目标",
+
+  "bots.tabs.aria": "Bot 工作区页签",
+  "bots.tabs.chat": "聊天",
+  "bots.tabs.runs": "任务",
+  "bots.tabs.memory": "记忆",
+  "bots.tabs.settings": "设置",
+
+  "bots.runStatus.planning": "规划中",
+  "bots.runStatus.awaitingPlan": "待确认计划",
+  "bots.runStatus.executing": "执行中",
+  "bots.runStatus.cancelling": "取消中",
+  "bots.runStatus.reconciling": "待核实",
+  "bots.runStatus.review": "待审阅",
+  "bots.runStatus.accepted": "已验收",
+  "bots.runStatus.partial": "部分完成",
+  "bots.runStatus.failed": "失败",
+  "bots.runStatus.cancelled": "已取消",
+  "bots.runStatus.interrupted": "已中断",
+
+  "bots.stepStatus.reserved": "已预留",
+  "bots.stepStatus.preparing": "准备中",
+  "bots.stepStatus.running": "运行中",
+  "bots.stepStatus.waitingApproval": "待审批",
+  "bots.stepStatus.waitingQuestion": "待回答问卷",
+  "bots.stepStatus.cancelling": "取消中",
+  "bots.stepStatus.reconciling": "待核实",
+  "bots.stepStatus.completed": "已完成",
+  "bots.stepStatus.incomplete": "未完成",
+  "bots.stepStatus.failed": "失败",
+  "bots.stepStatus.cancelled": "已取消",
+  "bots.stepStatus.blocked": "已阻止",
+  "bots.stepStatus.interrupted": "已中断",
+
+  "bots.stopReason.endTurn": "正常结束",
+  "bots.stopReason.cancelled": "已取消",
+  "bots.stopReason.maxTokens": "输出截断（MaxTokens）",
+  "bots.stopReason.refusal": "模型拒答（Refusal）",
+  "bots.stopReason.error": "执行报错",
+
+  "bots.outcome.succeeded": "执行完成",
+  "bots.outcome.partial": "部分完成",
+  "bots.outcome.failed": "执行失败",
+  "bots.outcome.cancelled": "已取消",
+  "bots.outcome.interrupted": "已中断",
+
+  "bots.verification.unverified": "未验证",
+  "bots.verification.passed": "已通过验证",
+  "bots.verification.failed": "验证未通过",
+  "bots.verification.unverifiedDefaultNote":
+    "未在 Braid 托管下执行验收脚本；模型自述不作为验证通过依据。",
+
+  "bots.pending.planConfirm": "待确认计划",
+  "bots.pending.approval": "待审批",
+  "bots.pending.question": "待回答问卷",
+  "bots.pending.reviewAccept": "待人工验收",
+  "bots.pending.reconcile": "待核实停止",
+
+  "bots.usage.complete": "用量完整",
+  "bots.usage.partial": "用量不完整",
+  "bots.usage.unknown": "用量未知",
+  "bots.usage.tokensSummary":
+    "总计 {total} tokens（输入 {input} · 输出 {output}）",
+  "bots.usage.stepUnknown": "未上报 Token 用量",
+  "bots.usage.measuredCounts": "已计量 {measured} 步，未上报 {unmeasured} 步",
+
+  "bots.mode.answer": "直接回答",
+  "bots.mode.answerDesc":
+    "仅由协调 Agent 在单个托管任务中直接作答，不拆分执行。",
+  "bots.mode.plan": "拆分任务",
+  "bots.mode.planDesc":
+    "协调 Agent 先产出结构化计划，经你删改确认后才派发独立 Worktree 执行。",
+
+  "bots.avatar.bot": "机器人",
+  "bots.avatar.shield": "盾牌",
+  "bots.avatar.search": "放大镜",
+  "bots.avatar.code": "代码",
+  "bots.avatar.wrench": "扳手",
+  "bots.avatar.clipboardCheck": "核对清单",
+  "bots.avatar.compass": "指南针",
+  "bots.avatar.sparkles": "星火",
+
+  "bots.template.handoffInspector.button": "预填“交接检查员”示例",
+  "bots.template.handoffInspector.name": "交接检查员",
+  "bots.template.handoffInspector.purpose":
+    "核对工作包交接文档、验收标准证据与测试覆盖，列出缺失项。",
+  "bots.template.handoffInspector.rules":
+    "1. 绝不修改 docs/STATUS.md，保留给合并者统一更新。\n2. 未运行验收脚本一律标注未验证，不得根据模型自述标绿。\n3. 仅基于已提交 Git 基线核对，并逐条列出缺失证据。",
+  "bots.template.handoffInspector.coordLabel": "协调 Agent",
+  "bots.template.handoffInspector.reviewerLabel": "任务卡核对",
+  "bots.template.handoffInspector.testerLabel": "测试覆盖核对",
+  "bots.template.handoffInspector.appliedToast":
+    "已按当前可用项目与 Agent 动态预填“交接检查员”配置。",
+  "bots.template.handoffInspector.noGitWorkspace":
+    "当前没有可用的 Git 工作区，请先添加 Git 项目后再创建 Bot。",
+  "bots.template.handoffInspector.noReadyProvider":
+    "当前工作区主机上没有已就绪的 Agent，请先在设置中完成探测和登录。",
+
+  "bots.editor.createTitle": "新建 Bot",
+  "bots.editor.editTitle": "编辑 Bot · {name}",
+  "bots.editor.description":
+    "首版 Bot 绑定单个 Git 项目并在独立 Worktree 中以 Ask 策略执行。",
+  "bots.editor.templateHint":
+    "可一键从当前可用 Git 工作区与已探测 Agent 动态预填“交接检查员”配置。",
+  "bots.editor.nameLabel": "名称",
+  "bots.editor.namePlaceholder": "例如：交接检查员",
+  "bots.editor.avatarLabel": "图标",
+  "bots.editor.workspaceLabel": "绑定 Git 工作区",
+  "bots.editor.workspacePlaceholder": "选择 Git 工作区",
+  "bots.editor.workspaceLockedHint":
+    "项目绑定在创建后锁定不可更改；如需更换项目，请新建 Bot（长期记忆不会跨项目带出）。",
+  "bots.editor.workspaceGitOnlyHint":
+    "仅列出已初始化的 Git 工作区；非 Git 目录请继续使用普通会话。",
+  "bots.editor.workspaceNoneGit": "未找到可用的 Git 工作区。",
+  "bots.editor.workspaceMissingNotice":
+    "原绑定项目已缺失，当前仅允许查看历史记录或归档此 Bot，禁止修改配置或发起新委托。",
+  "bots.editor.purposeLabel": "固定职责",
+  "bots.editor.purposePlaceholder": "描述该 Bot 长期负责哪类工作…",
+  "bots.editor.rulesLabel": "项目规则（每次委托注入）",
+  "bots.editor.rulesPlaceholder":
+    "列出必须遵守的项目约束（请勿写入密钥或凭据）…",
+  "bots.editor.coordinatorSection": "协调 Agent（与项目同主机）",
+  "bots.editor.workersSection": "可执行 Worker 白名单",
+  "bots.editor.workersEmpty":
+    "未配置 Worker 白名单时仅可使用“直接回答”模式；添加后即可支持“拆分任务”。",
+  "bots.editor.addWorker": "添加 Worker 目标",
+  "bots.editor.removeWorkerAria": "移除 Worker 目标 {key}",
+  "bots.editor.targetKeyLabel": "目标 Key",
+  "bots.editor.targetKeyPlaceholder": "例如：reviewer",
+  "bots.editor.targetLabelLabel": "展示名（可选）",
+  "bots.editor.targetLabelPlaceholder": "例如：任务卡核对",
+  "bots.editor.providerLabel": "Agent (CLI)",
+  "bots.editor.providerPlaceholder": "选择可用 Agent",
+  "bots.editor.modelLabel": "模型（可选）",
+  "bots.editor.modelDefault": "跟随 Agent 默认模型",
+  "bots.editor.effortLabel": "思考强度（可选）",
+  "bots.editor.effortDefault": "跟随模型默认",
+  "bots.editor.noCompatibleProviders":
+    "该工作区所在主机暂无已就绪的兼容 Agent。",
+  "bots.editor.limitsSection": "规模与每日限额",
+  "bots.editor.maxWorkersLabel": "单次最大 Worker 数（1–{max}）",
+  "bots.editor.maxParallelLabel": "最大并行 Worker 数（1–{max}）",
+  "bots.editor.timeoutMinutesLabel": "单步超时（分钟，{min}–{max}）",
+  "bots.editor.dailyStepsLabel": "每日最大步数（UTC，{min}–{max}）",
+  "bots.editor.dailyTokensLabel": "每日 Token 阈值（可选，留空不限）",
+  "bots.editor.dailyTokensPlaceholder": "例如：500000",
+  "bots.editor.dailyTokensHint":
+    "按回合 input + output 事后计量（cached 已含在 input）；若设置阈值且当日出现未上报用量的步骤，将阻止新派发。",
+  "bots.editor.riskNotice":
+    "风险提示：独立 Worktree 仅隔离代码改动，Ask 实际拦截范围取决于各 CLI 实现，两者均非操作系统沙箱；CLI 自带工具、网络与 MCP 不计入 Bot 调度限额。",
+  "bots.editor.activeRunGuard":
+    "该 Bot 当前有活动中的委托，仅允许停用，禁止归档或修改执行配置。",
+  "bots.editor.lifecycleSection": "启停与归档",
+  "bots.editor.enabledLabel": "启用此 Bot（允许发起新委托）",
+  "bots.editor.archiveButton": "归档 Bot",
+  "bots.editor.restoreButton": "恢复 Bot",
+  "bots.editor.reloadProfile": "重新加载最新配置",
+  "bots.editor.bytesCount": "{used} / {max} 字节",
+  "bots.editor.savedToast": "已保存 Bot 配置",
+  "bots.editor.createdToast": "已创建 Bot「{name}」",
+  "bots.editor.validation.nameRequired": "请填写 Bot 名称。",
+  "bots.editor.validation.purposeRequired": "请填写 Bot 职责。",
+  "bots.editor.validation.workspaceRequired": "请选择一个 Git 工作区。",
+  "bots.editor.validation.coordinatorRequired": "请为协调 Agent 选择可用 CLI。",
+  "bots.editor.validation.duplicateKey":
+    "目标 Key「{key}」重复，请在 Bot 内保持唯一。",
+  "bots.editor.validation.emptyWorkerKey": "请填写所有 Worker 的目标 Key。",
+  "bots.editor.validation.emptyWorkerProvider":
+    "请为 Worker「{key}」选择可用 CLI。",
+  "bots.editor.validation.limitsInvalid":
+    "限额配置不合法：请检查最大并行数不超过最大 Worker 数且各项在允许范围内。",
+  "bots.editor.validation.byteLimit":
+    "部分文本超出 UTF-8 字节上限，请缩减后再保存。",
+
+  "bots.chat.aria": "Bot 委托聊天",
+  "bots.chat.emptyTitle": "尚未发起委托",
+  "bots.chat.emptyDesc":
+    "在下方输入本次委托目标，选择“直接回答”或“拆分任务”。每次新委托会创建独立协调任务，不会把上一次报告自动注入下次任务。",
+  "bots.chat.composerAria": "发起新委托",
+  "bots.chat.modeGroupAria": "委托执行模式",
+  "bots.chat.goalLabel": "委托目标",
+  "bots.chat.goalPlaceholder":
+    "描述本次要交付或核对的目标，例如：检查 WP-152 交接证据，列出缺失项…",
+  "bots.chat.send": "发起委托",
+  "bots.chat.sending": "正在发起…",
+  "bots.chat.retrySend": "使用原请求重试",
+  "bots.chat.retrySameRequestHint":
+    "已保留原请求 ID（{requestId}）与草稿，重试不会重复创建委托。",
+  "bots.chat.recipientsLabel": "本次将发送给（{host}）：{targets}",
+  "bots.chat.baselineNotice": "使用已提交基线，不含未提交修改。",
+  "bots.chat.isolationNotice":
+    "托管首轮固定使用独立 Worktree 与 Ask 权限策略；非操作系统沙箱，请确认所选主机与 CLI 风险。",
+  "bots.chat.blockedDisabled": "该 Bot 已停用，重新启用后才能发起新委托。",
+  "bots.chat.blockedArchived": "该 Bot 已归档，请先恢复后再发起委托。",
+  "bots.chat.blockedMissingWorkspace":
+    "原绑定项目已缺失，仅支持查看历史与归档，无法发起新委托。",
+  "bots.chat.blockedActiveRun":
+    "当前已有活动中的委托正在占用执行槽，请等待结束或取消后再发起新委托。",
+  "bots.chat.goalTooLong":
+    "委托目标共 {used} 字节，已超出 {max} 字节 UTF-8 上限，请缩减后再发送。",
+  "bots.chat.loadEarlier": "加载更早委托",
+  "bots.chat.reopenInComposer": "填入输入框重开",
+  "bots.chat.reopenedToast": "已将目标填入输入框，调整后可作为新委托发起。",
+  "bots.chat.rawPlanTitle": "计划 JSON 解析失败（保留原始回复，未自动重试）",
+  "bots.chat.rawPlanDesc":
+    "协调 Agent 返回的内容不符合严格计划格式。请检查下方原文，修改提示后手动重开新委托。",
+  "bots.chat.cancelRun": "取消委托",
+  "bots.chat.cancellingLabel": "取消中…",
+  "bots.chat.cancellingBanner":
+    "已持久化取消意图，正在等待托管回合确认停止，请稍候或手动刷新。",
+  "bots.chat.reconcilingTitle": "停止或恢复状态待核实（执行槽仍保留）",
+  "bots.chat.reconcilingDesc":
+    "当前无法证实远端或子进程已退出，不会假报已停止，也不会隐式重发。请人工检查下方关联会话与 Worktree 路径。",
+  "bots.chat.acceptRun": "标记已验收",
+  "bots.chat.accepting": "记录中…",
+  "bots.chat.acceptedRecord": "用户已于 {time} 显式验收",
+  "bots.chat.acceptHint":
+    "“标记已验收”仅记录你的人工审阅决定，不会把“未验证”伪装为脚本已通过。",
+  "bots.chat.acceptedToast": "已记录本次委托的人工验收状态。",
+  "bots.chat.cancelledToast": "已请求取消本次委托。",
+  "bots.chat.openOriginalSession": "打开原会话",
+  "bots.chat.takeoverNotice": "在原会话继续不计入本 Run",
+  "bots.chat.taskMissingNotice": "原会话已删除，已保留历史摘要与执行记录。",
+  "bots.chat.sendToMemoryDraft": "带入记忆草稿",
+  "bots.chat.sentToMemoryDraftToast":
+    "已将结果片段带入记忆编辑器草稿，请预览确认后手动保存（不会自动写入）。",
+  "bots.chat.waitingApprovalHint":
+    "正在等待工具审批，请前往原会话或全局审批收件箱处理；其他子任务可继续运行。",
+  "bots.chat.waitingQuestionHint":
+    "正在等待问卷回答，请前往原会话或收件箱回复；其他子任务可继续运行。",
+  "bots.chat.stepCoordinator": "协调",
+  "bots.chat.stepWorker": "执行 #{ordinal}",
+  "bots.chat.diffStats": "{files} 个文件 +{additions} −{deletions}",
+  "bots.chat.worktreeLabel": "Worktree：{branch}",
+  "bots.chat.baseCommitLabel": "基线：{branch} @ {commit}",
+  "bots.chat.revisionTag": "版本 r{revision}",
+  "bots.chat.refreshRun": "刷新状态",
+  "bots.chat.refreshAndRetry": "刷新配置与记忆",
+
+  "bots.plan.title": "待确认执行计划",
+  "bots.plan.zeroWorkersNotice":
+    "确认前尚未创建任何 Worker 任务（0 个执行项）。你可以编辑、删减项目，点击确认后仅派发这一批。",
+  "bots.plan.previewBaseline":
+    "基线提交：{branch} @ {commit}（使用已提交基线，不含未提交修改）",
+  "bots.plan.previewPolicy":
+    "隔离与权限：每个子任务独立 Worktree + Ask 审批策略（非操作系统沙箱）",
+  "bots.plan.previewScale":
+    "规模限制：当前 {count}/{maxWorkers} 项，最大并行 {maxParallel}，单步超时 {timeout} 分钟",
+  "bots.plan.previewQuota": "今日配额：已用 {used}/{limit} 步",
+  "bots.plan.itemIndex": "子任务 #{index}",
+  "bots.plan.itemTitleLabel": "标题",
+  "bots.plan.itemTargetLabel": "执行目标（仅白名单内可选）",
+  "bots.plan.itemPromptLabel": "单项提示词",
+  "bots.plan.deleteItemAria": "删除计划项 {title}",
+  "bots.plan.minOneItemHint": "至少保留 1 项；如需全部放弃请点击“放弃计划”。",
+  "bots.plan.diffSummary":
+    "确认前修改对比：已编辑 {edited} 项，已删除 {removed} 项（共 {current}/{original} 项）",
+  "bots.plan.diffModifiedBadge": "已修改",
+  "bots.plan.diffRemovedList": "已移除项：{titles}",
+  "bots.plan.diffTargetChanged": "目标已切换：{from} → {to}",
+  "bots.plan.diffUnchanged": "尚未修改原始建议计划",
+  "bots.plan.resetEdits": "还原原始建议",
+  "bots.plan.confirmButton": "确认并派发（{count} 项）",
+  "bots.plan.confirmingButton": "正在派发…",
+  "bots.plan.abandonButton": "放弃计划",
+  "bots.plan.confirmedAt": "已于 {time} 确认并冻结计划",
+  "bots.plan.staleReloadButton": "重新加载最新计划",
+  "bots.plan.confirmedToast": "已确认计划并派发 Worker 子任务。",
+  "bots.plan.validationEmptyFields":
+    "请确保所有保留的计划项标题与提示词均不为空且未超字节上限。",
+
+  "bots.runs.aria": "Bot 任务历史",
+  "bots.runs.listAria": "历史委托列表",
+  "bots.runs.detailAria": "委托详情",
+  "bots.runs.filterAria": "按状态筛选委托",
+  "bots.runs.filterAll": "全部",
+  "bots.runs.filterActive": "进行中",
+  "bots.runs.filterReview": "待审阅",
+  "bots.runs.filterAccepted": "已验收",
+  "bots.runs.filterIssues": "异常 / 部分",
+  "bots.runs.filterCancelled": "已取消 / 中断",
+  "bots.runs.empty": "暂无委托记录",
+  "bots.runs.selectPrompt": "选择一条委托查看计划、分项结果、用量与验收记录。",
+  "bots.runs.loadMore": "加载更多历史委托",
+  "bots.runs.stepsCount": "{done}/{total} 步完成",
+  "bots.runs.sectionMeta": "委托元信息",
+  "bots.runs.sectionPlan": "执行计划快照",
+  "bots.runs.sectionSteps": "协调与子任务步骤",
+  "bots.runs.sectionResult": "执行结果与用量",
+  "bots.runs.sectionAcceptance": "人工验收记录",
+  "bots.runs.requestIdLabel": "请求 ID",
+  "bots.runs.profileRevLabel": "配置版本",
+  "bots.runs.memoryRevLabel": "记忆版本",
+  "bots.runs.notAcceptedYet": "尚未由用户显式验收。",
+  "bots.runs.resultOutcomeLabel": "执行结论",
+  "bots.runs.verificationLabel": "验证状态",
+  "bots.runs.usageLabel": "Token 用量",
+  "bots.runs.diffLabel": "累计 Diff",
+  "bots.runs.backToList": "返回委托列表",
+
+  "bots.memory.aria": "Bot 长期记忆编辑",
+  "bots.memory.title": "长期项目记忆（MEMORY.md）",
+  "bots.memory.recipientsTitle": "接收方与隐私边界",
+  "bots.memory.recipientsDesc":
+    "以下同主机 CLI 在下次委托时将收到此记忆内容（主机：{host}）：",
+  "bots.memory.privacyBoundary":
+    "记忆仅作为背景资料注入，不会授予额外权限、更改主机或触发自动执行。内容由对应 CLI 处理并可能进入会话历史或模型服务日志。",
+  "bots.memory.clearScopeNotice":
+    "清空记忆仅影响未来新委托的注入，无法擦除此前已发送给 CLI 或模型的内容。",
+  "bots.memory.projectBindingNotice":
+    "此记忆仅绑定项目「{workspace}」，换项目需新建 Bot，绝不跨项目带出。",
+  "bots.memory.editorLabel": "Markdown 记忆正文",
+  "bots.memory.editorPlaceholder":
+    "记录可长期复用的项目经验与约束（请勿写入密钥或凭据）…",
+  "bots.memory.bytesCounter": "{used} / {max} 字节（上限 16 KiB）",
+  "bots.memory.overLimitWarning":
+    "当前内容已超出 16 KiB UTF-8 字节上限，请手动缩减（系统不会静默截断规则）。",
+  "bots.memory.revisionLabel": "内容版本：{revision}",
+  "bots.memory.updatedAtLabel": "上次保存：{time}",
+  "bots.memory.neverSaved": "尚未保存内容",
+  "bots.memory.unsavedBadge": "有未保存更改",
+  "bots.memory.disabledActiveRun":
+    "Bot 当前存在活动中的委托，执行期间禁止修改长期记忆。",
+  "bots.memory.disabledArchived": "Bot 已归档，请先恢复后再编辑记忆。",
+  "bots.memory.disabledMissingWorkspace":
+    "原绑定项目已缺失，长期记忆已锁定只读。",
+  "bots.memory.saveButton": "保存记忆",
+  "bots.memory.discardButton": "放弃未保存更改",
+  "bots.memory.clearButton": "清空记忆",
+  "bots.memory.reloadButton": "重新加载",
+  "bots.memory.savedToast": "已保存长期记忆",
+  "bots.memory.clearedToast": "已清空长期记忆（仅影响后续委托注入）",
+  "bots.memory.clearDialogTitle": "确认清空长期记忆？",
+  "bots.memory.clearDialogDesc":
+    "这将把 MEMORY.md 清空为空内容。清空仅影响之后新发起的委托，无法擦除过去已经发送给 CLI 或模型服务的内容。",
+  "bots.memory.clearDialogConfirm": "确认清空",
+  "bots.memory.conflictTitle": "检测到记忆外部修改冲突（已保留你的草稿）",
+  "bots.memory.conflictDesc":
+    "在你编辑期间，记忆文件版本已更新。你的草稿已完整保留，可先加载最新版本核对后再合并保存。",
+  "bots.memory.conflictReloadKeepDraft": "加载最新版本（保留当前草稿）",
+  "bots.memory.conflictServerHeading": "磁盘最新已保存内容（版本 {revision}）",
+  "bots.memory.conflictUseServer": "采用最新版本替换草稿",
+  "bots.memory.conflictKeepDraft": "保留当前草稿并覆盖保存",
+  "bots.memory.secretWarningTitle": "安全拦截：检测到疑似密钥或凭据",
+  "bots.memory.secretWarningDesc":
+    "为防止凭据泄漏，包含疑似 API Key、Token 或私钥片段的内容已被拒绝保存，请清理后再重试。",
+  "bots.memory.draftFromResultNotice":
+    "已从委托结果带入草稿片段，请检查并手动点击“保存记忆”（系统不会自动写入）。",
+
+  "bots.settings.aria": "Bot 设置",
+  "bots.settings.projectCard": "绑定项目与主机",
+  "bots.settings.identityCard": "身份与固定规则",
+  "bots.settings.targetsCard": "协调与 Worker 目标白名单",
+  "bots.settings.limitsCard": "限额与今日配额",
+  "bots.settings.riskCard": "权限与隔离边界",
+  "bots.settings.lifecycleCard": "状态与生命周期",
+  "bots.settings.workspaceIdLabel": "工作区 ID",
+  "bots.settings.hostLabel": "执行主机",
+  "bots.settings.immutableNotice":
+    "项目在创建后不可更改；换项目需新建 Bot，且记忆不会跨项目带出。",
+  "bots.settings.missingWorkspaceBanner":
+    "原绑定项目已从工作区移除或缺失，此 Bot 现为只读历史模式，仅允许查看记录或归档。",
+  "bots.settings.coordinatorRole": "协调",
+  "bots.settings.workerRole": "执行 · {key}",
+  "bots.settings.noWorkersConfigured": "未配置可执行 Worker 白名单",
+  "bots.settings.dailyStepsUsed": "今日步数：{used} / {limit}",
+  "bots.settings.dailyTokensUsed": "今日 Token：{used} / {limit}",
+  "bots.settings.dailyTokensUnlimited": "今日 Token：{used}（未设上限）",
+  "bots.settings.quotaResetsAt": "UTC 重置时间：{time}",
+  "bots.settings.editButton": "编辑配置",
+  "bots.settings.disableButton": "停用 Bot",
+  "bots.settings.enableButton": "重新启用",
+  "bots.settings.archiveButton": "归档 Bot",
+  "bots.settings.restoreButton": "恢复 Bot",
+  "bots.settings.archiveDialogTitle": "确认归档 Bot「{name}」？",
+  "bots.settings.archiveDialogDesc":
+    "归档后将从默认列表隐藏并禁止新派发，历史委托和记忆记录保留，可随时恢复。",
+  "bots.settings.archiveDialogConfirm": "确认归档",
+  "bots.settings.disabledToast": "已停用 Bot",
+  "bots.settings.enabledToast": "已启用 Bot",
+  "bots.settings.archivedToast": "已归档 Bot",
+  "bots.settings.restoredToast": "已恢复 Bot",
+  "bots.settings.editBlockedActive":
+    "存在活动中的委托时禁止修改执行配置，但可先停用。",
+  "bots.settings.archiveBlockedActive":
+    "存在活动中的委托时禁止归档，请先取消或等待完成。",
+
+  "bots.reason.revisionMismatch":
+    "版本已变更（冲突），请先刷新最新状态后再重试。",
+  "bots.reason.idempotencyConflict":
+    "请求 ID 已被不同内容占用，系统已重置请求标识，请重新发起。",
+  "bots.reason.botDisabled": "Bot 已停用，禁止发起新派发。",
+  "bots.reason.botArchived": "Bot 已归档，请先恢复。",
+  "bots.reason.activeRunExists": "已有活动中的委托正在执行。",
+  "bots.reason.invalidStateTransition": "当前状态不允许执行此操作。",
+  "bots.reason.workspaceMissing": "绑定项目已缺失，仅允许读历史与归档。",
+  "bots.reason.workspaceNotGit": "仅支持绑定已初始化的 Git 工作区。",
+  "bots.reason.workspaceHostMismatch": "工作区主机与 Bot 绑定主机不一致。",
+  "bots.reason.workspaceImmutable": "Bot 创建后不可修改绑定项目。",
+  "bots.reason.workspaceNoCommit": "Git 仓库尚无提交记录，无法建立基线。",
+  "bots.reason.targetNotFound": "目标配置不存在。",
+  "bots.reason.targetUnavailable": "所选 Agent 当前不可用或未就绪。",
+  "bots.reason.targetHostMismatch": "目标 Agent 主机与项目主机不一致。",
+  "bots.reason.duplicateTargetKey": "目标 Key 重复。",
+  "bots.reason.isolationViolation": "无法满足独立 Worktree / 隔离约束。",
+  "bots.reason.worktreePrepareFailed": "独立 Worktree 准备失败。",
+  "bots.reason.validationFailed": "参数校验未通过，请检查输入内容。",
+  "bots.reason.byteLimitExceeded": "内容超出 UTF-8 字节上限。",
+  "bots.reason.secretDetected": "检测到疑似密钥或凭据片段，已安全拦截。",
+  "bots.reason.invalidMemoryPath": "记忆路径校验失败。",
+  "bots.reason.memoryDecodeFailed": "记忆文件无法按 UTF-8 正确解码。",
+  "bots.reason.memoryConflict": "记忆已被外部修改，请先重载后再合并保存。",
+  "bots.reason.planParseFailed": "协调器输出的计划 JSON 畸形或包含非法字段。",
+  "bots.reason.planEmpty": "计划至少需要保留 1 项；如需放弃请取消。",
+  "bots.reason.planDuplicateItemId": "计划项 ID 重复。",
+  "bots.reason.planUnknownItemId": "包含不属于原建议计划的非法项 ID。",
+  "bots.reason.planUnauthorizedTarget": "目标不在允许的 Worker 白名单内。",
+  "bots.reason.planLimitExceeded": "计划项数量超出最大 Worker 上限。",
+  "bots.reason.dailyStepLimitReached": "已达到今日 UTC 步数配额上限。",
+  "bots.reason.dailyTokenLimitReached": "已达到今日 Token 阈值上限。",
+  "bots.reason.tokenUsageIncomplete":
+    "今日存在未上报用量的步骤且启用了 Token 阈值，已阻止新派发。",
+  "bots.reason.userCancelled": "用户已取消。",
+  "bots.reason.botDisabledCancelled": "因 Bot 停用而取消。",
+  "bots.reason.stepTimedOut": "步骤执行超时。",
+  "bots.reason.turnMaxTokens": "模型输出达到 MaxTokens 截断，记为未完成。",
+  "bots.reason.turnRefusal": "模型拒答（Refusal），未记为成功。",
+  "bots.reason.turnError": "Agent 执行出错。",
+  "bots.reason.emptyResponse": "未收到有效回复或产物。",
+  "bots.reason.taskDeleted": "关联会话已被删除。",
+  "bots.reason.taskTakenOver": "关联会话已被人工接管。",
+  "bots.reason.reconciliationPending": "状态待核实，等待确认。",
+  "bots.reason.interruptedOnRestart": "应用重启时中断且未取得完整结果。",
+  "bots.reason.stopUnverified": "已发送取消信号，但停止结果尚未证实。",
+  "bots.reason.timeout": "请求超时，已保留原请求 ID 与草稿，可直接重试。",
+
+  // Bot shell navigation, sidebar entry, return banner & unified inbox (WP-160)
+  "nav.bots": "我的 Bots",
+  "nav.botsRunning": "我的 Bots · {count} 运行中",
+  "nav.botsPending": "我的 Bots · {count} 项待处理",
+  "shell.collapseBotsSidebar": "收起 Bot 侧栏",
+  "command.botsOpen": "打开我的 Bots",
+  "command.botsNew": "新建 Bot",
+  "command.botsStopAll": "停止全部 Bot",
+
+  "botShell.sidebar.sectionAria": "我的 Bots",
+  "botShell.sidebar.toggleAria": "展开或收起我的 Bots（{count} 个）",
+  "botShell.sidebar.openAll": "打开 Bot 工作区",
+  "botShell.sidebar.viewAllCount": "查看全部 {count} 个 Bots",
+  "botShell.sidebar.emptyAction": "暂无 Bot · 点击新建",
+  "botShell.sidebar.runningBadge": "{count} 个 Bot 运行中",
+  "botShell.sidebar.pendingBadge": "{count} 项 Bot 待处理",
+  "botShell.sidebar.loadFailed": "Bots 列表加载失败",
+
+  "botShell.return.bannerAria": "原 Bot 委托返回栏",
+  "botShell.return.fromBot": "来自 Bot「{botName}」的委托",
+  "botShell.return.viewDiff": "查看 Diff",
+  "botShell.return.backToRun": "返回原 Bot Run",
+  "botShell.missingTask.toast":
+    "原会话已删除或不可用，已保留该 Bot 委托的历史摘要与记录。",
+  "botShell.missingTask.bannerTitle": "关联的原会话已失效（{taskId}）",
+  "botShell.missingTask.bannerDesc":
+    "原任务已被删除或无法加载，本委托的结果摘要、用量与审计记录均已保留。",
+  "botShell.missingTask.deletedReturned":
+    "当前查看的 Bot 关联会话已被删除，已安全返回原 Bot 委托。",
+  "botShell.missingTask.dismiss": "知道了",
+
+  "botShell.stopAll.aria": "停止全部 Bot 活动回合",
+  "botShell.stopAll.scopeNote":
+    "仅取消 Bot 托管的活动回合，不影响普通项目与自由聊天会话",
+  "botShell.stopAll.reportSummary":
+    "已请求停止 {requested} 项，待核实 {unverified} 项",
+
+  "attention.kind.botPlanConfirm": "待确认计划",
+  "attention.kind.botReviewAccept": "待人工验收",
+  "attention.kind.botReconcile": "待核实停止",
+  "attention.bot.planConfirmTitle": "计划待确认：{goal}",
+  "attention.bot.planConfirmFallback":
+    "有待确认的执行计划（确认前 0 个执行项）",
+  "attention.bot.reviewAcceptTitle": "委托待验收：{goal}",
+  "attention.bot.reviewAcceptFallback":
+    "委托已完成，请人工核对结果后决定是否验收",
+  "attention.bot.reconcileTitle": "状态待核实：{goal}",
+  "attention.bot.reconcileFallback":
+    "停止或恢复状态尚未证实，请人工核查关联会话与 Worktree",
+  "attention.bot.openPlanAction": "前往审阅计划",
+  "attention.bot.openReviewAction": "前往审阅验收",
+  "attention.bot.openReconcileAction": "前往核实状态",
+  "attention.bot.planShortcutGuardNote":
+    "请在工作区核对并手动确认（不受审批快捷键 Y/A/N 影响）",
+  "attention.bot.originBadge": "Bot · {name}",
+  "attention.bot.openRunLink": "打开所属 Bot Run",
 } as const;

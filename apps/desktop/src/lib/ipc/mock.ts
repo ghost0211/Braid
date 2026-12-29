@@ -120,6 +120,7 @@ import {
   inspectSceneHtmlIssues,
   normalizeSafeSceneHtmlPath,
 } from "../../features/skins/scene-sandbox";
+import { createMockBotsModule, type MockBotsOptions } from "./mock/bots";
 import {
   conditionMatches,
   type FixtureStep,
@@ -135,6 +136,8 @@ import type { BraidApi, BraidError, Unsubscribe } from "./types";
 export interface MockApiOptions {
   /** Playback speed multiplier (`> 0`). Defaults to `VITE_BRAID_MOCK_SPEED` or `1`. */
   speed?: number;
+  /** Optional deterministic Bot mock configuration (clock and default seed). */
+  bots?: MockBotsOptions;
 }
 
 interface MockMarketplaceSkin {
@@ -3312,6 +3315,43 @@ export function createMockApi(options?: MockApiOptions): BraidApi {
     return turn.turnId;
   }
 
+  const botsModule = createMockBotsModule({
+    workspaces,
+    workspaceBranches,
+    tasks,
+    eventsByTask,
+    diffsByTask,
+    pendingApprovals,
+    pendingQuestions,
+    resolveProvider: (providerId) => {
+      const remote = parseRemoteProviderId(providerId);
+      const hostId = remote?.hostId ?? null;
+      const enabled = isProviderEffectivelyEnabled(providerId);
+      const info = remote
+        ? (() => {
+            const host = sshHosts.get(remote.hostId);
+            if (!host?.enabled) return undefined;
+            return remote.isCustomAcp
+              ? providers.get(providerId)
+              : (buildRemoteProviderInfo(host, remote.kind) ?? undefined);
+          })()
+        : (providers.get(providerId) ?? seedProviders.get(providerId));
+      return {
+        exists: Boolean(info),
+        ready: info?.status === "ready",
+        enabled,
+        hostId,
+      };
+    },
+    emitTaskEvent,
+    emitTaskUpdated,
+    clearPendingForTask: (taskId) => {
+      clearPendingApprovalsForTask(taskId);
+      clearAllPendingQuestionsForTask(taskId);
+    },
+    options: options?.bots,
+  });
+
   const mockApi: BraidApi = {
     sshHostList: async () => structuredClone([...sshHosts.values()]),
     sshHostSave: async (host) => {
@@ -4316,6 +4356,7 @@ export function createMockApi(options?: MockApiOptions): BraidApi {
         );
       }
       requireWorkspace(workspaceId);
+      botsModule.onWorkspaceRemoved(workspaceId);
       workspaces.delete(workspaceId);
       workspaceFiles.delete(workspaceId);
       workspaceBranches.delete(workspaceId);
@@ -5644,6 +5685,7 @@ export function createMockApi(options?: MockApiOptions): BraidApi {
           cmp.winnerTaskId = null;
         }
       }
+      botsModule.onTaskDeleted(taskId);
     },
 
     taskRetry: async (taskId) => {
@@ -5675,7 +5717,10 @@ export function createMockApi(options?: MockApiOptions): BraidApi {
         );
       }
 
-      const turnId = control?.turnId ?? "turn-seed-await-1";
+      const turnId =
+        control?.turnId ??
+        botsModule.getManagedTurnId(taskId) ??
+        "turn-seed-await-1";
       emitTaskEvent(task, turnId, {
         type: "permissionResolved",
         requestId,
@@ -5703,6 +5748,8 @@ export function createMockApi(options?: MockApiOptions): BraidApi {
         }
       } else if (taskId === "task-awaiting" && requestId === "r-seed-1") {
         resolveSeededApproval(task, requestId, optionId);
+      } else {
+        botsModule.onApprovalResolved(taskId, requestId, optionId);
       }
     },
 
@@ -5732,12 +5779,16 @@ export function createMockApi(options?: MockApiOptions): BraidApi {
       if (pending.mode === "blockingRpc") {
         pendingQuestions.delete(key);
         const control = activeTurns.get(taskId);
-        emitTaskEvent(task, control?.turnId ?? null, {
-          type: "questionResolved",
-          requestId,
-          answers: normalized,
-          dismissed,
-        });
+        emitTaskEvent(
+          task,
+          control?.turnId ?? botsModule.getManagedTurnId(taskId),
+          {
+            type: "questionResolved",
+            requestId,
+            answers: normalized,
+            dismissed,
+          },
+        );
         const hasOtherPending =
           [...pendingApprovals.values()].some(
             (item) => item.taskId === taskId,
@@ -5760,6 +5811,8 @@ export function createMockApi(options?: MockApiOptions): BraidApi {
               dismissed,
             });
           }
+        } else {
+          botsModule.onQuestionResolved(taskId, requestId, dismissed);
         }
         return;
       }
@@ -8679,6 +8732,7 @@ export function createMockApi(options?: MockApiOptions): BraidApi {
       installedSkins.set(detail.summary.id, { detail, assets: assetMap });
       return structuredClone(detail.summary);
     },
+    ...botsModule.api,
   };
 
   function isMockTaskActive(task: Task | undefined): boolean {

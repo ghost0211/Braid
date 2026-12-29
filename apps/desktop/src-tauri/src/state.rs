@@ -547,6 +547,26 @@ impl AppState {
             }
         }
 
+        // Bot startup recovery strictly runs AFTER `recover_interrupted_tasks()` so stale local
+        // running tasks have already transitioned to `Disconnected` with their recovery notice.
+        match core.recover_bots_on_startup().await {
+            Ok(report) if !report.is_empty() => {
+                info!(
+                    scanned = report.scanned_runs,
+                    preserved_awaiting_plan = report.preserved_awaiting_plan,
+                    settled = report.settled_runs,
+                    interrupted = report.interrupted_runs,
+                    reconciling = report.reconciling_runs,
+                    cancelled = report.cancelled_runs,
+                    "Recovered active Bot runs after interrupted-task recovery"
+                );
+            }
+            Ok(_) => {}
+            Err(err) => {
+                warn!(error = %err, "Failed to recover active Bot runs during startup");
+            }
+        }
+
         let gateway = Arc::new(
             RemoteGateway::new(Arc::clone(&core), paths.data_dir().to_path_buf()).map_err(
                 |err| {
@@ -2751,10 +2771,12 @@ impl AppState {
         self.shutdown_completed.load(Ordering::Acquire)
     }
 
-    /// Gracefully stops the embedded remote gateway, shuts down active sessions (`core.shutdown()`),
+    /// Gracefully stops Bot dispatches, the embedded remote gateway, active sessions (`core.shutdown()`),
     /// and drains all provider process pools before exit.
     pub(crate) async fn run_shutdown(&self) {
         info!("Shutting down Braid desktop runtime (3s cap)");
+        // Close new Bot dispatches and signal active Bot watchers immediately before teardown.
+        self.core.bots().signal_shutdown();
 
         {
             let _guard = self.gateway_control.lock().await;

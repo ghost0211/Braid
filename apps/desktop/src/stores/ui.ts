@@ -24,6 +24,7 @@ import { isScratchWorkspace, useWorkspacesStore } from "./workspaces";
 export type View =
   | "main"
   | "newTask"
+  | "bots"
   | "board"
   | "compare"
   | "workflows"
@@ -32,6 +33,26 @@ export type View =
   | "review"
   | "settings"
   | "onboarding";
+
+export type BotWorkspaceTab = "chat" | "runs" | "memory" | "settings";
+
+/** Context remembered when jumping from a Bot Run into a linked Braid Task. */
+export interface BotReturnContext {
+  botId: string;
+  botName: string;
+  runId: string;
+  runGoalPreview?: string;
+  taskId: string;
+  tab?: BotWorkspaceTab;
+}
+
+/** Non-fatal notice shown when a Bot Run's linked original Task was deleted or cannot be loaded. */
+export interface BotMissingTaskNotice {
+  taskId: string;
+  botId: string;
+  runId: string | null;
+  reason: string;
+}
 
 /** Optional prefill payload when jumping into CompareLauncher from NewTaskView. */
 export interface CompareDraftPrefill {
@@ -90,6 +111,8 @@ export type NavSnapshot = {
   view: View;
   selectedTaskId: string | null;
   newTaskWorkspaceId: string | null;
+  selectedBotId?: string | null;
+  selectedBotRunId?: string | null;
 };
 
 const MAX_NAV_HISTORY = 50;
@@ -101,6 +124,12 @@ function sameSnapshot(a: NavSnapshot, b: NavSnapshot): boolean {
   }
   if (a.view === "newTask") {
     return a.newTaskWorkspaceId === b.newTaskWorkspaceId;
+  }
+  if (a.view === "bots") {
+    return (
+      (a.selectedBotId ?? null) === (b.selectedBotId ?? null) &&
+      (a.selectedBotRunId ?? null) === (b.selectedBotRunId ?? null)
+    );
   }
   return true;
 }
@@ -131,7 +160,13 @@ function sanitizeSnapshot(
 function pushNavSnapshot(
   state: Pick<
     UiState,
-    "view" | "selectedTaskId" | "newTaskWorkspaceId" | "navHistory" | "navIndex"
+    | "view"
+    | "selectedTaskId"
+    | "newTaskWorkspaceId"
+    | "selectedBotId"
+    | "selectedBotRunId"
+    | "navHistory"
+    | "navIndex"
   >,
   next: NavSnapshot,
 ): Pick<UiState, "navHistory" | "navIndex" | "canGoBack" | "canGoForward"> {
@@ -146,6 +181,12 @@ function pushNavSnapshot(
             view: state.view,
             selectedTaskId: state.selectedTaskId,
             newTaskWorkspaceId: state.newTaskWorkspaceId,
+            ...(state.view === "bots"
+              ? {
+                  selectedBotId: state.selectedBotId,
+                  selectedBotRunId: state.selectedBotRunId,
+                }
+              : {}),
           },
         ];
   } else {
@@ -242,10 +283,31 @@ interface UiState {
   selectedScheduleId: string | null;
   scheduleDialogOpen: boolean;
   scheduleDialogInitial: ScheduleDialogInitial | null;
+  selectedBotId: string | null;
+  selectedBotRunId: string | null;
+  selectedBotTab: BotWorkspaceTab;
+  botEditorDialogOpen: boolean;
+  botEditorInitialTemplate: "handoffInspector" | null;
+  botReturnContext: BotReturnContext | null;
+  missingBotTaskNotice: BotMissingTaskNotice | null;
   selectTask: (id: string) => void;
   selectTaskAtSeq: (taskId: string, seq: number) => void;
   clearPendingScrollTarget: (nonce?: number) => void;
   setView: (v: View) => void;
+  openBots: (
+    botId?: string | null,
+    runId?: string | null,
+    tab?: BotWorkspaceTab,
+  ) => void;
+  selectBot: (botId: string | null, runId?: string | null) => void;
+  selectBotRun: (runId: string | null) => void;
+  setSelectedBotTab: (tab: BotWorkspaceTab) => void;
+  openCreateBotDialog: (template?: "handoffInspector" | null) => void;
+  closeCreateBotDialog: () => void;
+  setBotReturnContext: (context: BotReturnContext | null) => void;
+  clearBotReturnContext: () => void;
+  setMissingBotTaskNotice: (notice: BotMissingTaskNotice | null) => void;
+  returnToBotRun: () => void;
   openSettings: (category?: SettingsSection) => void;
   openNewTask: (workspaceId?: string | null) => void;
   openCompare: (comparisonId?: string | null) => void;
@@ -340,6 +402,18 @@ export const useUiStore = create<UiState>((set, get) => {
       selectedTaskId: target.selectedTaskId,
       pendingScrollTarget: null,
       newTaskWorkspaceId: target.newTaskWorkspaceId,
+      ...(target.view === "bots"
+        ? {
+            selectedBotId:
+              target.selectedBotId !== undefined
+                ? target.selectedBotId
+                : current.selectedBotId,
+            selectedBotRunId:
+              target.selectedBotRunId !== undefined
+                ? target.selectedBotRunId
+                : current.selectedBotRunId,
+          }
+        : {}),
       sidebarMobileOpen: false,
       wideViewSidebarExpanded:
         current.view === target.view ? current.wideViewSidebarExpanded : false,
@@ -388,6 +462,13 @@ export const useUiStore = create<UiState>((set, get) => {
     selectedScheduleId: null,
     scheduleDialogOpen: false,
     scheduleDialogInitial: null,
+    selectedBotId: null,
+    selectedBotRunId: null,
+    selectedBotTab: "chat",
+    botEditorDialogOpen: false,
+    botEditorInitialTemplate: null,
+    botReturnContext: null,
+    missingBotTaskNotice: null,
     selectTask: (id) => {
       const task = useTasksStore
         .getState()
@@ -400,6 +481,8 @@ export const useUiStore = create<UiState>((set, get) => {
         view: "main",
         sidebarMobileOpen: false,
         wideViewSidebarExpanded: false,
+        botReturnContext:
+          state.botReturnContext?.taskId === id ? state.botReturnContext : null,
         rightPanelPayload:
           state.selectedTaskId === id ? state.rightPanelPayload : undefined,
         recentTaskIds: [
@@ -442,9 +525,81 @@ export const useUiStore = create<UiState>((set, get) => {
             view,
             selectedTaskId: state.selectedTaskId,
             newTaskWorkspaceId: nextWorkspaceId,
+            ...(view === "bots"
+              ? {
+                  selectedBotId: state.selectedBotId,
+                  selectedBotRunId: state.selectedBotRunId,
+                }
+              : {}),
           }),
         };
       }),
+    openBots: (botId, runId, tab) =>
+      set((state) => {
+        const nextBotId = botId !== undefined ? botId : state.selectedBotId;
+        const botChanged = nextBotId !== state.selectedBotId;
+        const nextRunId =
+          runId !== undefined
+            ? runId
+            : botChanged
+              ? null
+              : state.selectedBotRunId;
+        const nextTab = tab ?? state.selectedBotTab;
+        return {
+          view: "bots",
+          selectedBotId: nextBotId,
+          selectedBotRunId: nextRunId,
+          selectedBotTab: nextTab,
+          missingBotTaskNotice: null,
+          sidebarMobileOpen: false,
+          wideViewSidebarExpanded: false,
+          ...pushNavSnapshot(state, {
+            view: "bots",
+            selectedTaskId: state.selectedTaskId,
+            newTaskWorkspaceId: state.newTaskWorkspaceId,
+            selectedBotId: nextBotId,
+            selectedBotRunId: nextRunId,
+          }),
+        };
+      }),
+    selectBot: (botId, runId) =>
+      set((state) => {
+        const botChanged = botId !== state.selectedBotId;
+        const nextRunId =
+          runId !== undefined
+            ? runId
+            : botChanged
+              ? null
+              : state.selectedBotRunId;
+        return {
+          selectedBotId: botId,
+          selectedBotRunId: nextRunId,
+          missingBotTaskNotice: null,
+          sidebarMobileOpen: false,
+        };
+      }),
+    selectBotRun: (selectedBotRunId) => set({ selectedBotRunId }),
+    setSelectedBotTab: (selectedBotTab) => set({ selectedBotTab }),
+    openCreateBotDialog: (template = null) =>
+      set({
+        botEditorDialogOpen: true,
+        botEditorInitialTemplate: template,
+      }),
+    closeCreateBotDialog: () =>
+      set({
+        botEditorDialogOpen: false,
+        botEditorInitialTemplate: null,
+      }),
+    setBotReturnContext: (botReturnContext) => set({ botReturnContext }),
+    clearBotReturnContext: () => set({ botReturnContext: null }),
+    setMissingBotTaskNotice: (missingBotTaskNotice) =>
+      set({ missingBotTaskNotice }),
+    returnToBotRun: () => {
+      const ctx = get().botReturnContext;
+      if (!ctx) return;
+      get().openBots(ctx.botId, ctx.runId, ctx.tab ?? "chat");
+      set({ botReturnContext: null });
+    },
     openSettings: (category = "general") =>
       set((state) => ({
         view: "settings",

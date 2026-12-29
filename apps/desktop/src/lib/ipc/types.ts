@@ -5,6 +5,20 @@ import type {
   AgentQualityQuery,
   AgentQualityReport,
   AttachmentImageData,
+  BotId,
+  BotMemory,
+  BotMemorySaveInput,
+  BotPlanConfirmInput,
+  BotProfile,
+  BotRun,
+  BotRunAcceptInput,
+  BotRunCursor,
+  BotRunId,
+  BotRunPage,
+  BotRunStartInput,
+  BotSaveInput,
+  BotStopReport,
+  BotSummary,
   CompareVerificationReport,
   Comparison,
   ComparisonId,
@@ -470,4 +484,33 @@ export interface BraidApi {
   ): Promise<SkinRegistrySource[]>;
   skinRegistryFetch(sourceId?: string | null): Promise<SkinRegistryCatalog>;
   skinRegistryInstall(registryId: string, skinId: string): Promise<SkinSummary>;
+
+  /** Lists lightweight Bot summaries without loading memory Markdown bodies (v1.66). */
+  botList(includeArchived?: boolean): Promise<BotSummary[]>;
+  /** Loads full Bot profile metadata without memory Markdown body (v1.66). */
+  botGet(botId: BotId): Promise<BotProfile>;
+  /** Creates, edits, disables, archives, or restores a Bot profile with optimistic locking (v1.66). */
+  botSave(input: BotSaveInput): Promise<BotProfile>;
+  /** Reads a Bot's long-term Markdown memory (`MEMORY.md`) when explicitly opened (v1.66). */
+  botMemoryGet(botId: BotId): Promise<BotMemory>;
+  /** Saves or explicitly clears (`""`) a Bot's Markdown memory with content-revision check (v1.66). */
+  botMemorySave(input: BotMemorySaveInput): Promise<BotMemory>;
+  /** Starts an idempotent Bot delegation Run (`answer` or `plan` mode) (v1.66). */
+  botRunStart(input: BotRunStartInput): Promise<BotRun>;
+  /** Lists paginated lightweight Bot Run summaries ordered by `(createdAt DESC, id DESC)` (v1.66). */
+  botRunList(
+    botId: BotId,
+    cursor?: BotRunCursor | null,
+    limit?: number | null,
+  ): Promise<BotRunPage>;
+  /** Loads full details of a single Bot Run including plan, steps, and result (v1.66). */
+  botRunGet(runId: BotRunId): Promise<BotRun>;
+  /** Confirms an edited `awaitingPlan` Run and atomically reserves all worker steps (v1.66). */
+  botPlanConfirm(input: BotPlanConfirmInput): Promise<BotRun>;
+  /** Idempotently requests cancellation of a single Bot Run without overwriting finished results (v1.66). */
+  botRunCancel(runId: BotRunId): Promise<BotRun>;
+  /** Idempotently stops all active Bot-managed Runs without affecting ordinary non-bot tasks (v1.66). */
+  botStopAll(): Promise<BotStopReport>;
+  /** Records explicit user acceptance on a `review` Run while preserving verification evidence (v1.66). */
+  botRunAccept(input: BotRunAcceptInput): Promise<BotRun>;
 }

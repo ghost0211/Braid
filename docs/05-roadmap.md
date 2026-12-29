@@ -1,4 +1,4 @@
-# Braid 后续迭代路线图（v0.2.1 – v0.8.10）
+# Braid 后续迭代路线图（v0.2.1 – v0.9.0）
 
 > 本文档记录 `v0.2.0` 完成原 PRD Windows 端全部需求后，经确认的下一阶段产品演进规划与技术选型基线。具体工作包按波次拆卡至 `docs/tasks/WP-xx-*.md`。
 
@@ -26,6 +26,7 @@
 | **v0.8.8** | 内置 Agent `/login` 与第三方网关、三层皮肤动效解耦（全量 34 套皮肤升级）与超长会话 3 级时间轴 | 契约 `v1.61–v1.65`：内置 Agent 本机/SSH 统一 `/login` & `/logout` 认证流与认证来源；Claude Code & Codex 第三方模型与兼容网关（OS Keychain + 环境变量隔离、`/models` 探活与别名映射）；三层皮肤解耦架构（白名单 `effects.css` + 作用域化动画 SVG + 6 态状态图标槽、声明式 GPU `sceneLayers`、双层零权限沙箱 `sceneSandbox`）及全量 34 套官方皮肤适配升级（`coral-aquarium 3.0.0`、`windmill-coast 3.0.0`、`steampunk-brass 2.1.0` 等，`minAppVersion: 0.8.8`）；超长会话左侧时间轴每 10 组合并大长条与双栏 2 级菜单；修复 Antigravity/Codex 多额度池转交误报与全量安全加固 | 已发布（2026-12-29） |
 | **v0.8.9** | 皮肤解耦引擎兼容性精修与 SSH 远端系统终端 PATH 引导修复 | WP-152 修复深色模式下第 3 层透明沙箱 iframe 补白底、修复「减少动态」恢复误拦截与全局壁纸皮肤导航/侧栏/窄窗抽屉可读性（已安装皮肤包无需重装）；修复 SSH 远端会话「在系统终端继续」非登录 shell 找不到 `agy` 等 CLI 的 PATH/NVM 引导并保持 Windows PowerShell 5.1 单行无双引号安全传参 | 已发布（2026-12-29） |
 | **v0.8.10** | 正式版 Tauri CSP 沙箱脚本拦截修复与全 4 层 `color-scheme` 对齐 | 在 `tauri.conf.json` 配置 `dangerousDisableAssetCspModification: ["script-src"]` 并移除无效 `http://[::1]:*`，根治 Tauri 2 正式构建追加 435 个 `.js` SHA-256 哈希使 `'unsafe-inline'` 失效、导致「珊瑚水族馆 3.0.0」第 3 层沙箱鱼群/水母/波纹与 HTML 产物 `srcdoc` 内联脚本在正式版被拦截的问题；全 4 层沙箱显式对齐 `color-scheme: light` | 已发布（2026-12-29） |
+| **v0.9.0** | Braid Bots 个人项目助手 | [WP-153 规划及 WP-154 至 WP-161 实现与验收](./06-bots-plan.md)：契约 `v1.66`、SQLite 迁移 `0009`、安全 `MEMORY.md` 记忆与严格计划校验、隔离 Worktree 托管执行、`BotRunner` 调度恢复与 12 条 Tauri 命令、桌面工作区/侧栏/统一待办去重及 E2E/升级回退核验（[bots-validation.md](./research/bots-validation.md)） | 已合入本地 `main`（未发布，待审阅与真机补验） |
 | 独立支线 | **WP-52** macOS 适配 | macOS 窗口/标题栏/子进程回收/打包签名实机适配 | 已合入 `main` |
 
 ---
@@ -100,6 +101,10 @@
 4. **WP-132（跨 Agent 协作流 Workflows 与编排进阶，契约 `v1.50`）**：支持自定义协作模板便携 JSON 导入/导出、支持从侧栏右键或新建向导将已有空闲会话直接作为 Stage 1 续接入协作流水线、支持阶段级独立 Git Worktree 隔离，以及按需显式触发 `braid.json` `scripts.check` 阶段验收并把结果自动注入下游阶段提示词。
 
 ---
+
+### v0.9.0 Braid Bots（拟议）
+
+先交付桌面个人 Bot。通过既有 CLI 和独立 Worktree 执行经用户确认的单层委托，保留普通任务、定时和协作流的行为。后续分阶段评估事件触发、Bot 团队、移动端与消息渠道。范围、依赖与发布门槛见 [开发计划](./06-bots-plan.md)，接口与恢复策略见 [技术方案](./07-bots-design.md)。
 
 ## 3. 演进原则
 - 每个工作包继续保持清晰的文件边界与独立 git worktree 交付，每次合入 `main` 均通过全量 `pnpm check`。

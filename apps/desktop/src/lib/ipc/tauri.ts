@@ -360,6 +360,25 @@ export const tauriApi: BraidApi = {
     invoke("skin_registry_fetch", { sourceId: sourceId ?? null }),
   skinRegistryInstall: (registryId, skinId) =>
     invoke("skin_registry_install", { registryId, skinId }),
+
+  botList: (includeArchived) =>
+    invoke("bot_list", { includeArchived: includeArchived ?? false }),
+  botGet: (botId) => invoke("bot_get", { botId }),
+  botSave: (input) => invoke("bot_save", { input }),
+  botMemoryGet: (botId) => invoke("bot_memory_get", { botId }),
+  botMemorySave: (input) => invoke("bot_memory_save", { input }),
+  botRunStart: (input) => invoke("bot_run_start", { input }),
+  botRunList: (botId, cursor, limit) =>
+    invoke("bot_run_list", {
+      botId,
+      cursor: cursor ?? null,
+      limit: limit ?? null,
+    }),
+  botRunGet: (runId) => invoke("bot_run_get", { runId }),
+  botPlanConfirm: (input) => invoke("bot_plan_confirm", { input }),
+  botRunCancel: (runId) => invoke("bot_run_cancel", { runId }),
+  botStopAll: () => invoke("bot_stop_all"),
+  botRunAccept: (input) => invoke("bot_run_accept", { input }),
 };
 
 interface TauriDebugWindow extends Window {

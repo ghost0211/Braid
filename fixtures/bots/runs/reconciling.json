@@ -1,0 +1,100 @@
+{
+  "id": "01JRUN00000000000000000008",
+  "botId": "01JBOT00000000000000000001",
+  "requestId": "01JREQ00000000000000000008",
+  "revision": 4,
+  "mode": "plan",
+  "goal": "远端或取消超时后无法证实进程已停，保持 reconciling 待核实并继续占槽。",
+  "profileRevision": 2,
+  "memoryRevision": "b4c9a289323b21a01c3e940f150eb9b8c542587f1abfd8f0e1cc1ffc5e475514",
+  "workspaceId": "ws-braid",
+  "baseCommit": "6d4c219a1b2c3d4e5f6a7b8c9d0e1f2a3b4c5d6e",
+  "baseBranch": "main",
+  "status": "reconciling",
+  "reasonCode": "stopUnverified",
+  "error": "取消请求已发送但尚未收到进程终止确认，请核实后决定是否重开。",
+  "plan": {
+    "version": 1,
+    "items": [
+      {
+        "id": "01JPLN00000000000000000061",
+        "title": "核对任务卡",
+        "targetKey": "reviewer",
+        "prompt": "核对任务卡并列出缺口。",
+        "resolvedTarget": {
+          "key": "reviewer",
+          "label": "任务卡核对",
+          "provider": "codex",
+          "model": "gpt-5.3-codex",
+          "effort": "high"
+        }
+      }
+    ],
+    "confirmedDigest": "4e07408562bedb8b60ce05c1decfe3ad16b72230967de01f640b7e4729b49fce",
+    "confirmedAt": 1796365710000
+  },
+  "steps": [
+    {
+      "id": "01JSTP00000000000000000060",
+      "runId": "01JRUN00000000000000000008",
+      "kind": "coordinator",
+      "ordinal": 0,
+      "title": "交接检查员 · 生成计划",
+      "target": {
+        "key": "coordinator",
+        "label": "协调 Agent",
+        "provider": "agy",
+        "model": "gemini-4-neon",
+        "effort": "high"
+      },
+      "taskId": "task-bot-fixture-reconcile-0",
+      "turnId": "turn-bot-fixture-reconcile-0",
+      "afterSeq": 5,
+      "status": "completed",
+      "stopReason": "endTurn",
+      "usage": {
+        "input": 1100,
+        "output": 140,
+        "cached": 120,
+        "reasoning": 30
+      },
+      "usageKnown": true,
+      "summary": "已生成 1 项检查计划。",
+      "taskMissing": false,
+      "worktreePath": "D:\\worktrees\\Braid-bot\\run-01JRUN0008-coord",
+      "worktreeBranch": "braid/bot-01JRUN0008-coord",
+      "billingDay": "2026-12-29",
+      "startedAt": 1796365700000,
+      "finishedAt": 1796365705000
+    },
+    {
+      "id": "01JSTP00000000000000000061",
+      "runId": "01JRUN00000000000000000008",
+      "kind": "worker",
+      "ordinal": 1,
+      "planItemId": "01JPLN00000000000000000061",
+      "title": "核对任务卡",
+      "target": {
+        "key": "reviewer",
+        "label": "任务卡核对",
+        "provider": "codex",
+        "model": "gpt-5.3-codex",
+        "effort": "high"
+      },
+      "taskId": "task-bot-fixture-reconcile-1",
+      "turnId": "turn-bot-fixture-reconcile-1",
+      "afterSeq": 3,
+      "status": "reconciling",
+      "reasonCode": "stopUnverified",
+      "usageKnown": false,
+      "error": "进程状态未知（待核实），保留 Worktree 路径供人工检查。",
+      "taskMissing": false,
+      "worktreePath": "D:\\worktrees\\Braid-bot\\run-01JRUN0008-w1",
+      "worktreeBranch": "braid/bot-01JRUN0008-w1",
+      "billingDay": "2026-12-29",
+      "startedAt": 1796365711000
+    }
+  ],
+  "createdAt": 1796365700000,
+  "updatedAt": 1796365730000
+}

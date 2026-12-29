@@ -4,6 +4,12 @@
 > 状态：未开始 / 进行中 / 待合并 / 已合并 / 阻塞
 
 ## 当前阶段
+`v0.9.0`（Braid Bots 个人项目助手，**WP-153 – WP-161 已合入本地 `main`，未发版，待复审与真机补验**）：在 `v0.8.10` 基础上零冲突合入契约 `v1.66` 与迁移 `0009_bots.sql` 全套 Braid Bots 桌面功能（零新增 Cargo/npm 依赖、既有 `Task`/`Settings`/`Workflow`/远控网关协议不变）：
+- **契约、Mock 与持久化（WP-154 / WP-155）**：冻结 12 个 `bot_*` 命令、限额常量与 14 份共享 fixture；新增 `0009_bots.sql`（`bots`/`bot_runs`/`bot_steps`/`bot_audit`、单活跃槽部分唯一索引、断链历史保留触发器与脱敏审计）及 `Store::bots()` 原子预留事务；
+- **安全记忆、严格计划校验与隔离托管执行（WP-156 / WP-158）**：落地 `<data_dir>/bots/<id>/MEMORY.md` 原子存储（16 KiB UTF-8、防软硬链接/重解析点/FIFO 与凭据检测）、严格防重复键计划解析/确认复核、`SessionManager` 预分配 ID 托管首轮（固定 `baseCommit` 独立 Worktree + `Ask`、禁附加目录/`copyFiles`/隐式重试、同任务锁防误停接管回合）；
+- **调度恢复、真实 Tauri 命令与桌面工作区/统一待办（WP-157 / WP-159 / WP-160）**：落地 `BotRunner` 调度服务、启动恢复（接在 `recover_interrupted_tasks` 后）与优雅关停、全部 12 条 Tauri 命令注册，以及四页签 `BotsView`、侧栏「我的 Bots」、原会话往返与统一待办 `(taskId, turnId, requestId)` 去重（`Y/A/N` 不误批计划）；
+- **离线 E2E 与升级回退核验（WP-161）**：离线自动化发布门槛 B1–B6 与 `0008→0009` 一致备份升级/回退演练全通过（详见 `docs/research/bots-validation.md`）；真实外部 CLI、真实远端 OpenSSH 与 Windows/macOS 真机冒烟待发版前补验。
+
 `v0.8.10` 已发布：修复正式安装包中 Tauri 2 自动追加 `script-src` `.js` SHA-256 哈希导致第 3 层皮肤沙箱（珊瑚水族馆 3.0.0 鱼群/水母/波纹）与 HTML 产物 `srcdoc` 内联脚本被拦截的问题（零契约变更、零数据库迁移）：
 - **正式版 CSP 放行 `srcdoc` 沙箱内联脚本**：在 `apps/desktop/src-tauri/tauri.conf.json` 配置 `dangerousDisableAssetCspModification: ["script-src"]` 并移除 `frame-src` 中无效的 `http://[::1]:*` 源表达式，新增 Rust 单测与 Playwright CSP 回归；
 - **全 4 层沙箱显式 `color-scheme: light` 对齐**：外层/内层 `<iframe>` 与 `srcdoc` 统一声明 `color-scheme: light` 与透明背景（更新客户端后直接生效，已安装皮肤包无需重装）。
@@ -241,6 +247,15 @@ SP-01 结论已同步：ADR-001 改为默认共享进程池；WP-12、WP-13 任�
 | WP-149 | 珊瑚水族馆水面波纹、鱼体立体转向、海龟划水与侧栏运行游鱼 | v0.8.7-Skins | 已合并 | wp/149-aquarium-depth | 零契约变更：新增离屏水面波纹并联动 9 束光线亮度、水平椭圆截面投影鱼体转向与尾鳍延迟跟动、带划水/滑行/回桨动力的精细海龟以及侧栏运行中会话摆尾吐泡小鱼状态（沿用 2.0.0 皮肤包无需重装） |
 | WP-150 | 海风磨坊 2.0.0 合成器高刷实时叶片与视频瘦身 | v0.8.7-Skins | 已合并 | wp/150-windmill-live-sails | 兼容追加契约 `v1.60`（`SkinBackgroundMotionKind::Windmill`，零迁移）：风车四片帆、轮毂与塔身裁剪投影改由 Web Animations 交给 GPU 合成器按屏幕刷新率旋转并联动外层透明度/模糊/暗度，重编无叶片循环底片将 `windmill-coast 2.0.0` 体积由 9.9 MB 降至 3.8 MB（`minAppVersion` 与应用版本升至 `0.8.7`） |
 | WP-152 | 解耦后皮肤显示兼容性修复 | v0.8.9-Polish | 已合并 | wp/152-skin-scene-compat | 纯前端、零契约变更：`.skin-scene-sandbox` 设 `color-scheme: normal` 修复深色模式白底、拆分挂载组件修复减少动态恢复误触发二次加载拦截、全局壁纸皮肤导航/侧栏按面板不透明度混色且窄窗抽屉不透明防穿透（全量 34 套皮肤 / 55 主题组合浏览器回归通过） |
+| WP-153 | Braid Bots v0.9.0 架构规划与派工拆卡 | v0.9.0-Plan | 已合并 | wp/153-bots-plan | 零代码改动：交付 `docs/06-bots-plan.md`、`docs/07-bots-design.md` 及 WP-154 至 WP-161 任务卡与 B1–B6 发布门槛 |
+| WP-154 | Bot 契约、IPC 客户端与 Mock | v0.9.0-W0 | 已合并 | wp/154-bot-contract | 兼容追加契约 `v1.66`（零新增依赖）：冻结 12 个 `bot_*` 命令/限额常量、40 个 TS 生成物、14 份共享 fixture 与可重置纯内存 Mock |
+| WP-155 | Bot 持久化与原子预留 | v0.9.0-W1 | 已合并 | wp/155-bot-store | 新增迁移 `0009_bots.sql`（`user_version 8→9`）与 `Store::bots()` 原子预留/单活跃槽/断链保留/UTC 跨日配额与 8 列脱敏审计 |
+| WP-156 | Markdown 记忆与计划校验 | v0.9.0-W1 | 已合并 | wp/156-bot-context | 独立 `bot_context`：安全 `MEMORY.md` 原子存储（16 KiB、软/硬链接与重解析点防护）、凭据检测、双模式提示组装与严格防重复键计划校验 |
+| WP-157 | 桌面 Bot 工作区和状态管理 | v0.9.0-W1 | 已合并 | wp/157-bot-workspace | `useBotsStore`（去重刷新/隔离草稿/双击锁）与四页签 `BotsView`/`BotList`/`BotEditorDialog`（动态「交接检查员」预填、双语/Token/720px） |
+| WP-158 | 托管 Task 执行与结果判定 | v0.9.0-W2 | 已合并 | wp/158-bot-execution | `SessionManager` 预分配 ID 托管首轮、固定 `baseCommit` 隔离 Worktree + Ask、禁 `additional_dirs`/`copyFiles`/隐式重试与同任务锁防误停接管回合 |
+| WP-159 | Bot 调度、恢复与真实 Tauri 命令 | v0.9.0-W3 | 已合并 | wp/159-bot-runner | `BotRunner` 调度服务、`BraidCore` 12 门面与 12 条真实 Tauri 命令注册、启动恢复（接在 `recover_interrupted_tasks` 后）与优雅关停 |
+| WP-160 | 桌面入口、任务跳转与统一待办 | v0.9.0-W2 | 已合并 | wp/160-bot-shell | 侧栏「我的 Bots」、导轨与命令面板、原会话往返与失效退路、统一待办 `(taskId, turnId, requestId)` 去重（`Y/A/N` 守卫）与 6 张脱敏截图走查 |
+| WP-161 | 端到端联调、升级回退与发布核验 | v0.9.0-W4 | 已合并 | wp/161-bot-integration | 「交接检查员」两次委托 Playwright E2E（3/3，7 张截图）+ 真实 Rust 核心与 `0008→0009` 升级/回退演练（`bots_integration` 5/5 + 1 `#[ignore]`）+ `docs/research/bots-validation.md`（未发版，待复审与真机补验） |
 
 ## Backlog
 （联调中发现、暂不处理的问题）

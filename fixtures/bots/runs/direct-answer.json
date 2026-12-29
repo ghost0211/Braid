@@ -1,0 +1,112 @@
+{
+  "id": "01JRUN00000000000000000001",
+  "botId": "01JBOT00000000000000000001",
+  "requestId": "01JREQ00000000000000000001",
+  "revision": 2,
+  "mode": "answer",
+  "goal": "检查 WP-152 的交接，缺证据的地方列出来。",
+  "profileRevision": 2,
+  "memoryRevision": "b4c9a289323b21a01c3e940f150eb9b8c542587f1abfd8f0e1cc1ffc5e475514",
+  "workspaceId": "ws-braid",
+  "baseCommit": "6d4c219a1b2c3d4e5f6a7b8c9d0e1f2a3b4c5d6e",
+  "baseBranch": "main",
+  "status": "review",
+  "steps": [
+    {
+      "id": "01JSTP00000000000000000001",
+      "runId": "01JRUN00000000000000000001",
+      "kind": "coordinator",
+      "ordinal": 0,
+      "title": "交接检查员 · 直接答复",
+      "target": {
+        "key": "coordinator",
+        "label": "协调 Agent",
+        "provider": "agy",
+        "model": "gemini-4-neon",
+        "effort": "high"
+      },
+      "taskId": "task-bot-fixture-answer-0",
+      "turnId": "turn-bot-fixture-answer-0",
+      "afterSeq": 6,
+      "status": "completed",
+      "stopReason": "endTurn",
+      "usage": {
+        "input": 1840,
+        "output": 420,
+        "cached": 640,
+        "reasoning": 110
+      },
+      "usageKnown": true,
+      "summary": "已逐条核对 WP-152 交接说明：验收命令记录完整，未改动 STATUS.md；建议补充 720px 窄屏截图说明。",
+      "taskMissing": false,
+      "worktreePath": "D:\\worktrees\\Braid-bot\\run-01JRUN0001-coord",
+      "worktreeBranch": "braid/bot-01JRUN0001-coord",
+      "diffStats": {
+        "files": 0,
+        "additions": 0,
+        "deletions": 0
+      },
+      "billingDay": "2026-12-29",
+      "startedAt": 1796365000000,
+      "finishedAt": 1796365012000
+    }
+  ],
+  "result": {
+    "outcome": "succeeded",
+    "headline": "直接答复已完成（未执行验收脚本，等待用户审阅）",
+    "items": [
+      {
+        "stepId": "01JSTP00000000000000000001",
+        "kind": "coordinator",
+        "ordinal": 0,
+        "title": "交接检查员 · 直接答复",
+        "target": {
+          "key": "coordinator",
+          "label": "协调 Agent",
+          "provider": "agy",
+          "model": "gemini-4-neon",
+          "effort": "high"
+        },
+        "status": "completed",
+        "stopReason": "endTurn",
+        "taskId": "task-bot-fixture-answer-0",
+        "taskMissing": false,
+        "worktreePath": "D:\\worktrees\\Braid-bot\\run-01JRUN0001-coord",
+        "diffStats": {
+          "files": 0,
+          "additions": 0,
+          "deletions": 0
+        },
+        "usage": {
+          "input": 1840,
+          "output": 420,
+          "cached": 640,
+          "reasoning": 110
+        },
+        "usageKnown": true,
+        "summary": "已逐条核对 WP-152 交接说明：验收命令记录完整，未改动 STATUS.md；建议补充 720px 窄屏截图说明。",
+        "verificationStatus": "unverified",
+        "verificationNote": "未执行验收脚本"
+      }
+    ],
+    "usage": {
+      "inputTokens": 1840,
+      "outputTokens": 420,
+      "totalTokens": 2260,
+      "completeness": "complete",
+      "measuredSteps": 1,
+      "unmeasuredSteps": 0
+    },
+    "verificationStatus": "unverified",
+    "hasVerificationEvidence": false,
+    "verificationNote": "未执行项目验收脚本，请人工核对原会话后决定是否验收。",
+    "diffStats": {
+      "files": 0,
+      "additions": 0,
+      "deletions": 0
+    },
+    "generatedAt": 1796365012000
+  },
+  "createdAt": 1796365000000,
+  "updatedAt": 1796365012000
+}

@@ -178,6 +178,34 @@ impl TaskScheduler {
         state.queue.len() != before
     }
 
+    /// Removes `task_id` from the FIFO queue ONLY when its queued entry matches `turn_id`.
+    /// Prevents stale turn-scoped cancellation requests from dequeuing a later user turn.
+    pub fn cancel_queued_turn(&self, task_id: &str, turn_id: &str) -> bool {
+        let mut state = self.state.lock();
+        let before = state.queue.len();
+        state.queue.retain(|entry| {
+            !(entry.task.task_id == task_id && entry.task.turn_id.as_deref() == Some(turn_id))
+        });
+        state.queue.len() != before
+    }
+
+    /// Returns `true` if `task_id` is currently waiting in the FIFO queue for `turn_id`.
+    pub fn is_queued_turn(&self, task_id: &str, turn_id: &str) -> bool {
+        self.state.lock().queue.iter().any(|entry| {
+            entry.task.task_id == task_id && entry.task.turn_id.as_deref() == Some(turn_id)
+        })
+    }
+
+    /// Returns the queued `turn_id` for `task_id`, if any entry is currently queued.
+    pub fn queued_turn_id(&self, task_id: &str) -> Option<TurnId> {
+        self.state
+            .lock()
+            .queue
+            .iter()
+            .find(|entry| entry.task.task_id == task_id)
+            .and_then(|entry| entry.task.turn_id.clone())
+    }
+
     /// Removes `task_id` from both the queue and the active set (used on task deletion).
     /// Wakes waiting tasks if an active slot was freed.
     pub fn remove_task(&self, task_id: &str) {
@@ -515,5 +543,41 @@ mod tests {
             parse_provider_concurrency_limit(&json!({ "processMode": "shared" })),
             None
         );
+    }
+
+    #[tokio::test]
+    async fn cancel_queued_turn_only_removes_matching_turn_id() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open_in(dir.path()).await.unwrap();
+        let mut settings = store.settings().get().await.unwrap();
+        settings.max_concurrent_tasks = 1;
+        store.settings().set(&settings).await.unwrap();
+
+        let scheduler = TaskScheduler::new(store);
+        assert_eq!(
+            scheduler
+                .try_acquire_or_enqueue(queued("busy", "mock"))
+                .await
+                .unwrap(),
+            AcquireOutcome::Acquired
+        );
+        let mut user_turn = queued("t1", "mock");
+        user_turn.turn_id = Some("turn-user-2".into());
+        assert_eq!(
+            scheduler.try_acquire_or_enqueue(user_turn).await.unwrap(),
+            AcquireOutcome::Queued { ahead: 1 }
+        );
+
+        // Stale cancel for turn-bot-1 must NOT remove turn-user-2.
+        assert!(!scheduler.cancel_queued_turn("t1", "turn-bot-1"));
+        assert!(scheduler.is_queued_turn("t1", "turn-user-2"));
+        assert_eq!(
+            scheduler.queued_turn_id("t1").as_deref(),
+            Some("turn-user-2")
+        );
+
+        // Exact match removes turn-user-2 cleanly.
+        assert!(scheduler.cancel_queued_turn("t1", "turn-user-2"));
+        assert!(!scheduler.is_queued("t1"));
     }
 }

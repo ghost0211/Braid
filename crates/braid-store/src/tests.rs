@@ -648,7 +648,7 @@ async fn migrates_version_one_and_reopens_with_pragmas() -> Result<()> {
             .run(|db| {
                 assert_eq!(
                     db.pragma_query_value(None, "user_version", |r| r.get::<_, u32>(0))?,
-                    8
+                    9
                 );
                 assert_eq!(
                     db.pragma_query_value(None, "journal_mode", |r| r.get::<_, String>(0))?,
@@ -721,7 +721,7 @@ async fn migration_0007_preserves_existing_tasks_and_round_trips_parent() -> Res
         .run(|db| {
             assert_eq!(
                 db.pragma_query_value(None, "user_version", |row| row.get::<_, u32>(0))?,
-                8
+                9
             );
             let count: u32 = db.query_row(
                 "SELECT count(*) FROM pragma_table_info('tasks') WHERE name = 'parent_json'",
@@ -779,7 +779,7 @@ async fn rejects_newer_schema_without_migrating() -> Result<()> {
         Store::open_in(directory.path()).await,
         Err(StoreError::FutureSchema {
             current: 99,
-            supported: 8
+            supported: 9
         })
     ));
     assert_eq!(
@@ -830,7 +830,7 @@ async fn migrates_version_four_local_and_ssh_workspaces_idempotently() -> Result
             .run(|db| {
                 assert_eq!(
                     db.pragma_query_value(None, "user_version", |r| r.get::<_, u32>(0))?,
-                    8
+                    9
                 );
                 Ok(())
             })
@@ -951,4 +951,31 @@ async fn appends_ten_thousand_events_concurrently() -> Result<()> {
         );
     }
     Ok(())
+}
+
+#[tokio::test]
+async fn migration_0009_upgrades_version_eight_cleanly() -> Result<()> {
+    let directory = tempfile::tempdir()?;
+    let db_path = directory.path().join("braid.db");
+    let v8 = db::open_version_eight(&db_path)?;
+    v8.execute_batch(
+        "INSERT INTO workspaces (id, name, path, is_git, created_at)
+         VALUES ('ws-v8', '版本八项目', 'D:/v8 repo', 1, 500);",
+    )?;
+    drop(v8);
+
+    let store = Store::open_in(directory.path()).await?;
+    assert_eq!(
+        store.workspaces().get("ws-v8").await?.unwrap().name,
+        "版本八项目"
+    );
+    assert!(store.bots().list_bot_summaries(true).await?.is_empty());
+    store
+        .db
+        .run(|conn| {
+            let version: u32 = conn.pragma_query_value(None, "user_version", |r| r.get(0))?;
+            assert_eq!(version, 9);
+            Ok(())
+        })
+        .await
 }
