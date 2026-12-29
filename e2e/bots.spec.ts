@@ -10,7 +10,32 @@
 import fs from "node:fs";
 import path from "node:path";
 import { expect, type Page, test } from "@playwright/test";
-import { openTask, withMockSetup } from "./helpers";
+import { openTask } from "./helpers";
+
+/**
+ * Local wrapper around mock IPC bootstrap that avoids Playwright `{ times: 1 }`
+ * `Fetch.disable` races during initial ESM module fan-out in Chromium/Vite 8.
+ */
+async function withMockSetup(page: Page, setup: string) {
+  let intercepted = false;
+  await page.route("**/src/main.tsx*", async (route) => {
+    const url = new URL(route.request().url());
+    if (intercepted || url.searchParams.has("e2e-entry")) {
+      await route.continue();
+      return;
+    }
+    intercepted = true;
+    await route.fulfill({
+      contentType: "text/javascript",
+      body: `
+        import { api } from "/src/lib/ipc/index.ts";
+        ${setup}
+        await import("/src/main.tsx?e2e-entry");
+      `,
+    });
+  });
+  await page.goto("/");
+}
 
 interface ScenarioFixture {
   bot: {
@@ -1255,6 +1280,528 @@ test.describe("WP-165 Astra 审核缺陷前端真实异步与恢复回归 (mockA
     await expect(loadEarlierBtn).toHaveCount(0);
 
     await expectNoHorizontalOverflow(page, "wp165-bug08-pagination");
+    errors.assertClean();
+  });
+});
+
+test.describe("WP-168 Astra 复审前端终态退避与记忆冲突一致性回归 (mockApi via pnpm dev:web)", () => {
+  test("P2-01 终态详情短暂失败后通过有限次指数退避自动恢复至 review（零额外 botList 轮询）", async ({
+    page,
+  }) => {
+    const errors = trackPageErrors(page);
+    await page.setViewportSize({ width: 1440, height: 900 });
+
+    await withMockSetup(
+      page,
+      `
+      import { getBotShellSyncDebugState } from "/src/features/bot-shell/sync.ts";
+
+      await api.settingsSet({ ...(await api.settingsGet()), theme: "dark", locale: "zh-CN" });
+
+      const probe = {
+        targetRunId: null,
+        summaryReachedReview: false,
+        botListCalls: 0,
+        failedDetailCalls: 0,
+        recoveredDetailCalls: 0,
+        maxInjectedFailures: 2,
+        getSyncState: () => getBotShellSyncDebugState(),
+      };
+      window.__wp168P201a = probe;
+
+      const origList = api.botList.bind(api);
+      api.botList = async (includeArchived) => {
+        probe.botListCalls += 1;
+        const list = await origList(includeArchived);
+        if (probe.targetRunId) {
+          const hit = list.find((item) => item.currentRun?.id === probe.targetRunId);
+          if (hit?.currentRun?.status === "review") {
+            probe.summaryReachedReview = true;
+          }
+        }
+        return list;
+      };
+
+      const origConfirm = api.botPlanConfirm.bind(api);
+      api.botPlanConfirm = async (input) => {
+        const res = await origConfirm(input);
+        probe.targetRunId = res.id;
+        return res;
+      };
+
+      const origRunGet = api.botRunGet.bind(api);
+      api.botRunGet = async (runId) => {
+        if (
+          probe.targetRunId &&
+          runId === probe.targetRunId &&
+          probe.summaryReachedReview
+        ) {
+          if (probe.failedDetailCalls < probe.maxInjectedFailures) {
+            probe.failedDetailCalls += 1;
+            throw new Error("temporary ipc error");
+          }
+          probe.recoveredDetailCalls += 1;
+        }
+        return origRunGet(runId);
+      };
+      `,
+    );
+
+    await page.locator('nav.app-rail button[aria-label^="我的 Bots"]').click();
+    await expect(
+      page.getByRole("heading", { name: "交接检查员" }),
+    ).toBeVisible();
+
+    await page.getByRole("button", { name: "拆分任务", exact: true }).click();
+    await page
+      .getByLabel("委托目标")
+      .fill("P2-01 终态详情短暂失败自动退避恢复 [mock:async-exec] [mock:silent-async]");
+    await page.getByRole("button", { name: "发起委托", exact: true }).click();
+    await page
+      .locator(".bots-plan-card")
+      .getByRole("button", { name: /确认并派发（2 项）/ })
+      .click();
+
+    const execCard = page
+      .locator('.bots-run-card[data-run-status="executing"]')
+      .last();
+    await expect(execCard).toBeVisible();
+
+    // Wait for active poll to observe terminal `review` in summary while the 1st botRunGet fails:
+    // active polling MUST stop (`hasPollTimer === false`) and bounded detail retry MUST arm!
+    await page.waitForFunction(
+      () => {
+        const p = (
+          window as unknown as {
+            __wp168P201a: {
+              summaryReachedReview: boolean;
+              failedDetailCalls: number;
+              getSyncState: () => {
+                hasPollTimer: boolean;
+                hasDetailRetryTimer: boolean;
+              } | null;
+            };
+          }
+        ).__wp168P201a;
+        const sync = p.getSyncState();
+        return (
+          p.summaryReachedReview &&
+          p.failedDetailCalls >= 1 &&
+          sync !== null &&
+          !sync.hasPollTimer &&
+          sync.hasDetailRetryTimer
+        );
+      },
+      null,
+      { timeout: 10_000 },
+    );
+
+    const botListAtSettled = await page.evaluate(
+      () =>
+        (
+          window as unknown as {
+            __wp168P201a: { botListCalls: number };
+          }
+        ).__wp168P201a.botListCalls,
+    );
+
+    // Without clicking any button, bounded backoff (1s fail -> 2s success) MUST recover to `review`
+    // with ZERO extra `botList` calls and then disarm all timers cleanly!
+    const recoveredCard = page
+      .locator('.bots-run-card[data-run-status="review"]')
+      .filter({ hasText: "P2-01 终态详情短暂失败自动退避恢复" });
+    await expect(recoveredCard).toBeVisible({ timeout: 15_000 });
+    await expect(
+      recoveredCard.getByTestId("bot-run-stale-detail-banner"),
+    ).toHaveCount(0);
+    await expect(
+      recoveredCard.getByRole("button", { name: "标记已验收", exact: true }),
+    ).toBeVisible();
+
+    const finalProbe = await page.evaluate(() => {
+      const p = (
+        window as unknown as {
+          __wp168P201a: {
+            botListCalls: number;
+            failedDetailCalls: number;
+            recoveredDetailCalls: number;
+            getSyncState: () => {
+              hasPollTimer: boolean;
+              hasDetailRetryTimer: boolean;
+              detailRetryAttempts: number;
+              detailRetryExhausted: boolean;
+            } | null;
+          };
+        }
+      ).__wp168P201a;
+      return {
+        botListCalls: p.botListCalls,
+        failedDetailCalls: p.failedDetailCalls,
+        recoveredDetailCalls: p.recoveredDetailCalls,
+        sync: p.getSyncState(),
+      };
+    });
+    expect(finalProbe.failedDetailCalls).toBe(2);
+    expect(finalProbe.recoveredDetailCalls).toBeGreaterThanOrEqual(1);
+    expect(finalProbe.botListCalls).toBe(botListAtSettled);
+    expect(finalProbe.sync?.hasPollTimer).toBe(false);
+    expect(finalProbe.sync?.hasDetailRetryTimer).toBe(false);
+    expect(finalProbe.sync?.detailRetryAttempts).toBe(0);
+    expect(finalProbe.sync?.detailRetryExhausted).toBe(false);
+
+    await expectNoHorizontalOverflow(page, "wp168-p201a-transient-recovery");
+    errors.assertClean();
+  });
+
+  test("P2-01 终态详情重试耗尽后停表展示 stale-detail-banner 并点击「重试刷新详情」按钮恢复", async ({
+    page,
+  }) => {
+    // Runs real 5-step exponential backoff (1s + 2s + 4s + 8s + 16s = 31s) plus poll & idle check.
+    test.setTimeout(90_000);
+
+    const errors = trackPageErrors(page);
+    await page.setViewportSize({ width: 1440, height: 900 });
+
+    await withMockSetup(
+      page,
+      `
+      import { getBotShellSyncDebugState } from "/src/features/bot-shell/sync.ts";
+
+      await api.settingsSet({ ...(await api.settingsGet()), theme: "dark", locale: "zh-CN" });
+
+      const probe = {
+        targetRunId: null,
+        summaryReachedReview: false,
+        forceOutage: true,
+        botListCalls: 0,
+        outageCalls: 0,
+        getSyncState: () => getBotShellSyncDebugState(),
+      };
+      window.__wp168P201b = probe;
+
+      const origList = api.botList.bind(api);
+      api.botList = async (includeArchived) => {
+        probe.botListCalls += 1;
+        const list = await origList(includeArchived);
+        if (probe.targetRunId) {
+          const hit = list.find((item) => item.currentRun?.id === probe.targetRunId);
+          if (hit?.currentRun?.status === "review") {
+            probe.summaryReachedReview = true;
+          }
+        }
+        return list;
+      };
+
+      const origConfirm = api.botPlanConfirm.bind(api);
+      api.botPlanConfirm = async (input) => {
+        const res = await origConfirm(input);
+        probe.targetRunId = res.id;
+        return res;
+      };
+
+      const origRunGet = api.botRunGet.bind(api);
+      api.botRunGet = async (runId) => {
+        if (
+          probe.targetRunId &&
+          runId === probe.targetRunId &&
+          probe.summaryReachedReview &&
+          probe.forceOutage
+        ) {
+          probe.outageCalls += 1;
+          throw new Error("persistent ipc outage");
+        }
+        return origRunGet(runId);
+      };
+      `,
+    );
+
+    await page.locator('nav.app-rail button[aria-label^="我的 Bots"]').click();
+    await expect(
+      page.getByRole("heading", { name: "交接检查员" }),
+    ).toBeVisible();
+
+    await page.getByRole("button", { name: "拆分任务", exact: true }).click();
+    await page
+      .getByLabel("委托目标")
+      .fill("P2-01 终态详情耗尽重试手动恢复 [mock:async-exec] [mock:silent-async]");
+    await page.getByRole("button", { name: "发起委托", exact: true }).click();
+    await page
+      .locator(".bots-plan-card")
+      .getByRole("button", { name: /确认并派发（2 项）/ })
+      .click();
+
+    const staleExecCard = page
+      .locator('.bots-run-card[data-run-status="executing"]')
+      .filter({ hasText: "P2-01 终态详情耗尽重试手动恢复" });
+    await expect(staleExecCard).toBeVisible();
+
+    // Wait for all 5 exponential backoff retries (1s -> 2s -> 4s -> 8s -> 16s) to exhaust cleanly.
+    await page.waitForFunction(
+      () => {
+        const sync = (
+          window as unknown as {
+            __wp168P201b: {
+              getSyncState: () => {
+                detailRetryExhausted: boolean;
+                detailRetryAttempts: number;
+                hasDetailRetryTimer: boolean;
+                hasPollTimer: boolean;
+              } | null;
+            };
+          }
+        ).__wp168P201b.getSyncState();
+        return (
+          sync !== null &&
+          sync.detailRetryExhausted &&
+          sync.detailRetryAttempts === 5 &&
+          !sync.hasDetailRetryTimer &&
+          !sync.hasPollTimer
+        );
+      },
+      null,
+      { timeout: 55_000 },
+    );
+
+    // Confirm zero further calls after exhaustion (true timer stop).
+    const countsAtExhausted = await page.evaluate(() => {
+      const p = (
+        window as unknown as {
+          __wp168P201b: { botListCalls: number; outageCalls: number };
+        }
+      ).__wp168P201b;
+      return { botListCalls: p.botListCalls, outageCalls: p.outageCalls };
+    });
+    expect(countsAtExhausted.outageCalls).toBe(6); // 1 initial poll sync + 5 bounded retries
+    await page.waitForTimeout(2_500);
+    const countsAfterIdle = await page.evaluate(() => {
+      const p = (
+        window as unknown as {
+          __wp168P201b: { botListCalls: number; outageCalls: number };
+        }
+      ).__wp168P201b;
+      return { botListCalls: p.botListCalls, outageCalls: p.outageCalls };
+    });
+    expect(countsAfterIdle.outageCalls).toBe(countsAtExhausted.outageCalls);
+    expect(countsAfterIdle.botListCalls).toBe(countsAtExhausted.botListCalls);
+
+    // Verify stale-detail banner & explicit "重试刷新详情" button are clearly visible.
+    const staleBanner = staleExecCard.getByTestId("bot-run-stale-detail-banner");
+    await expect(staleBanner).toBeVisible();
+    const retryBtn = staleBanner.getByRole("button", {
+      name: "重试刷新详情",
+      exact: true,
+    });
+    await expect(retryBtn).toBeVisible();
+    await staleBanner.scrollIntoViewIfNeeded();
+
+    await expectNoHorizontalOverflow(page, "wp168-p201b-exhausted-banner");
+    await page.screenshot({
+      path: path.join(screenshotsDir, "wp168-01-stale-detail-banner-exhausted.png"),
+      animations: "disabled",
+    });
+
+    // Lift the outage and click "重试刷新详情" -> recovers cleanly to `review` and clears banner!
+    await page.evaluate(() => {
+      (
+        window as unknown as { __wp168P201b: { forceOutage: boolean } }
+      ).__wp168P201b.forceOutage = false;
+    });
+    await retryBtn.click();
+
+    const recoveredCard = page
+      .locator('.bots-run-card[data-run-status="review"]')
+      .filter({ hasText: "P2-01 终态详情耗尽重试手动恢复" });
+    await expect(recoveredCard).toBeVisible({ timeout: 10_000 });
+    await expect(page.getByTestId("bot-run-stale-detail-banner")).toHaveCount(0);
+    await expect(
+      recoveredCard.getByRole("button", { name: "标记已验收", exact: true }),
+    ).toBeVisible();
+
+    const syncAfterManual = await page.evaluate(() =>
+      (
+        window as unknown as {
+          __wp168P201b: {
+            getSyncState: () => {
+              detailRetryExhausted: boolean;
+              detailRetryAttempts: number;
+              hasDetailRetryTimer: boolean;
+              hasPollTimer: boolean;
+            } | null;
+          };
+        }
+      ).__wp168P201b.getSyncState(),
+    );
+    expect(syncAfterManual?.detailRetryExhausted).toBe(false);
+    expect(syncAfterManual?.detailRetryAttempts).toBe(0);
+    expect(syncAfterManual?.hasDetailRetryTimer).toBe(false);
+    expect(syncAfterManual?.hasPollTimer).toBe(false);
+
+    await expectNoHorizontalOverflow(page, "wp168-p201b-recovered");
+    errors.assertClean();
+  });
+
+  test("P2-02 打开记忆页并保留未保存草稿时遭遇外部修改冲突，聊天页冲突刷新后提交成功且草稿不丢失", async ({
+    page,
+  }) => {
+    const errors = trackPageErrors(page);
+    await page.setViewportSize({ width: 1440, height: 900 });
+
+    await withMockSetup(
+      page,
+      `
+      await api.settingsSet({ ...(await api.settingsGet()), theme: "dark", locale: "zh-CN" });
+
+      const probe = {
+        botMemoryGetCalls: 0,
+        startInputs: [],
+        simulateExternalMemoryEdit: async (markdown) => {
+          const list = await api.botList(false);
+          const bot = list[0];
+          const saved = await api.botMemorySave({
+            botId: bot.id,
+            expectedRevision: bot.memoryRevision,
+            markdown,
+          });
+          return { botId: bot.id, revision: saved.revision };
+        },
+      };
+      window.__wp168P202 = probe;
+
+      const origMemGet = api.botMemoryGet.bind(api);
+      api.botMemoryGet = async (botId) => {
+        probe.botMemoryGetCalls += 1;
+        return origMemGet(botId);
+      };
+
+      const origRunStart = api.botRunStart.bind(api);
+      api.botRunStart = async (input) => {
+        probe.startInputs.push({
+          goal: input.goal,
+          expectedMemoryRevision: input.expectedMemoryRevision,
+        });
+        return origRunStart(input);
+      };
+      `,
+    );
+
+    await page.locator('nav.app-rail button[aria-label^="我的 Bots"]').click();
+    await expect(
+      page.getByRole("heading", { name: "交接检查员" }),
+    ).toBeVisible();
+
+    // Before opening Memory tab, botMemoryGet count MUST still be 0!
+    expect(
+      await page.evaluate(
+        () =>
+          (window as unknown as { __wp168P202: { botMemoryGetCalls: number } })
+            .__wp168P202.botMemoryGetCalls,
+      ),
+    ).toBe(0);
+
+    // 1. Open Memory tab to load MEMORY.md, then type an UNSAVED draft (do NOT click Save).
+    await page.getByRole("tab", { name: "记忆", exact: true }).click();
+    const memEditor = page.getByLabel("Markdown 记忆正文");
+    await expect(memEditor).toBeVisible();
+    // Wait until MEMORY.md has actually been fetched & populated (dev StrictMode may invoke effect twice).
+    await expect
+      .poll(() =>
+        page.evaluate(
+          () =>
+            (
+              window as unknown as {
+                __wp168P202: { botMemoryGetCalls: number };
+              }
+            ).__wp168P202.botMemoryGetCalls,
+        ),
+      )
+      .toBeGreaterThanOrEqual(1);
+    await expect(memEditor).toBeEnabled();
+
+    const unsavedDraft =
+      "# 项目交接检查记忆（未保存本地草稿）\n- WP-168 草稿保留金丝雀：绝不可被外部刷新覆盖或丢失\n";
+    await memEditor.fill(unsavedDraft);
+    await expect(page.getByText("有未保存更改")).toBeVisible();
+
+    // 2. Return to Chat tab and simulate an external modification to MEMORY.md on disk.
+    await page.getByRole("tab", { name: "聊天", exact: true }).click();
+    await page.getByRole("button", { name: "直接回答", exact: true }).click();
+
+    const extResult = await page.evaluate(() =>
+      (
+        window as unknown as {
+          __wp168P202: {
+            simulateExternalMemoryEdit: (
+              md: string,
+            ) => Promise<{ botId: string; revision: string }>;
+          };
+        }
+      ).__wp168P202.simulateExternalMemoryEdit(
+        "# 外部修改后的项目记忆 v2\n- 由磁盘外部编辑器更新，用于验证 P2-02 冲突刷新\n",
+      ),
+    );
+    expect(extResult.revision.length).toBe(64);
+
+    // 3. Submit a delegation -> stale revision triggers `memoryConflict` & shows "刷新配置与记忆".
+    const goalText = "P2-02 打开记忆页后遭遇外部记忆冲突并刷新重试成功";
+    await page.getByLabel("委托目标").fill(goalText);
+    await page.getByRole("button", { name: "发起委托", exact: true }).click();
+
+    const refreshBtn = page.getByRole("button", {
+      name: "刷新配置与记忆",
+      exact: true,
+    });
+    await expect(refreshBtn).toBeVisible();
+    await expect(page.getByLabel("委托目标")).toHaveValue(goalText);
+
+    // 4. Click "刷新配置与记忆" -> clears conflict banner, updates revision, keeps goal intact.
+    await refreshBtn.click();
+    await expect(refreshBtn).toHaveCount(0);
+    await expect(page.getByLabel("委托目标")).toHaveValue(goalText);
+
+    // 5. Re-submit -> MUST succeed with the latest external `expectedMemoryRevision`!
+    await page.getByRole("button", { name: "发起委托", exact: true }).click();
+    const settledCard = page
+      .locator('.bots-run-card[data-run-status="review"]')
+      .filter({ hasText: goalText });
+    await expect(settledCard).toBeVisible();
+
+    const startInputs = await page.evaluate(
+      () =>
+        (
+          window as unknown as {
+            __wp168P202: {
+              startInputs: Array<{
+                goal: string;
+                expectedMemoryRevision: string;
+              }>;
+            };
+          }
+        ).__wp168P202.startInputs,
+    );
+    expect(startInputs.length).toBe(2);
+    expect(startInputs[0].expectedMemoryRevision).not.toBe(extResult.revision);
+    expect(startInputs[1].expectedMemoryRevision).toBe(extResult.revision);
+
+    // 6. Switch back to Memory tab -> unsaved draft MUST be 100% preserved alongside external conflict notice!
+    await page.getByRole("tab", { name: "记忆", exact: true }).click();
+    const memEditorAfter = page.getByLabel("Markdown 记忆正文");
+    await expect(memEditorAfter).toHaveValue(unsavedDraft);
+    await expect(
+      page.getByText("检测到记忆外部修改冲突（已保留你的草稿）"),
+    ).toBeVisible();
+    await expect(
+      page.getByText(extResult.revision.slice(0, 12)),
+    ).toBeVisible();
+
+    await expectNoHorizontalOverflow(page, "wp168-p202-memory-draft-preserved");
+    await page.screenshot({
+      path: path.join(
+        screenshotsDir,
+        "wp168-02-memory-conflict-draft-preserved.png",
+      ),
+      animations: "disabled",
+    });
+
     errors.assertClean();
   });
 });

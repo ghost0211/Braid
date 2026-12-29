@@ -4854,6 +4854,12 @@ export const zhCN = {
   "bots.chat.revisionTag": "版本 r{revision}",
   "bots.chat.refreshRun": "刷新状态",
   "bots.chat.refreshAndRetry": "刷新配置与记忆",
+  "bots.chat.retryLoadDetail": "重试刷新详情",
+  "bots.chat.staleDetailErrorBanner":
+    "委托详情刷新失败，当前展示状态可能已滞后：{error}",
+  "bots.chat.staleDetailExhaustedBanner":
+    "委托状态已更新，但自动刷新详情已达到重试上限，请手动重试。",
+  "bots.chat.detailLoadErrorBanner": "刷新委托详情失败：{error}",
 
   "bots.plan.title": "待确认执行计划",
   "bots.plan.zeroWorkersNotice":
@@ -4964,6 +4970,8 @@ export const zhCN = {
     "为防止凭据泄漏，包含疑似 API Key、Token 或私钥片段的内容已被拒绝保存，请清理后再重试。",
   "bots.memory.draftFromResultNotice":
     "已从委托结果带入草稿片段，请检查并手动点击“保存记忆”（系统不会自动写入）。",
+  "bots.memory.externalUpdateNotice":
+    "检测到磁盘上的 MEMORY.md 已更新，请重新加载以查看最新内容。",
 
   "bots.settings.aria": "Bot 设置",
   "bots.settings.projectCard": "绑定项目与主机",

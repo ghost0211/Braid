@@ -560,4 +560,280 @@ describe("BotShellSyncController anti-leak, coalescing, sleep/wake & error backo
 
     controller.dispose();
   });
+
+  test("WP-167 P2-01 (review transient detail failure): recovers terminal review detail via bounded backoff retry without reviving active poll or extra botList calls", async () => {
+    const mockApi = createMockApi({
+      bots: {
+        seedDefault: false,
+        asyncTransitionDelayMs: null,
+        emitAsyncTaskEvents: false,
+      },
+    });
+    const bot = await mockApi.botSave({
+      id: null,
+      expectedRevision: null,
+      name: "Transient Detail Retry Bot",
+      avatar: "bot",
+      purpose: "Verify transient terminal detail failure recovery",
+      rules: "",
+      workspaceId: "ws-braid",
+      coordinator: { key: "coordinator", provider: "agy" },
+      workers: [{ key: "reviewer", provider: "codex" }],
+      limits: {
+        maxWorkers: 2,
+        maxParallel: 1,
+        timeoutMinutes: 15,
+        dailySteps: 20,
+        dailyTokens: null,
+      },
+      enabled: true,
+      archived: false,
+    });
+
+    const botListSpy = vi.spyOn(mockApi, "botList");
+    useBotsStore.getState().setApi(mockApi);
+    useUiStore.setState({
+      view: "bots",
+      selectedBotId: bot.id,
+      selectedBotRunId: null,
+    });
+
+    const controller = createBotShellSyncController({
+      client: mockApi,
+      pollIntervalMs: BOT_ACTIVE_POLL_INTERVAL_MS,
+    });
+    controller.start();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(controller.getDebugState().hasPollTimer).toBe(false);
+
+    const started = await useBotsStore
+      .getState()
+      .startRun(
+        bot.id,
+        "plan",
+        "[mock:async-plan] [mock:async-exec] [mock:silent-async] Transient detail repro",
+      );
+    expect(started.status).toBe("planning");
+    expect(controller.getDebugState().hasPollTimer).toBe(true);
+
+    // Advance planning -> awaitingPlan
+    expect(mockApi.advanceAsyncTransitions(started.id)).toBe(1);
+    await vi.advanceTimersByTimeAsync(BOT_ACTIVE_POLL_INTERVAL_MS);
+    const syncedPlan = useBotsStore.getState().runsById[started.id];
+    expect(syncedPlan?.status).toBe("awaitingPlan");
+
+    // Confirm plan -> executing
+    await useBotsStore.getState().confirmPlan(
+      started.id,
+      syncedPlan?.revision as number,
+      (syncedPlan?.plan?.items ?? []).map((i) => ({
+        id: i.id,
+        title: i.title,
+        targetKey: i.targetKey,
+        prompt: i.prompt,
+      })),
+    );
+    await vi.advanceTimersByTimeAsync(0);
+
+    // Inject transient botRunGet failure during the terminal poll transition!
+    const detailProbe = vi
+      .spyOn(mockApi, "botRunGet")
+      .mockRejectedValue(new Error("temporary ipc error"));
+
+    expect(mockApi.advanceAsyncTransitions(started.id)).toBe(1);
+    await vi.advanceTimersByTimeAsync(BOT_ACTIVE_POLL_INTERVAL_MS);
+
+    // Summary is review so active polling stopped, while bounded detail retry timer is armed.
+    expect(useBotsStore.getState().summaries[0].currentRun?.status).toBe(
+      "review",
+    );
+    expect(useBotsStore.getState().runsById[started.id]?.status).toBe(
+      "executing",
+    );
+    expect(controller.getDebugState().hasPollTimer).toBe(false);
+    expect(controller.getDebugState().hasDetailRetryTimer).toBe(true);
+    expect(detailProbe).toHaveBeenCalledTimes(1);
+
+    const botListCallsAtSettled = botListSpy.mock.calls.length;
+
+    // +1000ms -> Retry #1 fails while botRunGet is still down (0 extra botList calls!).
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(detailProbe).toHaveBeenCalledTimes(2);
+    expect(controller.getDebugState().detailRetryAttempts).toBe(1);
+    expect(controller.getDebugState().hasPollTimer).toBe(false);
+    expect(controller.getDebugState().hasDetailRetryTimer).toBe(true);
+    expect(botListSpy.mock.calls.length).toBe(botListCallsAtSettled);
+
+    // Service recovers; Retry #2 at +2000ms automatically pulls `review` and stops all timers!
+    detailProbe.mockRestore();
+    const recoveredDetailSpy = vi.spyOn(mockApi, "botRunGet");
+    await vi.advanceTimersByTimeAsync(60_000);
+
+    expect(useBotsStore.getState().runsById[started.id]?.status).toBe("review");
+    expect(recoveredDetailSpy).toHaveBeenCalledTimes(1);
+    expect(botListSpy.mock.calls.length).toBe(botListCallsAtSettled);
+    expect(controller.getDebugState().hasPollTimer).toBe(false);
+    expect(controller.getDebugState().hasDetailRetryTimer).toBe(false);
+    expect(controller.getDebugState().detailRetryAttempts).toBe(0);
+    expect(controller.getDebugState().detailRetryExhausted).toBe(false);
+
+    controller.dispose();
+  });
+
+  test("WP-167 P2-01: enforces 5-step exponential backoff (1s-2s-4s-8s-16s), pauses when hidden, resets on focus or manual retry, and leaks zero timers on dispose", async () => {
+    const mockApi = createMockApi({
+      bots: {
+        seedDefault: false,
+        asyncTransitionDelayMs: null,
+        emitAsyncTaskEvents: false,
+      },
+    });
+    const bot = await mockApi.botSave({
+      id: null,
+      expectedRevision: null,
+      name: "Bounded Backoff Bot",
+      avatar: "bot",
+      purpose: "Verify bounded detail retry exhaustion and resume",
+      rules: "",
+      workspaceId: "ws-braid",
+      coordinator: { key: "coordinator", provider: "agy" },
+      workers: [{ key: "reviewer", provider: "codex" }],
+      limits: {
+        maxWorkers: 2,
+        maxParallel: 1,
+        timeoutMinutes: 15,
+        dailySteps: 20,
+        dailyTokens: null,
+      },
+      enabled: true,
+      archived: false,
+    });
+
+    const botListSpy = vi.spyOn(mockApi, "botList");
+    useBotsStore.getState().setApi(mockApi);
+    useUiStore.setState({
+      view: "bots",
+      selectedBotId: bot.id,
+      selectedBotRunId: null,
+    });
+
+    const controller = createBotShellSyncController({
+      client: mockApi,
+      pollIntervalMs: BOT_ACTIVE_POLL_INTERVAL_MS,
+    });
+    controller.start();
+    await vi.advanceTimersByTimeAsync(0);
+
+    const started = await useBotsStore
+      .getState()
+      .startRun(
+        bot.id,
+        "plan",
+        "[mock:async-plan] [mock:async-exec] [mock:silent-async] Exhaust backoff",
+      );
+    expect(mockApi.advanceAsyncTransitions(started.id)).toBe(1);
+    await vi.advanceTimersByTimeAsync(BOT_ACTIVE_POLL_INTERVAL_MS);
+    const awaiting = useBotsStore.getState().runsById[started.id];
+    await useBotsStore.getState().confirmPlan(
+      started.id,
+      awaiting?.revision as number,
+      (awaiting?.plan?.items ?? []).map((i) => ({
+        id: i.id,
+        title: i.title,
+        targetKey: i.targetKey,
+        prompt: i.prompt,
+      })),
+    );
+    await vi.advanceTimersByTimeAsync(0);
+
+    const failSpy = vi
+      .spyOn(mockApi, "botRunGet")
+      .mockRejectedValue(new Error("persistent ipc outage"));
+
+    expect(mockApi.advanceAsyncTransitions(started.id)).toBe(1);
+    await vi.advanceTimersByTimeAsync(BOT_ACTIVE_POLL_INTERVAL_MS);
+
+    const botListCallsBeforeRetries = botListSpy.mock.calls.length;
+    expect(failSpy).toHaveBeenCalledTimes(1);
+    expect(controller.getDebugState().hasPollTimer).toBe(false);
+    expect(controller.getDebugState().hasDetailRetryTimer).toBe(true);
+
+    // Pause while hidden -> clears detail retry timer and executes 0 retries while hidden!
+    Object.defineProperty(document, "visibilityState", {
+      configurable: true,
+      value: "hidden",
+    });
+    document.dispatchEvent(new Event("visibilitychange"));
+    expect(controller.getDebugState().hasDetailRetryTimer).toBe(false);
+    await vi.advanceTimersByTimeAsync(15_000);
+    expect(failSpy).toHaveBeenCalledTimes(1);
+
+    // Resume visibility -> triggers resume refresh (1 call) and arms fresh 1s->2s->4s->8s->16s schedule!
+    Object.defineProperty(document, "visibilityState", {
+      configurable: true,
+      value: "visible",
+    });
+    document.dispatchEvent(new Event("visibilitychange"));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(failSpy).toHaveBeenCalledTimes(2);
+    const botListAfterResume = botListSpy.mock.calls.length;
+    expect(botListAfterResume).toBe(botListCallsBeforeRetries + 1);
+
+    // Exact 5-step exponential schedule: 1s, 2s, 4s, 8s, 16s with ZERO extra botList calls!
+    const expectedDelays = [1_000, 2_000, 4_000, 8_000, 16_000];
+    for (let i = 0; i < expectedDelays.length; i += 1) {
+      await vi.advanceTimersByTimeAsync(expectedDelays[i]);
+      expect(failSpy).toHaveBeenCalledTimes(3 + i);
+      expect(controller.getDebugState().detailRetryAttempts).toBe(i + 1);
+      expect(botListSpy.mock.calls.length).toBe(botListAfterResume);
+    }
+
+    // Exhausted after 5 retries -> timer stopped completely and store flags exhausted!
+    expect(controller.getDebugState().detailRetryExhausted).toBe(true);
+    expect(controller.getDebugState().hasDetailRetryTimer).toBe(false);
+    expect(controller.getDebugState().hasPollTimer).toBe(false);
+    expect(
+      useBotsStore.getState().runDetailRetryExhaustedById[started.id],
+    ).toBe(true);
+
+    // Waiting 60 seconds causes ZERO further detail or summary calls.
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(failSpy).toHaveBeenCalledTimes(7);
+    expect(botListSpy.mock.calls.length).toBe(botListAfterResume);
+
+    // Manual loadRunDetail while still failing resets retry counter and re-arms fresh 1s retry!
+    await expect(
+      useBotsStore.getState().loadRunDetail(started.id),
+    ).rejects.toThrow(/persistent ipc outage/);
+    expect(controller.getDebugState().detailRetryAttempts).toBe(0);
+    expect(controller.getDebugState().detailRetryExhausted).toBe(false);
+    expect(controller.getDebugState().hasDetailRetryTimer).toBe(true);
+
+    // Service recovers -> next 1s retry automatically settles and stops all timers!
+    failSpy.mockRestore();
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(useBotsStore.getState().runsById[started.id]?.status).toBe("review");
+    expect(controller.getDebugState().hasDetailRetryTimer).toBe(false);
+    expect(controller.getDebugState().hasPollTimer).toBe(false);
+    expect(controller.getDebugState().detailRetryAttempts).toBe(0);
+    expect(controller.getDebugState().detailRetryExhausted).toBe(false);
+
+    // Disposing while a detail retry timer is armed leaves zero active timers.
+    useBotsStore.setState((state) => ({
+      runsById: {
+        ...state.runsById,
+        [started.id]: {
+          ...(state.runsById[started.id] as BotRun),
+          status: "executing",
+          revision: 1,
+        },
+      },
+    }));
+    expect(controller.getDebugState().hasDetailRetryTimer).toBe(true);
+    controller.dispose();
+    expect(controller.getDebugState().disposed).toBe(true);
+    expect(controller.getDebugState().hasDetailRetryTimer).toBe(false);
+    expect(controller.getDebugState().hasPollTimer).toBe(false);
+    expect(controller.getDebugState().hasCoalesceTimer).toBe(false);
+  });
 });

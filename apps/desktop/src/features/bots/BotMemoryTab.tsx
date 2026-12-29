@@ -61,6 +61,9 @@ export function BotMemoryTab({
   const hasConflict = useBotsStore((state) =>
     Boolean(state.memoryConflictByBot[profile.id]),
   );
+  const memoryStale = useBotsStore((state) =>
+    Boolean(state.memoryStaleByBot[profile.id]),
+  );
   const fromResult = useBotsStore((state) =>
     Boolean(state.memoryDraftFromResultByBot[profile.id]),
   );
@@ -249,6 +252,31 @@ export function BotMemoryTab({
             <div className="bots-banner-body">
               <strong>{t("bots.memory.secretWarningTitle")}</strong>
               <span>{t("bots.memory.secretWarningDesc")}</span>
+            </div>
+          </div>
+        )}
+
+        {memoryStale && !hasConflict && !loading && (
+          <div
+            className="bots-banner"
+            data-tone="warning"
+            data-testid="bot-memory-stale-banner"
+            role="status"
+          >
+            <AlertTriangle size={14} aria-hidden="true" />
+            <div className="bots-banner-body">
+              <span>{t("bots.memory.externalUpdateNotice")}</span>
+              <div>
+                <Button
+                  type="button"
+                  variant="default"
+                  disabled={loading || saving}
+                  onClick={() => void handleForceReload()}
+                >
+                  <RefreshCw size={12} aria-hidden="true" />
+                  <span>{t("bots.memory.reloadButton")}</span>
+                </Button>
+              </div>
             </div>
           </div>
         )}

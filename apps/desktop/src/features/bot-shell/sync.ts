@@ -1,4 +1,9 @@
-import type { Task, TaskEventEnvelope, TaskId } from "@braid/protocol-ts";
+import type {
+  BotRunId,
+  Task,
+  TaskEventEnvelope,
+  TaskId,
+} from "@braid/protocol-ts";
 import { api, type BraidApi } from "../../lib/ipc";
 import { useApprovalsStore } from "../../stores/approvals";
 import {
@@ -6,6 +11,7 @@ import {
   isBotRunActiveStatus,
   selectActiveBotTaskIds,
   selectHasActiveBotRuns,
+  selectStaleRunDetailIds,
   useBotsStore,
 } from "../../stores/bots";
 import { useQuestionsStore } from "../../stores/questions";
@@ -16,6 +22,8 @@ const DEFAULT_EVENT_COALESCE_MS = 80;
 const DEFAULT_RESUME_COOLDOWN_MS = 300;
 const DEFAULT_MAX_BACKOFF_MS = 30_000;
 const MAX_CONSECUTIVE_POLL_ERRORS = 5;
+const DEFAULT_DETAIL_RETRY_BASE_DELAY_MS = 1_000;
+const DEFAULT_MAX_DETAIL_RETRIES = 5;
 
 /**
  * Only substantive lifecycle / state-transition task events trigger a coalesced
@@ -39,8 +47,11 @@ export interface BotShellSyncDebugState {
   disposed: boolean;
   hasPollTimer: boolean;
   hasCoalesceTimer: boolean;
+  hasDetailRetryTimer: boolean;
   consecutiveErrors: number;
   pollPausedOnErrors: boolean;
+  detailRetryAttempts: number;
+  detailRetryExhausted: boolean;
   refreshCount: number;
 }
 
@@ -49,6 +60,8 @@ export interface BotShellSyncController {
   start: () => void;
   /** Manually requests a coalesced summary refresh (e.g. after user action or retry). */
   triggerRefresh: () => void;
+  /** Resets bounded stale-detail backoff counters and re-evaluates stale details. */
+  resetDetailRetry: () => void;
   /** Releases 100% of timers, DOM listeners, store subscriptions, and IPC subscriptions. */
   dispose: () => void;
   /** Snapshot of internal scheduling state for diagnostics and unit tests. */
@@ -61,6 +74,8 @@ export interface BotShellSyncOptions {
   eventCoalesceMs?: number;
   resumeCooldownMs?: number;
   maxBackoffMs?: number;
+  detailRetryBaseDelayMs?: number;
+  maxDetailRetries?: number;
   now?: () => number;
   /** Skip initial loadSummaries/refreshSummaries on start (useful for focused unit tests). */
   skipInitialRefresh?: boolean;
@@ -115,14 +130,25 @@ export function createBotShellSyncController(
   const resumeCooldownMs =
     options.resumeCooldownMs ?? DEFAULT_RESUME_COOLDOWN_MS;
   const maxBackoffMs = options.maxBackoffMs ?? DEFAULT_MAX_BACKOFF_MS;
+  const detailRetryBaseDelayMs =
+    options.detailRetryBaseDelayMs ?? DEFAULT_DETAIL_RETRY_BASE_DELAY_MS;
+  const maxDetailRetries =
+    options.maxDetailRetries ?? DEFAULT_MAX_DETAIL_RETRIES;
   const now = options.now ?? (() => Date.now());
 
   let started = false;
   let disposed = false;
   let pollTimer: ReturnType<typeof setTimeout> | null = null;
   let coalesceTimer: ReturnType<typeof setTimeout> | null = null;
+  let detailRetryTimer: ReturnType<typeof setTimeout> | null = null;
   let consecutiveErrors = 0;
   let pollPausedOnErrors = false;
+  let detailRetryAttempts = 0;
+  let detailRetryExhausted = false;
+  let lastStaleSignature = "";
+  let reconciledSummaryForSignature = false;
+  let inSummaryRefresh = false;
+  let inDetailRetry = false;
   let lastResumeAt = Number.NEGATIVE_INFINITY;
   let refreshCount = 0;
   let inflightBrokerSync = false;
@@ -142,6 +168,188 @@ export function createBotShellSyncController(
     if (coalesceTimer !== null) {
       globalThis.clearTimeout(coalesceTimer);
       coalesceTimer = null;
+    }
+  }
+
+  function clearDetailRetryTimer() {
+    if (detailRetryTimer !== null) {
+      globalThis.clearTimeout(detailRetryTimer);
+      detailRetryTimer = null;
+    }
+  }
+
+  function getDetailSyncContext() {
+    const ui = useUiStore.getState();
+    return {
+      selectedBotId: ui.selectedBotId,
+      selectedRunId: ui.selectedBotRunId,
+    };
+  }
+
+  function getStaleSnapshot(): {
+    staleIds: BotRunId[];
+    signature: string;
+  } {
+    const state = useBotsStore.getState();
+    const context = getDetailSyncContext();
+    const staleIds = selectStaleRunDetailIds(state, context);
+    if (staleIds.length === 0) {
+      return { staleIds, signature: "" };
+    }
+    const summarySigByRunId = new Map<BotRunId, string>();
+    for (const summary of state.summaries) {
+      const cur = summary.currentRun;
+      if (cur) {
+        summarySigByRunId.set(
+          cur.id,
+          `${cur.revision}:${cur.status}:${cur.updatedAt}:${cur.completedStepCount}/${cur.stepCount}:${cur.pendingCount}`,
+        );
+      }
+    }
+    const signature = [...staleIds]
+      .sort()
+      .map((id) => `${id}@${summarySigByRunId.get(id) ?? "exited"}`)
+      .join("|");
+    return { staleIds, signature };
+  }
+
+  function resetDetailRetryState(clearSignature: boolean) {
+    clearDetailRetryTimer();
+    detailRetryAttempts = 0;
+    detailRetryExhausted = false;
+    reconciledSummaryForSignature = false;
+    if (clearSignature) {
+      lastStaleSignature = "";
+    }
+    useBotsStore.getState().setStaleDetailRetryExhausted([]);
+  }
+
+  function computeDetailRetryDelay(): number {
+    const factor = 2 ** Math.min(detailRetryAttempts, 10);
+    return detailRetryBaseDelayMs * factor;
+  }
+
+  function syncDetailRetrySchedule() {
+    if (disposed) {
+      clearDetailRetryTimer();
+      return;
+    }
+    if (inSummaryRefresh || inDetailRetry) {
+      return;
+    }
+    const { staleIds, signature } = getStaleSnapshot();
+    if (staleIds.length === 0) {
+      if (
+        detailRetryTimer !== null ||
+        detailRetryAttempts !== 0 ||
+        detailRetryExhausted ||
+        lastStaleSignature !== ""
+      ) {
+        resetDetailRetryState(true);
+      }
+      return;
+    }
+    if (signature !== lastStaleSignature) {
+      lastStaleSignature = signature;
+      detailRetryAttempts = 0;
+      detailRetryExhausted = false;
+      reconciledSummaryForSignature = false;
+      clearDetailRetryTimer();
+      useBotsStore.getState().setStaleDetailRetryExhausted([]);
+    }
+    if (isDocumentHidden() || detailRetryExhausted) {
+      clearDetailRetryTimer();
+      return;
+    }
+    const botState = useBotsStore.getState();
+    if (staleIds.every((id) => Boolean(botState.runLoadingById[id]))) {
+      return;
+    }
+    if (detailRetryTimer !== null) {
+      return;
+    }
+    const delay = computeDetailRetryDelay();
+    detailRetryTimer = globalThis.setTimeout(() => {
+      detailRetryTimer = null;
+      if (disposed) return;
+      void runDetailRetry();
+    }, delay);
+  }
+
+  async function runDetailRetry(): Promise<void> {
+    if (disposed || inDetailRetry) return;
+    if (isDocumentHidden()) {
+      clearDetailRetryTimer();
+      return;
+    }
+
+    const before = getStaleSnapshot();
+    if (before.staleIds.length === 0) {
+      resetDetailRetryState(true);
+      return;
+    }
+
+    inDetailRetry = true;
+    try {
+      const context = getDetailSyncContext();
+      await useBotsStore.getState().syncActiveAndStaleRunDetails(context);
+      if (disposed) return;
+
+      const after = getStaleSnapshot();
+      if (after.staleIds.length === 0) {
+        resetDetailRetryState(true);
+        return;
+      }
+
+      if (after.signature !== lastStaleSignature) {
+        lastStaleSignature = after.signature;
+        detailRetryAttempts = 0;
+        detailRetryExhausted = false;
+        reconciledSummaryForSignature = false;
+        useBotsStore.getState().setStaleDetailRetryExhausted([]);
+        return;
+      }
+
+      detailRetryAttempts += 1;
+
+      // Only refresh full summaries if botRunGet succeeded without error yet detail
+      // persistently disagrees with summary (at most once per stale signature).
+      const botState = useBotsStore.getState();
+      const allSucceededWithoutError = after.staleIds.every(
+        (id) => botState.runErrorById[id] == null,
+      );
+      if (
+        allSucceededWithoutError &&
+        detailRetryAttempts >= 2 &&
+        !reconciledSummaryForSignature
+      ) {
+        reconciledSummaryForSignature = true;
+        try {
+          await useBotsStore
+            .getState()
+            .refreshSummaries(undefined, { skipDetailSync: true });
+        } catch {
+          // Best-effort reconciliation; bounded retry limit still caps execution.
+        }
+        if (disposed) return;
+        const afterSummary = getStaleSnapshot();
+        if (afterSummary.staleIds.length === 0) {
+          resetDetailRetryState(true);
+          return;
+        }
+      }
+
+      if (detailRetryAttempts >= maxDetailRetries) {
+        detailRetryExhausted = true;
+        clearDetailRetryTimer();
+        useBotsStore.getState().setStaleDetailRetryExhausted(after.staleIds);
+      }
+    } finally {
+      inDetailRetry = false;
+      if (!disposed) {
+        syncPollSchedule();
+        syncDetailRetrySchedule();
+      }
     }
   }
 
@@ -195,9 +403,12 @@ export function createBotShellSyncController(
   ): Promise<void> {
     if (disposed) return;
     refreshCount += 1;
+    inSummaryRefresh = true;
 
     try {
-      await useBotsStore.getState().refreshSummaries();
+      await useBotsStore
+        .getState()
+        .refreshSummaries(undefined, { skipDetailSync: true });
       if (disposed) return;
       consecutiveErrors = 0;
       pollPausedOnErrors = false;
@@ -216,11 +427,9 @@ export function createBotShellSyncController(
 
       // Sync stale/active cached Run details and currently selected Bot's currentRun
       // regardless of whether `ui.selectedBotRunId` is set or which view is active.
-      const ui = useUiStore.getState();
-      await useBotsStore.getState().syncActiveAndStaleRunDetails({
-        selectedBotId: ui.selectedBotId,
-        selectedRunId: ui.selectedBotRunId,
-      });
+      await useBotsStore
+        .getState()
+        .syncActiveAndStaleRunDetails(getDetailSyncContext());
       if (disposed) return;
 
       if (source !== "initial") {
@@ -233,8 +442,10 @@ export function createBotShellSyncController(
         pollPausedOnErrors = true;
       }
     } finally {
+      inSummaryRefresh = false;
       if (!disposed) {
         syncPollSchedule();
+        syncDetailRetrySchedule();
       }
     }
   }
@@ -285,16 +496,19 @@ export function createBotShellSyncController(
     if (disposed) return;
     if (isDocumentHidden()) {
       clearPollTimer();
+      clearDetailRetryTimer();
       return;
     }
     const currentNow = now();
     if (currentNow - lastResumeAt < resumeCooldownMs) {
       syncPollSchedule();
+      syncDetailRetrySchedule();
       return;
     }
     lastResumeAt = currentNow;
     consecutiveErrors = 0;
     pollPausedOnErrors = false;
+    resetDetailRetryState(false);
     void runSummaryRefresh("resume");
   }
 
@@ -316,7 +530,14 @@ export function createBotShellSyncController(
           consecutiveErrors = 0;
           pollPausedOnErrors = false;
         }
+        if (state.manualDetailRefreshSeq !== prevState.manualDetailRefreshSeq) {
+          clearDetailRetryTimer();
+          detailRetryAttempts = 0;
+          detailRetryExhausted = false;
+          reconciledSummaryForSignature = false;
+        }
         syncPollSchedule();
+        syncDetailRetrySchedule();
       }),
     );
 
@@ -335,6 +556,7 @@ export function createBotShellSyncController(
       void runSummaryRefresh("initial");
     } else {
       syncPollSchedule();
+      syncDetailRetrySchedule();
     }
   }
 
@@ -342,7 +564,14 @@ export function createBotShellSyncController(
     if (disposed) return;
     consecutiveErrors = 0;
     pollPausedOnErrors = false;
+    resetDetailRetryState(false);
     void runSummaryRefresh("manual");
+  }
+
+  function resetDetailRetry() {
+    if (disposed) return;
+    resetDetailRetryState(false);
+    syncDetailRetrySchedule();
   }
 
   function dispose() {
@@ -350,6 +579,7 @@ export function createBotShellSyncController(
     disposed = true;
     clearPollTimer();
     clearCoalesceTimer();
+    clearDetailRetryTimer();
     lastSeqByTask.clear();
     lastTaskStatusByTask.clear();
     while (cleanups.length > 0) {
@@ -363,8 +593,11 @@ export function createBotShellSyncController(
       disposed,
       hasPollTimer: pollTimer !== null,
       hasCoalesceTimer: coalesceTimer !== null,
+      hasDetailRetryTimer: detailRetryTimer !== null,
       consecutiveErrors,
       pollPausedOnErrors,
+      detailRetryAttempts,
+      detailRetryExhausted,
       refreshCount,
     };
   }
@@ -372,6 +605,7 @@ export function createBotShellSyncController(
   return {
     start,
     triggerRefresh,
+    resetDetailRetry,
     dispose,
     getDebugState,
   };

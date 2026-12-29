@@ -25,7 +25,11 @@ import {
   toast,
 } from "../../components/ui";
 import { formatDateTime, formatNumber, useI18n } from "../../i18n";
-import { isBotRunActiveStatus, useBotsStore } from "../../stores/bots";
+import {
+  isBotRunActiveStatus,
+  selectIsRunDetailStale,
+  useBotsStore,
+} from "../../stores/bots";
 import { BotRunStatusBadge, BotVerificationBadge } from "./BotAvatarIcon";
 import { BotPlanConfirmCard } from "./BotPlanConfirmCard";
 import { BotReconcileBanner } from "./BotReconcileBanner";
@@ -90,6 +94,10 @@ export function BotRunsTab({
   const page = useBotsStore((state) => state.runsPagesByBot[profile.id]);
   const runsById = useBotsStore((state) => state.runsById);
   const runLoadingById = useBotsStore((state) => state.runLoadingById);
+  const runErrorById = useBotsStore((state) => state.runErrorById);
+  const runDetailRetryExhaustedById = useBotsStore(
+    (state) => state.runDetailRetryExhaustedById,
+  );
   const loadRuns = useBotsStore((state) => state.loadRuns);
   const loadMoreRuns = useBotsStore((state) => state.loadMoreRuns);
   const loadRunDetail = useBotsStore((state) => state.loadRunDetail);
@@ -119,12 +127,32 @@ export function BotRunsTab({
   const loadingDetail = effectiveRunId
     ? Boolean(runLoadingById[effectiveRunId])
     : false;
+  const selectedRunError = effectiveRunId
+    ? (runErrorById[effectiveRunId] ?? null)
+    : null;
+  const selectedRunIsStale = useBotsStore((state) =>
+    effectiveRunId ? selectIsRunDetailStale(state, effectiveRunId) : false,
+  );
+  const selectedRunRetryExhausted = effectiveRunId
+    ? Boolean(runDetailRetryExhaustedById[effectiveRunId])
+    : false;
+  const showStaleDetailBanner =
+    selectedRunError !== null ||
+    (selectedRunIsStale && selectedRunRetryExhausted);
 
   useEffect(() => {
-    if (effectiveRunId && !selectedRun && !loadingDetail) {
-      void loadRunDetail(effectiveRunId).catch(() => undefined);
+    if (effectiveRunId && !selectedRun && !loadingDetail && !selectedRunError) {
+      void loadRunDetail(effectiveRunId, { background: true }).catch(
+        () => undefined,
+      );
     }
-  }, [effectiveRunId, selectedRun, loadingDetail, loadRunDetail]);
+  }, [
+    effectiveRunId,
+    selectedRun,
+    loadingDetail,
+    selectedRunError,
+    loadRunDetail,
+  ]);
 
   const hasActiveRun = Boolean(
     summary?.currentRun && isBotRunActiveStatus(summary.currentRun.status),
@@ -287,10 +315,34 @@ export function BotRunsTab({
           <EmptyState
             icon={<ListChecks size={24} aria-hidden="true" />}
             title={
-              loadingDetail ? t("common.loadingEllipsis") : t("bots.runs.empty")
+              loadingDetail
+                ? t("common.loadingEllipsis")
+                : selectedRunError
+                  ? t("bots.chat.detailLoadErrorBanner", {
+                      error: formatBotActionError(selectedRunError, t),
+                    })
+                  : t("bots.runs.empty")
             }
           >
-            <p className="bots-empty-desc">{t("bots.runs.selectPrompt")}</p>
+            {selectedRunError && effectiveRunId ? (
+              <Button
+                type="button"
+                variant="default"
+                disabled={loadingDetail}
+                onClick={() =>
+                  void loadRunDetail(effectiveRunId).catch(() => undefined)
+                }
+              >
+                <RefreshCw
+                  size={12}
+                  className={loadingDetail ? "bots-spin-icon" : undefined}
+                  aria-hidden="true"
+                />
+                <span>{t("bots.chat.retryLoadDetail")}</span>
+              </Button>
+            ) : (
+              <p className="bots-empty-desc">{t("bots.runs.selectPrompt")}</p>
+            )}
           </EmptyState>
         ) : (
           <ScrollArea className="bots-runs-detail-scroll">
@@ -354,6 +406,51 @@ export function BotRunsTab({
 
               {selectedRun.status === "reconciling" && (
                 <BotReconcileBanner run={selectedRun} onOpenTask={onOpenTask} />
+              )}
+
+              {showStaleDetailBanner && (
+                <div
+                  className="bots-banner"
+                  data-tone={selectedRunError ? "danger" : "warning"}
+                  data-testid="bot-run-stale-detail-banner"
+                  role="alert"
+                >
+                  <AlertTriangle size={14} aria-hidden="true" />
+                  <div className="bots-banner-body">
+                    <span>
+                      {selectedRunError && selectedRunIsStale
+                        ? t("bots.chat.staleDetailErrorBanner", {
+                            error: formatBotActionError(selectedRunError, t),
+                          })
+                        : selectedRunError
+                          ? t("bots.chat.detailLoadErrorBanner", {
+                              error: formatBotActionError(selectedRunError, t),
+                            })
+                          : t("bots.chat.staleDetailExhaustedBanner")}
+                    </span>
+                    <div>
+                      <Button
+                        type="button"
+                        variant="default"
+                        disabled={loadingDetail}
+                        onClick={() =>
+                          void loadRunDetail(selectedRun.id).catch(
+                            () => undefined,
+                          )
+                        }
+                      >
+                        <RefreshCw
+                          size={12}
+                          className={
+                            loadingDetail ? "bots-spin-icon" : undefined
+                          }
+                          aria-hidden="true"
+                        />
+                        <span>{t("bots.chat.retryLoadDetail")}</span>
+                      </Button>
+                    </div>
+                  </div>
+                </div>
               )}
 
               {actionError && (
