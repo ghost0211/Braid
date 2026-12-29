@@ -3,9 +3,11 @@
 //! Security & durability invariants:
 //! - Only accepts validated canonical Bot IDs (`[A-Za-z0-9][A-Za-z0-9_-]{0,63}`); rejects
 //!   empty strings, path separators, `.`/`..`, control characters, and Windows reserved names.
-//! - Inspects `data_dir`, `bots/`, `<bot_id>/`, and `MEMORY.md` with `symlink_metadata`,
-//!   rejecting symlinks, Windows reparse points (`FILE_ATTRIBUTE_REPARSE_POINT`), abnormal
-//!   Unix hardlinks (`nlink > 1`), non-regular files (directories, FIFOs, devices), and any
+//! - Inspects `data_dir`, `bots/`, `<bot_id>/`, and `MEMORY.md` with `symlink_metadata` and
+//!   handle-level identity verification, rejecting symlinks, Windows reparse points
+//!   (`FILE_ATTRIBUTE_REPARSE_POINT`), abnormal hardlinks (`nlink > 1` on Unix and
+//!   `nNumberOfLinks > 1` via `GetFileInformationByHandle` on Windows), non-regular files
+//!   (directories, FIFOs, devices), TOCTOU file identity swaps ([`FileIdentity`]), and any
 //!   canonical path escape.
 //! - Missing `MEMORY.md` returns empty content (`""`) and [`BOT_EMPTY_MEMORY_REVISION`] without
 //!   creating files or directories. Permission/IO failures and invalid UTF-8 decoding errors
@@ -43,6 +45,129 @@ pub const BOT_MEMORY_FILE_NAME: &str = "MEMORY.md";
 
 /// Maximum length of a canonical Bot ID accepted for memory directory derivation.
 pub const BOT_MAX_CANONICAL_ID_BYTES: usize = 64;
+
+/// Cross-platform stable file identity used to detect TOCTOU replacement between path
+/// inspection, file handle opening, and pre-replace re-verification.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum FileIdentity {
+    /// POSIX `(dev, ino)` device and inode tuple.
+    Unix { dev: u64, ino: u64 },
+    /// Windows NTFS/ReFS `(volume_serial, index_high, index_low)` tuple reported by
+    /// `GetFileInformationByHandle`.
+    Windows {
+        volume_serial: u32,
+        index_high: u32,
+        index_low: u32,
+    },
+}
+
+impl FileIdentity {
+    /// Returns `true` iff `self` and `other` identify the exact same underlying file object.
+    pub const fn matches(self, other: Self) -> bool {
+        match (self, other) {
+            (Self::Unix { dev: d1, ino: i1 }, Self::Unix { dev: d2, ino: i2 }) => {
+                d1 == d2 && i1 == i2
+            }
+            (
+                Self::Windows {
+                    volume_serial: v1,
+                    index_high: h1,
+                    index_low: l1,
+                },
+                Self::Windows {
+                    volume_serial: v2,
+                    index_high: h2,
+                    index_low: l2,
+                },
+            ) => v1 == v2 && h1 == h2 && l1 == l2,
+            _ => false,
+        }
+    }
+}
+
+/// Platform-independent projection of Win32 `BY_HANDLE_FILE_INFORMATION` fields needed for
+/// handle-level reparse point, regular-file, hardlink, and identity checks.
+#[cfg_attr(not(windows), allow(dead_code))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct WindowsHandleFileInfo {
+    pub file_attributes: u32,
+    pub volume_serial: u32,
+    pub number_of_links: u32,
+    pub index_high: u32,
+    pub index_low: u32,
+}
+
+#[cfg(windows)]
+const WIN_FILE_ATTRIBUTE_REPARSE_POINT: u32 =
+    windows_sys::Win32::Storage::FileSystem::FILE_ATTRIBUTE_REPARSE_POINT;
+#[cfg(not(windows))]
+#[allow(dead_code)]
+const WIN_FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0400;
+
+#[cfg(windows)]
+const WIN_FILE_ATTRIBUTE_DIRECTORY: u32 =
+    windows_sys::Win32::Storage::FileSystem::FILE_ATTRIBUTE_DIRECTORY;
+#[cfg(not(windows))]
+#[allow(dead_code)]
+const WIN_FILE_ATTRIBUTE_DIRECTORY: u32 = 0x0010;
+
+#[cfg(windows)]
+const WIN_FILE_ATTRIBUTE_DEVICE: u32 =
+    windows_sys::Win32::Storage::FileSystem::FILE_ATTRIBUTE_DEVICE;
+#[cfg(not(windows))]
+#[allow(dead_code)]
+const WIN_FILE_ATTRIBUTE_DEVICE: u32 = 0x0040;
+
+#[cfg_attr(not(windows), allow(dead_code))]
+pub(crate) const fn windows_attributes_is_reparse_point(file_attributes: u32) -> bool {
+    (file_attributes & WIN_FILE_ATTRIBUTE_REPARSE_POINT) != 0
+}
+
+#[cfg_attr(not(windows), allow(dead_code))]
+pub(crate) const fn windows_has_abnormal_hardlink_count(number_of_links: u32) -> bool {
+    number_of_links > 1
+}
+
+#[cfg_attr(not(windows), allow(dead_code))]
+pub(crate) fn verify_windows_handle_file_info(
+    info: WindowsHandleFileInfo,
+) -> BotContextResult<FileIdentity> {
+    if windows_attributes_is_reparse_point(info.file_attributes) {
+        return Err(BotContextError::InvalidMemoryPath {
+            detail: "MEMORY.md must not be a symlink or reparse point".to_owned(),
+        });
+    }
+    if (info.file_attributes & WIN_FILE_ATTRIBUTE_DIRECTORY) != 0
+        || (info.file_attributes & WIN_FILE_ATTRIBUTE_DEVICE) != 0
+    {
+        return Err(BotContextError::InvalidMemoryPath {
+            detail: "MEMORY.md must be a regular file".to_owned(),
+        });
+    }
+    if windows_has_abnormal_hardlink_count(info.number_of_links) {
+        return Err(BotContextError::InvalidMemoryPath {
+            detail: "MEMORY.md must not have multiple hardlinks (nlink > 1)".to_owned(),
+        });
+    }
+    Ok(FileIdentity::Windows {
+        volume_serial: info.volume_serial,
+        index_high: info.index_high,
+        index_low: info.index_low,
+    })
+}
+
+fn same_optional_file_identity(a: Option<FileIdentity>, b: Option<FileIdentity>) -> bool {
+    match (a, b) {
+        (None, None) => true,
+        (Some(left), Some(right)) => left.matches(right),
+        _ => false,
+    }
+}
+
+struct ValidatedMemoryRead {
+    memory: BotMemory,
+    identity: Option<FileIdentity>,
+}
 
 const WINDOWS_RESERVED_DEVICE_NAMES: &[&str] = &[
     "con", "prn", "aux", "nul", "com1", "com2", "com3", "com4", "com5", "com6", "com7", "com8",
@@ -249,11 +374,11 @@ impl BotMemoryStore {
         let _guard = lock.lock();
 
         // 1. Validate existing parent chain and verify optimistic concurrency before creating anything.
-        let current = self.read_validated(canonical_id)?;
-        if !constant_time_eq(&current.revision, &expected_revision) {
+        let current = self.read_validated_with_identity(canonical_id)?;
+        if !constant_time_eq(&current.memory.revision, &expected_revision) {
             return Err(BotContextError::MemoryConflict {
                 expected_revision,
-                actual_revision: current.revision,
+                actual_revision: current.memory.revision,
             });
         }
 
@@ -300,13 +425,18 @@ impl BotMemoryStore {
             hook();
         }
 
-        // 4. Re-verify parent chain, target file safety, and on-disk revision immediately before
-        //    atomic replacement to catch concurrent external edits.
-        let rechecked = self.read_validated(canonical_id)?;
-        if !constant_time_eq(&rechecked.revision, &expected_revision) {
+        // 4. Re-verify parent chain, target file safety, on-disk revision, and stable file
+        //    identity immediately before atomic replacement to catch concurrent edits or TOCTOU swaps.
+        let rechecked = self.read_validated_with_identity(canonical_id)?;
+        if !constant_time_eq(&rechecked.memory.revision, &expected_revision) {
             return Err(BotContextError::MemoryConflict {
                 expected_revision,
-                actual_revision: rechecked.revision,
+                actual_revision: rechecked.memory.revision,
+            });
+        }
+        if !same_optional_file_identity(current.identity, rechecked.identity) {
+            return Err(BotContextError::InvalidMemoryPath {
+                detail: "MEMORY.md changed file identity before atomic replacement".to_owned(),
             });
         }
 
@@ -335,8 +465,18 @@ impl BotMemoryStore {
     }
 
     fn read_validated(&self, canonical_id: &str) -> BotContextResult<BotMemory> {
+        Ok(self.read_validated_with_identity(canonical_id)?.memory)
+    }
+
+    fn read_validated_with_identity(
+        &self,
+        canonical_id: &str,
+    ) -> BotContextResult<ValidatedMemoryRead> {
         let Some(canon_data_dir) = inspect_existing_dir(&self.data_dir, None, "data_dir")? else {
-            return Ok(empty_memory(canonical_id));
+            return Ok(ValidatedMemoryRead {
+                memory: empty_memory(canonical_id),
+                identity: None,
+            });
         };
 
         let bots_dir = self.data_dir.join(BOT_MEMORY_DIR_NAME);
@@ -346,7 +486,10 @@ impl BotMemoryStore {
             "bots",
         )?
         else {
-            return Ok(empty_memory(canonical_id));
+            return Ok(ValidatedMemoryRead {
+                memory: empty_memory(canonical_id),
+                identity: None,
+            });
         };
 
         let bot_dir = bots_dir.join(canonical_id);
@@ -356,13 +499,21 @@ impl BotMemoryStore {
             "bot directory",
         )?
         else {
-            return Ok(empty_memory(canonical_id));
+            return Ok(ValidatedMemoryRead {
+                memory: empty_memory(canonical_id),
+                identity: None,
+            });
         };
 
         let memory_path = bot_dir.join(BOT_MEMORY_FILE_NAME);
         let link_meta = match fs::symlink_metadata(&memory_path) {
             Ok(meta) => meta,
-            Err(err) if err.kind() == ErrorKind::NotFound => return Ok(empty_memory(canonical_id)),
+            Err(err) if err.kind() == ErrorKind::NotFound => {
+                return Ok(ValidatedMemoryRead {
+                    memory: empty_memory(canonical_id),
+                    identity: None,
+                });
+            }
             Err(source) => {
                 return Err(BotContextError::MemoryIo {
                     operation: "stat_memory",
@@ -372,7 +523,7 @@ impl BotMemoryStore {
             }
         };
 
-        verify_regular_memory_metadata(&link_meta)?;
+        let pre_open_identity = inspect_pre_open_memory_identity(&memory_path, &link_meta)?;
 
         let canon_memory = fs::canonicalize(&memory_path)
             .map(strip_windows_verbatim)
@@ -390,11 +541,7 @@ impl BotMemoryStore {
             });
         }
 
-        let file = File::open(&memory_path).map_err(|source| BotContextError::MemoryIo {
-            operation: "open_memory",
-            kind: source.kind(),
-            source,
-        })?;
+        let file = open_memory_file_for_read(&memory_path)?;
         let opened_meta = file
             .metadata()
             .map_err(|source| BotContextError::MemoryIo {
@@ -402,8 +549,8 @@ impl BotMemoryStore {
                 kind: source.kind(),
                 source,
             })?;
-        verify_regular_memory_metadata(&opened_meta)?;
-        if !same_file_identity(&link_meta, &opened_meta) {
+        let opened_identity = inspect_opened_memory_identity(&file, &opened_meta)?;
+        if !pre_open_identity.matches(opened_identity) {
             return Err(BotContextError::InvalidMemoryPath {
                 detail: "MEMORY.md changed identity while opening".to_owned(),
             });
@@ -432,12 +579,15 @@ impl BotMemoryStore {
         let byte_len = markdown.len() as u32;
         let updated_at = metadata_modified_ms(&opened_meta);
 
-        Ok(BotMemory {
-            bot_id: canonical_id.to_owned(),
-            markdown,
-            revision,
-            byte_len,
-            updated_at,
+        Ok(ValidatedMemoryRead {
+            memory: BotMemory {
+                bot_id: canonical_id.to_owned(),
+                markdown,
+                revision,
+                byte_len,
+                updated_at,
+            },
+            identity: Some(opened_identity),
         })
     }
 
@@ -557,7 +707,8 @@ fn verify_regular_memory_metadata(meta: &fs::Metadata) -> BotContextResult<()> {
             detail: "MEMORY.md must be a regular file".to_owned(),
         });
     }
-    if has_abnormal_hardlink_count(meta) {
+    #[cfg(unix)]
+    if unix_has_abnormal_hardlink_count(meta) {
         return Err(BotContextError::InvalidMemoryPath {
             detail: "MEMORY.md must not have multiple hardlinks (nlink > 1)".to_owned(),
         });
@@ -654,8 +805,7 @@ impl Drop for TempFileGuard {
 #[cfg(windows)]
 fn is_windows_reparse_point(meta: &fs::Metadata) -> bool {
     use std::os::windows::fs::MetadataExt;
-    const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0400;
-    (meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT) != 0
+    windows_attributes_is_reparse_point(meta.file_attributes())
 }
 
 #[cfg(not(windows))]
@@ -664,25 +814,159 @@ fn is_windows_reparse_point(_meta: &fs::Metadata) -> bool {
 }
 
 #[cfg(unix)]
-fn has_abnormal_hardlink_count(meta: &fs::Metadata) -> bool {
+fn unix_has_abnormal_hardlink_count(meta: &fs::Metadata) -> bool {
     use std::os::unix::fs::MetadataExt;
     meta.nlink() > 1
 }
 
-#[cfg(not(unix))]
-fn has_abnormal_hardlink_count(_meta: &fs::Metadata) -> bool {
-    false
+#[cfg(unix)]
+fn inspect_pre_open_memory_identity(
+    _path: &Path,
+    link_meta: &fs::Metadata,
+) -> BotContextResult<FileIdentity> {
+    use std::os::unix::fs::MetadataExt;
+    verify_regular_memory_metadata(link_meta)?;
+    Ok(FileIdentity::Unix {
+        dev: link_meta.dev(),
+        ino: link_meta.ino(),
+    })
 }
 
 #[cfg(unix)]
-fn same_file_identity(a: &fs::Metadata, b: &fs::Metadata) -> bool {
-    use std::os::unix::fs::MetadataExt;
-    a.dev() == b.dev() && a.ino() == b.ino()
+fn open_memory_file_for_read(path: &Path) -> BotContextResult<File> {
+    File::open(path).map_err(|source| BotContextError::MemoryIo {
+        operation: "open_memory",
+        kind: source.kind(),
+        source,
+    })
 }
 
-#[cfg(not(unix))]
-fn same_file_identity(_a: &fs::Metadata, _b: &fs::Metadata) -> bool {
-    true
+#[cfg(unix)]
+fn inspect_opened_memory_identity(
+    _file: &File,
+    opened_meta: &fs::Metadata,
+) -> BotContextResult<FileIdentity> {
+    use std::os::unix::fs::MetadataExt;
+    verify_regular_memory_metadata(opened_meta)?;
+    Ok(FileIdentity::Unix {
+        dev: opened_meta.dev(),
+        ino: opened_meta.ino(),
+    })
+}
+
+#[cfg(windows)]
+fn inspect_pre_open_memory_identity(
+    path: &Path,
+    link_meta: &fs::Metadata,
+) -> BotContextResult<FileIdentity> {
+    use std::os::windows::fs::OpenOptionsExt;
+    use windows_sys::Win32::Storage::FileSystem::{
+        FILE_FLAG_OPEN_REPARSE_POINT, FILE_READ_ATTRIBUTES,
+    };
+
+    verify_regular_memory_metadata(link_meta)?;
+
+    let probe = OpenOptions::new()
+        .access_mode(FILE_READ_ATTRIBUTES)
+        .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
+        .open(path)
+        .map_err(|source| {
+            if source.kind() == ErrorKind::NotFound {
+                BotContextError::InvalidMemoryPath {
+                    detail: "MEMORY.md disappeared during safety check".to_owned(),
+                }
+            } else {
+                BotContextError::MemoryIo {
+                    operation: "stat_memory",
+                    kind: source.kind(),
+                    source,
+                }
+            }
+        })?;
+    let info = windows_query_handle_info(&probe)?;
+    verify_windows_handle_file_info(info)
+}
+
+#[cfg(windows)]
+fn open_memory_file_for_read(path: &Path) -> BotContextResult<File> {
+    use std::os::windows::fs::OpenOptionsExt;
+    use windows_sys::Win32::Storage::FileSystem::FILE_FLAG_OPEN_REPARSE_POINT;
+
+    OpenOptions::new()
+        .read(true)
+        .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
+        .open(path)
+        .map_err(|source| BotContextError::MemoryIo {
+            operation: "open_memory",
+            kind: source.kind(),
+            source,
+        })
+}
+
+#[cfg(windows)]
+fn inspect_opened_memory_identity(
+    file: &File,
+    opened_meta: &fs::Metadata,
+) -> BotContextResult<FileIdentity> {
+    verify_regular_memory_metadata(opened_meta)?;
+    let info = windows_query_handle_info(file)?;
+    verify_windows_handle_file_info(info)
+}
+
+#[cfg(windows)]
+fn windows_query_handle_info(file: &File) -> BotContextResult<WindowsHandleFileInfo> {
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::Foundation::HANDLE;
+    use windows_sys::Win32::Storage::FileSystem::{
+        BY_HANDLE_FILE_INFORMATION, GetFileInformationByHandle,
+    };
+
+    let mut info = BY_HANDLE_FILE_INFORMATION::default();
+    let handle: HANDLE = file.as_raw_handle();
+    // SAFETY: `handle` is an open Win32 file handle owned by `file` for the duration of this
+    // call, and `info` is a properly aligned, writable `BY_HANDLE_FILE_INFORMATION` struct.
+    let ok = unsafe { GetFileInformationByHandle(handle, &mut info) };
+    if ok == 0 {
+        return Err(BotContextError::InvalidMemoryPath {
+            detail: "failed to verify MEMORY.md handle attributes and identity on Windows"
+                .to_owned(),
+        });
+    }
+
+    Ok(WindowsHandleFileInfo {
+        file_attributes: info.dwFileAttributes,
+        volume_serial: info.dwVolumeSerialNumber,
+        number_of_links: info.nNumberOfLinks,
+        index_high: info.nFileIndexHigh,
+        index_low: info.nFileIndexLow,
+    })
+}
+
+#[cfg(not(any(unix, windows)))]
+fn inspect_pre_open_memory_identity(
+    _path: &Path,
+    _link_meta: &fs::Metadata,
+) -> BotContextResult<FileIdentity> {
+    Err(BotContextError::InvalidMemoryPath {
+        detail: "unsupported platform for safe MEMORY.md identity verification".to_owned(),
+    })
+}
+
+#[cfg(not(any(unix, windows)))]
+fn open_memory_file_for_read(_path: &Path) -> BotContextResult<File> {
+    Err(BotContextError::InvalidMemoryPath {
+        detail: "unsupported platform for safe MEMORY.md opening".to_owned(),
+    })
+}
+
+#[cfg(not(any(unix, windows)))]
+fn inspect_opened_memory_identity(
+    _file: &File,
+    _opened_meta: &fs::Metadata,
+) -> BotContextResult<FileIdentity> {
+    Err(BotContextError::InvalidMemoryPath {
+        detail: "unsupported platform for safe MEMORY.md identity verification".to_owned(),
+    })
 }
 
 #[cfg(unix)]
@@ -694,3 +978,131 @@ fn sync_parent_dir(dir: &Path) {
 
 #[cfg(not(unix))]
 fn sync_parent_dir(_dir: &Path) {}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn file_identity_matches_unix_and_windows_variants_strictly() {
+        let u1 = FileIdentity::Unix { dev: 10, ino: 200 };
+        let u2 = FileIdentity::Unix { dev: 10, ino: 200 };
+        let u_diff_dev = FileIdentity::Unix { dev: 11, ino: 200 };
+        let u_diff_ino = FileIdentity::Unix { dev: 10, ino: 201 };
+
+        assert!(u1.matches(u2));
+        assert!(!u1.matches(u_diff_dev));
+        assert!(!u1.matches(u_diff_ino));
+
+        let w1 = FileIdentity::Windows {
+            volume_serial: 0xABCD_1234,
+            index_high: 0x0001_0000,
+            index_low: 0x0000_0042,
+        };
+        let w2 = FileIdentity::Windows {
+            volume_serial: 0xABCD_1234,
+            index_high: 0x0001_0000,
+            index_low: 0x0000_0042,
+        };
+        let w_diff_vol = FileIdentity::Windows {
+            volume_serial: 0xABCD_1235,
+            index_high: 0x0001_0000,
+            index_low: 0x0000_0042,
+        };
+        let w_diff_hi = FileIdentity::Windows {
+            volume_serial: 0xABCD_1234,
+            index_high: 0x0001_0001,
+            index_low: 0x0000_0042,
+        };
+        let w_diff_lo = FileIdentity::Windows {
+            volume_serial: 0xABCD_1234,
+            index_high: 0x0001_0000,
+            index_low: 0x0000_0043,
+        };
+
+        assert!(w1.matches(w2));
+        assert!(!w1.matches(w_diff_vol));
+        assert!(!w1.matches(w_diff_hi));
+        assert!(!w1.matches(w_diff_lo));
+        assert!(!u1.matches(w1));
+
+        assert!(same_optional_file_identity(None, None));
+        assert!(same_optional_file_identity(Some(w1), Some(w2)));
+        assert!(!same_optional_file_identity(None, Some(w1)));
+        assert!(!same_optional_file_identity(Some(w1), None));
+        assert!(!same_optional_file_identity(Some(w1), Some(w_diff_lo)));
+    }
+
+    #[test]
+    fn windows_handle_info_validation_detects_reparse_points_hardlinks_and_non_regular_files() {
+        let regular_attrs: u32 = 0x0020; // FILE_ATTRIBUTE_ARCHIVE
+        assert!(!windows_attributes_is_reparse_point(regular_attrs));
+        assert!(windows_attributes_is_reparse_point(
+            regular_attrs | WIN_FILE_ATTRIBUTE_REPARSE_POINT
+        ));
+
+        assert!(!windows_has_abnormal_hardlink_count(0));
+        assert!(!windows_has_abnormal_hardlink_count(1));
+        assert!(windows_has_abnormal_hardlink_count(2));
+        assert!(windows_has_abnormal_hardlink_count(10));
+
+        // 1. Clean single-link regular NTFS file succeeds and returns exact FileIdentity.
+        let clean = WindowsHandleFileInfo {
+            file_attributes: regular_attrs,
+            volume_serial: 0x1122_3344,
+            number_of_links: 1,
+            index_high: 0x5566_7788,
+            index_low: 0x99AA_BBCC,
+        };
+        let identity = verify_windows_handle_file_info(clean).expect("regular NTFS file allowed");
+        assert_eq!(
+            identity,
+            FileIdentity::Windows {
+                volume_serial: 0x1122_3344,
+                index_high: 0x5566_7788,
+                index_low: 0x99AA_BBCC,
+            }
+        );
+
+        // 2. NTFS hardlink (nNumberOfLinks > 1) rejected with InvalidMemoryPath.
+        let hardlinked = WindowsHandleFileInfo {
+            number_of_links: 2,
+            ..clean
+        };
+        let hardlink_err = verify_windows_handle_file_info(hardlinked).unwrap_err();
+        assert!(
+            matches!(hardlink_err, BotContextError::InvalidMemoryPath { .. }),
+            "expected InvalidMemoryPath for hardlinked NTFS file, got {hardlink_err:?}"
+        );
+
+        // 3. Handle-level FILE_ATTRIBUTE_REPARSE_POINT rejected with InvalidMemoryPath.
+        let reparse = WindowsHandleFileInfo {
+            file_attributes: regular_attrs | WIN_FILE_ATTRIBUTE_REPARSE_POINT,
+            ..clean
+        };
+        let reparse_err = verify_windows_handle_file_info(reparse).unwrap_err();
+        assert!(
+            matches!(reparse_err, BotContextError::InvalidMemoryPath { .. }),
+            "expected InvalidMemoryPath for Windows reparse point, got {reparse_err:?}"
+        );
+
+        // 4. Directory and device attributes rejected with InvalidMemoryPath.
+        let dir_info = WindowsHandleFileInfo {
+            file_attributes: WIN_FILE_ATTRIBUTE_DIRECTORY,
+            ..clean
+        };
+        assert!(matches!(
+            verify_windows_handle_file_info(dir_info),
+            Err(BotContextError::InvalidMemoryPath { .. })
+        ));
+
+        let dev_info = WindowsHandleFileInfo {
+            file_attributes: WIN_FILE_ATTRIBUTE_DEVICE,
+            ..clean
+        };
+        assert!(matches!(
+            verify_windows_handle_file_info(dev_info),
+            Err(BotContextError::InvalidMemoryPath { .. })
+        ));
+    }
+}

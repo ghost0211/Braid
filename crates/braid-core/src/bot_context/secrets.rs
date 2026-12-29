@@ -10,6 +10,10 @@ use tracing::warn;
 
 use crate::bot_context::error::{BotContextError, BotContextResult};
 
+/// Unified placeholder substituted whenever persisted or IPC-exposed Bot text contains
+/// a recognized secret or credential pattern.
+pub const BOT_REDACTED_SECRET_PLACEHOLDER: &str = "[已脱敏：检测到疑似密钥片段]";
+
 /// Category of a detected credential or private key pattern.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum SecretKind {
@@ -27,6 +31,8 @@ pub enum SecretKind {
     PemPrivateKey,
     /// High-risk `Authorization: Bearer <token>` header carrying a non-placeholder token.
     AuthorizationBearer,
+    /// Generic credential assignment such as `api_key=...`, `token=...`, `access_token=...`, or `secret_key=...`.
+    GenericSecretAssignment,
 }
 
 impl fmt::Display for SecretKind {
@@ -39,6 +45,7 @@ impl fmt::Display for SecretKind {
             Self::SlackToken => "slack_token",
             Self::PemPrivateKey => "pem_private_key",
             Self::AuthorizationBearer => "authorization_bearer",
+            Self::GenericSecretAssignment => "generic_secret_assignment",
         };
         f.write_str(label)
     }
@@ -64,6 +71,21 @@ pub fn scan_for_secrets(text: &str) -> Vec<SecretFinding> {
         scan_line(clean_line, line_no, &mut findings);
     }
     findings
+}
+
+/// Replaces `text` with [`BOT_REDACTED_SECRET_PLACEHOLDER`] if any recognized secret
+/// pattern is detected; otherwise returns `text` verbatim.
+pub fn sanitize_secret_text(text: &str) -> String {
+    if scan_for_secrets(text).is_empty() {
+        text.to_owned()
+    } else {
+        BOT_REDACTED_SECRET_PLACEHOLDER.to_owned()
+    }
+}
+
+/// Optional wrapper around [`sanitize_secret_text`].
+pub fn sanitize_optional_secret_text(text: Option<&str>) -> Option<String> {
+    text.map(sanitize_secret_text)
 }
 
 /// Fails with [`BotContextError::SecretDetected`] if `text` contains any recognized secret pattern.
@@ -121,6 +143,13 @@ fn scan_line(line: &str, line_no: usize, out: &mut Vec<SecretFinding>) {
         }
 
         i += 1;
+    }
+
+    if contains_generic_secret_assignment(line) {
+        out.push(SecretFinding {
+            kind: SecretKind::GenericSecretAssignment,
+            line: line_no,
+        });
     }
 }
 
@@ -319,6 +348,10 @@ fn is_obvious_placeholder_token(token: &str) -> bool {
     if upper.starts_with("YOUR_")
         || upper.starts_with("EXAMPLE_")
         || upper.starts_with("PLACEHOLDER_")
+        || upper.starts_with("DUMMY_")
+        || upper.starts_with("CHANGEME")
+        || upper.starts_with("REPLACE_ME")
+        || upper.starts_with("REDACTED")
     {
         return true;
     }
@@ -326,6 +359,204 @@ fn is_obvious_placeholder_token(token: &str) -> bool {
     bytes
         .first()
         .is_some_and(|first| bytes.iter().all(|b| b == first))
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SecretKeyStrength {
+    Strong,
+    AmbiguousToken,
+}
+
+fn contains_generic_secret_assignment(line: &str) -> bool {
+    let bytes = line.as_bytes();
+    let len = bytes.len();
+    let mut i = 0;
+
+    while i < len {
+        if !is_key_ident_start(bytes, i) {
+            i += 1;
+            continue;
+        }
+
+        let key_start = i;
+        let key_len = count_while(bytes, key_start, is_key_ident_byte);
+        let key_end = key_start + key_len;
+        i = key_end;
+
+        let key_quoted = key_start > 0 && matches!(bytes[key_start - 1], b'"' | b'\'');
+        let raw_key = &line[key_start..key_end];
+        let Some(key_strength) = classify_secret_assignment_key(raw_key) else {
+            continue;
+        };
+
+        let mut j = key_end;
+        if j < len && matches!(bytes[j], b'"' | b'\'') {
+            j += 1;
+        }
+        j = skip_hspaces(bytes, j);
+        if j >= len || !matches!(bytes[j], b'=' | b':') {
+            continue;
+        }
+        let sep = bytes[j];
+        j = skip_hspaces(bytes, j + 1);
+
+        let mut val_quoted = false;
+        if j < len && matches!(bytes[j], b'"' | b'\'') {
+            val_quoted = true;
+            j += 1;
+        }
+        if j >= len {
+            continue;
+        }
+
+        let val_start = j;
+        let val_len = count_while(bytes, val_start, is_bearer_token_byte);
+        if val_len < 16 {
+            continue;
+        }
+        let val = &line[val_start..val_start + val_len];
+
+        // Skip values already covered by specific prefixed secret matchers so primary findings
+        // retain their exact provider-specific `SecretKind`.
+        if match_prefixed_secret(val.as_bytes(), 0).is_some() {
+            continue;
+        }
+
+        let require_digit = sep == b':'
+            && key_strength == SecretKeyStrength::AmbiguousToken
+            && !key_quoted
+            && !val_quoted;
+        if is_probable_generic_secret_value(val, val_quoted, require_digit) {
+            return true;
+        }
+    }
+
+    false
+}
+
+fn is_key_ident_byte(b: u8) -> bool {
+    b.is_ascii_alphanumeric() || b == b'_' || b == b'-'
+}
+
+fn is_key_ident_start(bytes: &[u8], pos: usize) -> bool {
+    is_key_ident_byte(bytes[pos]) && (pos == 0 || !is_key_ident_byte(bytes[pos - 1]))
+}
+
+fn matches_key_suffix(normalized: &str, suffix: &str) -> bool {
+    normalized == suffix
+        || normalized
+            .strip_suffix(suffix)
+            .is_some_and(|prefix| prefix.ends_with('_'))
+}
+
+fn classify_secret_assignment_key(raw_key: &str) -> Option<SecretKeyStrength> {
+    if raw_key.len() > 64 {
+        return None;
+    }
+    let normalized: String = raw_key
+        .bytes()
+        .map(|b| {
+            if b == b'-' {
+                '_'
+            } else {
+                (b as char).to_ascii_lowercase()
+            }
+        })
+        .collect();
+
+    const EXCLUDED_TOKEN_KEYS: &[&str] = &[
+        "page_token",
+        "next_page_token",
+        "prev_page_token",
+        "continuation_token",
+        "sync_token",
+        "cancellation_token",
+        "cancel_token",
+        "max_token",
+        "input_token",
+        "output_token",
+        "cached_token",
+        "reasoning_token",
+        "total_token",
+        "daily_token",
+    ];
+    if EXCLUDED_TOKEN_KEYS
+        .iter()
+        .any(|ex| matches_key_suffix(&normalized, ex))
+    {
+        return None;
+    }
+
+    if normalized == "token" {
+        return Some(SecretKeyStrength::AmbiguousToken);
+    }
+
+    const STRONG_SUFFIXES: &[&str] = &[
+        "api_key",
+        "apikey",
+        "access_token",
+        "auth_token",
+        "api_token",
+        "bearer_token",
+        "refresh_token",
+        "session_token",
+        "secret_token",
+        "bot_token",
+        "oauth_token",
+        "private_token",
+        "personal_access_token",
+        "secret_key",
+        "client_secret",
+        "api_secret",
+        "app_secret",
+        "private_key",
+        "signing_secret",
+        "webhook_secret",
+        "access_secret",
+        "secret_access_key",
+    ];
+    if STRONG_SUFFIXES
+        .iter()
+        .any(|suffix| matches_key_suffix(&normalized, suffix))
+    {
+        return Some(SecretKeyStrength::Strong);
+    }
+
+    None
+}
+
+fn is_probable_generic_secret_value(val: &str, val_quoted: bool, require_digit: bool) -> bool {
+    if val.len() < 16 || is_obvious_placeholder_token(val) {
+        return false;
+    }
+    if !val.bytes().any(|b| b.is_ascii_alphanumeric()) {
+        return false;
+    }
+
+    let lower = val.to_ascii_lowercase();
+    if lower.starts_with("process.env.")
+        || lower.starts_with("os.environ")
+        || lower.starts_with("import.meta.")
+        || lower.starts_with("std.env.")
+        || lower.starts_with("env.")
+        || (!val_quoted && is_plain_dotted_code_path(val))
+    {
+        return false;
+    }
+
+    if require_digit && !val.bytes().any(|b| b.is_ascii_digit()) {
+        return false;
+    }
+
+    true
+}
+
+fn is_plain_dotted_code_path(val: &str) -> bool {
+    val.contains('.')
+        && !val.bytes().any(|b| b.is_ascii_digit())
+        && val
+            .split('.')
+            .all(|seg| !seg.is_empty() && seg.bytes().all(|b| b.is_ascii_lowercase() || b == b'_'))
 }
 
 fn count_while(bytes: &[u8], start: usize, pred: impl Fn(u8) -> bool) -> usize {

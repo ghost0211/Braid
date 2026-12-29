@@ -14,7 +14,9 @@ use braid_protocol::{
 use braid_store::{Store, Turn};
 use tracing::debug;
 
-use crate::bot_context::{truncate_error_text, truncate_summary};
+use crate::bot_context::{
+    sanitize_optional_secret_text, sanitize_secret_text, truncate_error_text, truncate_summary,
+};
 use crate::bot_execution::error::{BotExecutionError, BotExecutionResult};
 use crate::bot_execution::types::{
     ExtractedStepOutcome, ManagedTurnActivity, PersistedStepOutcome,
@@ -74,7 +76,7 @@ pub async fn extract_persisted_step_outcome(
             transport_unverified: true,
             task_never_created: false,
             reason_code,
-            error: truncate_error_text(
+            error: sanitize_and_truncate_error(
                 "SSH 连接在托管回合执行期间断开，远端进程状态无法确认，需人工核实。",
             ),
         });
@@ -184,19 +186,19 @@ pub async fn extract_persisted_step_outcome(
         };
         (
             code,
-            truncate_error_text(
+            sanitize_and_truncate_error(
                 "未观察到托管回合终态事件且进程/远端连接状态无法确认，需人工核实。",
             ),
         )
     } else if scanned.interrupted_on_restart || task.status == TaskStatus::Disconnected {
         (
             BotReasonCode::InterruptedOnRestart,
-            truncate_error_text("应用重启或中断时托管回合尚未完成，已确认本地进程未运行。"),
+            sanitize_and_truncate_error("应用重启或中断时托管回合尚未完成，已确认本地进程未运行。"),
         )
     } else {
         (
             BotReasonCode::ReconciliationPending,
-            truncate_error_text("托管回合缺少终态事件且当前无活动会话，需核对结果。"),
+            sanitize_and_truncate_error("托管回合缺少终态事件且当前无活动会话，需核对结果。"),
         )
     };
 
@@ -248,7 +250,7 @@ pub async fn reconcile_step_from_store_with_activity(
             transport_unverified: false,
             task_never_created: true,
             reason_code: BotReasonCode::InterruptedOnRestart,
-            error: truncate_error_text("托管步骤缺少预分配的 Task/Turn 标识，未执行完成。"),
+            error: sanitize_and_truncate_error("托管步骤缺少预分配的 Task/Turn 标识，未执行完成。"),
         });
     };
 
@@ -271,7 +273,7 @@ pub async fn reconcile_step_from_store_with_activity(
             } else {
                 BotReasonCode::InterruptedOnRestart
             },
-            error: truncate_error_text("托管步骤在创建 Task 前中断，未产生可执行会话。"),
+            error: sanitize_and_truncate_error("托管步骤在创建 Task 前中断，未产生可执行会话。"),
         });
     }
 
@@ -488,6 +490,18 @@ fn scan_managed_turn_events(
     }
 }
 
+fn sanitize_and_truncate_summary(raw: Option<&str>) -> Option<String> {
+    sanitize_optional_secret_text(raw).map(|text| truncate_summary(&text))
+}
+
+fn sanitize_and_truncate_error(text: &str) -> String {
+    truncate_error_text(&sanitize_secret_text(text))
+}
+
+fn sanitize_and_truncate_optional_error(raw: Option<&str>) -> Option<String> {
+    sanitize_optional_secret_text(raw).map(|text| truncate_error_text(&text))
+}
+
 fn classify_terminal_stop(
     stop_reason: &StopReason,
     raw_assistant_text: Option<&str>,
@@ -501,7 +515,11 @@ fn classify_terminal_stop(
     Option<String>,
     Option<String>,
 ) {
-    let text_summary = raw_assistant_text.map(truncate_summary);
+    // Always sanitize BEFORE truncating so secrets split across byte boundaries cannot leak
+    // into `bot_steps.summary` or `bot_steps.error`. `raw_assistant_text` remains in memory
+    // only for strict coordinator plan parsing and is never persisted to `bot_steps.summary`.
+    let text_summary = sanitize_and_truncate_summary(raw_assistant_text);
+    let safe_last_error = sanitize_and_truncate_optional_error(last_error);
     match stop_reason {
         StopReason::EndTurn => {
             if let Some(summary) = text_summary {
@@ -518,7 +536,7 @@ fn classify_terminal_stop(
                     BotStepStatus::Incomplete,
                     Some(BotReasonCode::EmptyResponse),
                     None,
-                    Some(truncate_error_text(
+                    Some(sanitize_and_truncate_error(
                         "托管回合以 EndTurn 结束，但未产生非空助手答复或可验证的 Diff 改动。",
                     )),
                 )
@@ -528,7 +546,7 @@ fn classify_terminal_stop(
             BotStepStatus::Incomplete,
             Some(BotReasonCode::TurnMaxTokens),
             text_summary,
-            Some(truncate_error_text(
+            Some(sanitize_and_truncate_error(
                 "托管回合达到最大输出 Token 上限而截断。",
             )),
         ),
@@ -536,15 +554,18 @@ fn classify_terminal_stop(
             BotStepStatus::Incomplete,
             Some(BotReasonCode::TurnRefusal),
             text_summary,
-            Some(truncate_error_text("模型拒绝执行本次托管回合请求。")),
+            Some(sanitize_and_truncate_error(
+                "模型拒绝执行本次托管回合请求。",
+            )),
         ),
         StopReason::Error => (
             BotStepStatus::Failed,
             Some(BotReasonCode::TurnError),
             text_summary,
-            Some(truncate_error_text(
-                last_error.unwrap_or("托管回合执行发生错误。"),
-            )),
+            Some(
+                safe_last_error
+                    .unwrap_or_else(|| sanitize_and_truncate_error("托管回合执行发生错误。")),
+            ),
         ),
         StopReason::Cancelled => {
             let reason = cancel_reason_hint.unwrap_or(BotReasonCode::UserCancelled);
@@ -554,11 +575,11 @@ fn classify_terminal_stop(
                 BotStepStatus::Cancelled
             };
             let error = match reason {
-                BotReasonCode::StepTimedOut => {
-                    Some(truncate_error_text("托管步骤执行超时，已确认取消。"))
-                }
+                BotReasonCode::StepTimedOut => Some(sanitize_and_truncate_error(
+                    "托管步骤执行超时，已确认取消。",
+                )),
                 BotReasonCode::BotDisabledCancelled => {
-                    Some(truncate_error_text("Bot 已停用，托管步骤已取消。"))
+                    Some(sanitize_and_truncate_error("Bot 已停用，托管步骤已取消。"))
                 }
                 _ => None,
             };
