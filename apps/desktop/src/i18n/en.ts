@@ -4780,4 +4780,515 @@ export const en: Record<MessageKey, string> = {
     "Filled the PR draft. Review and create manually.",
   "changes.aiDraft.applyFailed":
     "Could not find the commit/PR form to fill. Open the dialog and try again.",
+
+  // Bots workspace (WP-157)
+  "bots.title": "My Bots",
+  "bots.workspaceAria": "Bot workspace",
+  "bots.listAria": "Bots list",
+  "bots.newBot": "New Bot",
+  "bots.editBot": "Edit Config",
+  "bots.createFromTemplate": "Create from Handoff Inspector Template",
+  "bots.searchPlaceholder": "Search bots by name, purpose, or project…",
+  "bots.searchAria": "Search bots",
+  "bots.showArchived": "Show archived",
+  "bots.hideArchived": "Hide archived",
+  "bots.toggleListAria": "Toggle bots list",
+  "bots.backToList": "Back to Bots",
+  "bots.stopAll": "Stop All Bots",
+  "bots.stopAllRunning": "Stopping all…",
+  "bots.stopAllDone":
+    "Sent stop requests to {count} active bot run(s) (ordinary tasks untouched).",
+  "bots.stopAllUnverified":
+    "Requested stop for {requested} run(s); {unverified} stop(s) remain unverified—inspect linked sessions and worktrees manually.",
+  "bots.stopAllNone": "No active bot runs to stop.",
+  "bots.emptyTitle": "No Bots Configured Yet",
+  "bots.emptyDesc":
+    "Create a Bot with a persistent role for recurring project work: keep reviewable Markdown project memory and choose direct answers or confirmed multi-agent plans per delegation.",
+  "bots.emptyFiltered": "No matching bots",
+  "bots.selectPromptTitle": "Select a Bot to Delegate",
+  "bots.selectPromptDesc":
+    "Choose an existing Bot from the list or create one bound to a Git project.",
+  "bots.hostLocal": "Local",
+  "bots.hostSsh": "SSH · {host}",
+  "bots.badge.enabled": "Enabled",
+  "bots.badge.disabled": "Disabled",
+  "bots.badge.archived": "Archived",
+  "bots.badge.workspaceMissing": "Project Missing",
+  "bots.badge.activeRun": "Active",
+  "bots.list.pendingCount": "{count} pending",
+  "bots.list.dailyQuota": "Today {used}/{limit} steps",
+  "bots.list.workersCount": "{count} worker target(s)",
+
+  "bots.tabs.aria": "Bot workspace tabs",
+  "bots.tabs.chat": "Chat",
+  "bots.tabs.runs": "Tasks",
+  "bots.tabs.memory": "Memory",
+  "bots.tabs.settings": "Settings",
+
+  "bots.runStatus.planning": "Planning",
+  "bots.runStatus.awaitingPlan": "Awaiting Plan",
+  "bots.runStatus.executing": "Executing",
+  "bots.runStatus.cancelling": "Cancelling",
+  "bots.runStatus.reconciling": "Unverified",
+  "bots.runStatus.review": "Needs Review",
+  "bots.runStatus.accepted": "Accepted",
+  "bots.runStatus.partial": "Partial",
+  "bots.runStatus.failed": "Failed",
+  "bots.runStatus.cancelled": "Cancelled",
+  "bots.runStatus.interrupted": "Interrupted",
+
+  "bots.stepStatus.reserved": "Reserved",
+  "bots.stepStatus.preparing": "Preparing",
+  "bots.stepStatus.running": "Running",
+  "bots.stepStatus.waitingApproval": "Awaiting Approval",
+  "bots.stepStatus.waitingQuestion": "Awaiting Answer",
+  "bots.stepStatus.cancelling": "Cancelling",
+  "bots.stepStatus.reconciling": "Unverified",
+  "bots.stepStatus.completed": "Completed",
+  "bots.stepStatus.incomplete": "Incomplete",
+  "bots.stepStatus.failed": "Failed",
+  "bots.stepStatus.cancelled": "Cancelled",
+  "bots.stepStatus.blocked": "Blocked",
+  "bots.stepStatus.interrupted": "Interrupted",
+
+  "bots.stopReason.endTurn": "Completed Turn",
+  "bots.stopReason.cancelled": "Cancelled",
+  "bots.stopReason.maxTokens": "Truncated (MaxTokens)",
+  "bots.stopReason.refusal": "Refusal",
+  "bots.stopReason.error": "Error",
+
+  "bots.outcome.succeeded": "Succeeded",
+  "bots.outcome.partial": "Partial",
+  "bots.outcome.failed": "Failed",
+  "bots.outcome.cancelled": "Cancelled",
+  "bots.outcome.interrupted": "Interrupted",
+
+  "bots.verification.unverified": "Unverified",
+  "bots.verification.passed": "Verified Passed",
+  "bots.verification.failed": "Verification Failed",
+  "bots.verification.unverifiedDefaultNote":
+    "No verification script ran under Braid control; model claims never mark verification passed.",
+
+  "bots.pending.planConfirm": "Confirm Plan",
+  "bots.pending.approval": "Approval Needed",
+  "bots.pending.question": "Question Pending",
+  "bots.pending.reviewAccept": "Review & Accept",
+  "bots.pending.reconcile": "Verify Stop",
+
+  "bots.usage.complete": "Complete Usage",
+  "bots.usage.partial": "Partial Usage",
+  "bots.usage.unknown": "Usage Unknown",
+  "bots.usage.tokensSummary":
+    "Total {total} tokens (in {input} · out {output})",
+  "bots.usage.stepUnknown": "Token usage not reported",
+  "bots.usage.measuredCounts": "{measured} measured, {unmeasured} unmeasured",
+
+  "bots.mode.answer": "Direct Answer",
+  "bots.mode.answerDesc":
+    "Coordinator answers directly in one managed task without splitting workers.",
+  "bots.mode.plan": "Split into Tasks",
+  "bots.mode.planDesc":
+    "Coordinator drafts a structured plan; workers launch in isolated worktrees only after your confirmation.",
+
+  "bots.avatar.bot": "Bot",
+  "bots.avatar.shield": "Shield",
+  "bots.avatar.search": "Search",
+  "bots.avatar.code": "Code",
+  "bots.avatar.wrench": "Wrench",
+  "bots.avatar.clipboardCheck": "Checklist",
+  "bots.avatar.compass": "Compass",
+  "bots.avatar.sparkles": "Sparkles",
+
+  "bots.template.handoffInspector.button": "Prefill Handoff Inspector",
+  "bots.template.handoffInspector.name": "Handoff Inspector",
+  "bots.template.handoffInspector.purpose":
+    "Audit work-package handoff docs, acceptance evidence, and test coverage to highlight missing proof.",
+  "bots.template.handoffInspector.rules":
+    "1. Never edit docs/STATUS.md; leave it for the merger.\n2. Mark checks as Unverified unless a verification script actually ran.\n3. Audit against the committed Git baseline only and list missing evidence item by item.",
+  "bots.template.handoffInspector.coordLabel": "Coordinator",
+  "bots.template.handoffInspector.reviewerLabel": "Spec Reviewer",
+  "bots.template.handoffInspector.testerLabel": "Test Auditor",
+  "bots.template.handoffInspector.appliedToast":
+    "Prefilled Handoff Inspector from currently available Git workspace and detected providers.",
+  "bots.template.handoffInspector.noGitWorkspace":
+    "No Git workspace available. Add a Git project first before creating a Bot.",
+  "bots.template.handoffInspector.noReadyProvider":
+    "No ready provider found on the selected workspace host. Probe and sign in under Settings first.",
+
+  "bots.editor.createTitle": "New Bot",
+  "bots.editor.editTitle": "Edit Bot · {name}",
+  "bots.editor.description":
+    "Each Bot binds to a single Git project and runs managed turns in isolated worktrees with Ask policy.",
+  "bots.editor.templateHint":
+    "Prefill the Handoff Inspector example dynamically from your available Git workspaces and ready providers.",
+  "bots.editor.nameLabel": "Name",
+  "bots.editor.namePlaceholder": "e.g. Handoff Inspector",
+  "bots.editor.avatarLabel": "Icon",
+  "bots.editor.workspaceLabel": "Bound Git Workspace",
+  "bots.editor.workspacePlaceholder": "Select a Git workspace",
+  "bots.editor.workspaceLockedHint":
+    "Project binding is locked after creation. Create a new Bot to switch projects (long-term memory is never carried across projects).",
+  "bots.editor.workspaceGitOnlyHint":
+    "Only initialized Git workspaces are listed. Use ordinary sessions for non-Git folders.",
+  "bots.editor.workspaceNoneGit": "No initialized Git workspaces found.",
+  "bots.editor.workspaceMissingNotice":
+    "The bound workspace is missing. You can only read history or archive this Bot.",
+  "bots.editor.purposeLabel": "Persistent Purpose",
+  "bots.editor.purposePlaceholder":
+    "Describe the recurring role this Bot handles…",
+  "bots.editor.rulesLabel": "Project Rules (Injected per Delegation)",
+  "bots.editor.rulesPlaceholder":
+    "List mandatory project constraints (never paste secrets or keys)…",
+  "bots.editor.coordinatorSection": "Coordinator Agent (Same Host as Project)",
+  "bots.editor.workersSection": "Allowed Worker Targets",
+  "bots.editor.workersEmpty":
+    "Without worker targets, only Direct Answer mode is available. Add targets to enable Split into Tasks.",
+  "bots.editor.addWorker": "Add Worker Target",
+  "bots.editor.removeWorkerAria": "Remove worker target {key}",
+  "bots.editor.targetKeyLabel": "Target Key",
+  "bots.editor.targetKeyPlaceholder": "e.g. reviewer",
+  "bots.editor.targetLabelLabel": "Display Label (optional)",
+  "bots.editor.targetLabelPlaceholder": "e.g. Spec Reviewer",
+  "bots.editor.providerLabel": "Agent (CLI)",
+  "bots.editor.providerPlaceholder": "Select ready agent",
+  "bots.editor.modelLabel": "Model (optional)",
+  "bots.editor.modelDefault": "Follow agent default",
+  "bots.editor.effortLabel": "Reasoning Effort (optional)",
+  "bots.editor.effortDefault": "Follow model default",
+  "bots.editor.noCompatibleProviders":
+    "No ready providers compatible with this workspace host.",
+  "bots.editor.limitsSection": "Scale & Daily Limits",
+  "bots.editor.maxWorkersLabel": "Max Workers per Plan (1–{max})",
+  "bots.editor.maxParallelLabel": "Max Parallel Workers (1–{max})",
+  "bots.editor.timeoutMinutesLabel": "Step Timeout (minutes, {min}–{max})",
+  "bots.editor.dailyStepsLabel": "Daily Step Cap (UTC, {min}–{max})",
+  "bots.editor.dailyTokensLabel": "Daily Token Cap (optional, blank = off)",
+  "bots.editor.dailyTokensPlaceholder": "e.g. 500000",
+  "bots.editor.dailyTokensHint":
+    "Accounted post-hoc as input + output (cached already included in input). If set and any step lacks usage data, new dispatches are blocked.",
+  "bots.editor.riskNotice":
+    "Risk notice: Worktrees isolate code edits and Ask policy varies by CLI; neither is an OS sandbox. Built-in CLI tools, network, and MCP servers run outside Bot quota accounting.",
+  "bots.editor.activeRunGuard":
+    "An active delegation is running. Only disabling is allowed until it finishes or is cancelled.",
+  "bots.editor.lifecycleSection": "Status & Lifecycle",
+  "bots.editor.enabledLabel": "Enable Bot (allow new delegations)",
+  "bots.editor.archiveButton": "Archive Bot",
+  "bots.editor.restoreButton": "Restore Bot",
+  "bots.editor.reloadProfile": "Reload Latest Config",
+  "bots.editor.bytesCount": "{used} / {max} bytes",
+  "bots.editor.savedToast": "Saved Bot configuration",
+  "bots.editor.createdToast": 'Created Bot "{name}"',
+  "bots.editor.validation.nameRequired": "Please enter a Bot name.",
+  "bots.editor.validation.purposeRequired": "Please enter a Bot purpose.",
+  "bots.editor.validation.workspaceRequired": "Please select a Git workspace.",
+  "bots.editor.validation.coordinatorRequired":
+    "Please choose a ready coordinator CLI.",
+  "bots.editor.validation.duplicateKey":
+    'Target key "{key}" is duplicated. Keys must be unique within a Bot.',
+  "bots.editor.validation.emptyWorkerKey":
+    "Every worker target needs a non-empty key.",
+  "bots.editor.validation.emptyWorkerProvider":
+    'Choose a ready CLI for worker "{key}".',
+  "bots.editor.validation.limitsInvalid":
+    "Invalid limits: maxParallel cannot exceed maxWorkers and all values must stay within bounds.",
+  "bots.editor.validation.byteLimit":
+    "One or more fields exceed their UTF-8 byte limit. Trim the text before saving.",
+
+  "bots.chat.aria": "Bot delegation chat",
+  "bots.chat.emptyTitle": "No Delegations Yet",
+  "bots.chat.emptyDesc":
+    "Enter a goal below and pick Direct Answer or Split into Tasks. Each delegation starts a fresh coordinator task; previous reports are not auto-injected.",
+  "bots.chat.composerAria": "Start a new delegation",
+  "bots.chat.modeGroupAria": "Delegation execution mode",
+  "bots.chat.goalLabel": "Delegation Goal",
+  "bots.chat.goalPlaceholder":
+    "Describe the goal to check or deliver, e.g. Audit WP-152 handoff evidence and list gaps…",
+  "bots.chat.send": "Delegate",
+  "bots.chat.sending": "Starting…",
+  "bots.chat.retrySend": "Retry with Same Request",
+  "bots.chat.retrySameRequestHint":
+    "Preserved request ID ({requestId}) and draft so retrying will not create duplicate runs.",
+  "bots.chat.recipientsLabel": "Will send to ({host}): {targets}",
+  "bots.chat.baselineNotice":
+    "Uses committed Git baseline only; excludes uncommitted edits.",
+  "bots.chat.isolationNotice":
+    "Managed first turns always use isolated worktrees and Ask approval policy (not an OS sandbox). Verify host and CLI risk before sending.",
+  "bots.chat.blockedDisabled":
+    "This Bot is disabled. Re-enable it to start new delegations.",
+  "bots.chat.blockedArchived":
+    "This Bot is archived. Restore it before starting new delegations.",
+  "bots.chat.blockedMissingWorkspace":
+    "Bound project is missing. Read history or archive only.",
+  "bots.chat.blockedActiveRun":
+    "An active delegation already occupies this Bot's slot. Wait for it to finish or cancel it first.",
+  "bots.chat.goalTooLong":
+    "Goal is {used} bytes, exceeding the {max}-byte UTF-8 limit. Shorten it before sending.",
+  "bots.chat.loadEarlier": "Load earlier delegations",
+  "bots.chat.reopenInComposer": "Reopen in Composer",
+  "bots.chat.reopenedToast":
+    "Copied goal into the composer. Review and start a fresh delegation.",
+  "bots.chat.rawPlanTitle":
+    "Malformed Plan JSON (Raw Reply Preserved, No Auto-Retry)",
+  "bots.chat.rawPlanDesc":
+    "The coordinator output did not match the strict plan schema. Inspect the raw reply below and reopen manually if needed.",
+  "bots.chat.cancelRun": "Cancel Run",
+  "bots.chat.cancellingLabel": "Cancelling…",
+  "bots.chat.cancellingBanner":
+    "Cancellation intent recorded. Waiting for active managed turns to confirm stop.",
+  "bots.chat.reconcilingTitle": "Stop or Recovery Unverified (Slot Held)",
+  "bots.chat.reconcilingDesc":
+    "Could not verify that the process or remote session stopped. Braid will not falsely report stopped or auto-retry—inspect linked tasks and worktrees manually.",
+  "bots.chat.acceptRun": "Accept Result",
+  "bots.chat.accepting": "Accepting…",
+  "bots.chat.acceptedRecord": "Explicitly accepted by user at {time}",
+  "bots.chat.acceptHint":
+    "Accepting records your manual sign-off separately and never marks Unverified checks as passed.",
+  "bots.chat.acceptedToast": "Recorded explicit user acceptance for this run.",
+  "bots.chat.cancelledToast": "Requested cancellation for this run.",
+  "bots.chat.openOriginalSession": "Open Original Session",
+  "bots.chat.takeoverNotice":
+    "Continuing in the original session is not counted toward this Run",
+  "bots.chat.taskMissingNotice":
+    "Linked session was deleted; historical summary and records remain preserved.",
+  "bots.chat.sendToMemoryDraft": "Send Excerpt to Memory Draft",
+  "bots.chat.sentToMemoryDraftToast":
+    "Appended excerpt to Memory draft. Preview and save manually (never auto-written).",
+  "bots.chat.waitingApprovalHint":
+    "Waiting on tool approval. Respond in the original session or Approval Inbox; other workers keep running.",
+  "bots.chat.waitingQuestionHint":
+    "Waiting on questionnaire response. Answer in the original session or Inbox; other workers keep running.",
+  "bots.chat.stepCoordinator": "Coordinator",
+  "bots.chat.stepWorker": "Worker #{ordinal}",
+  "bots.chat.diffStats": "{files} file(s) +{additions} −{deletions}",
+  "bots.chat.worktreeLabel": "Worktree: {branch}",
+  "bots.chat.baseCommitLabel": "Baseline: {branch} @ {commit}",
+  "bots.chat.revisionTag": "Rev r{revision}",
+  "bots.chat.refreshRun": "Refresh Status",
+  "bots.chat.refreshAndRetry": "Refresh Config & Memory",
+
+  "bots.plan.title": "Plan Awaiting Confirmation",
+  "bots.plan.zeroWorkersNotice":
+    "Zero worker tasks created before confirmation. Edit or remove items below; confirming dispatches this batch once.",
+  "bots.plan.previewBaseline":
+    "Baseline commit: {branch} @ {commit} (committed baseline only; excludes uncommitted edits)",
+  "bots.plan.previewPolicy":
+    "Isolation & permissions: isolated Worktree + Ask policy per worker (not an OS sandbox)",
+  "bots.plan.previewScale":
+    "Scale: {count}/{maxWorkers} items, up to {maxParallel} parallel, {timeout} min step timeout",
+  "bots.plan.previewQuota": "Daily quota: {used}/{limit} steps used today",
+  "bots.plan.itemIndex": "Item #{index}",
+  "bots.plan.itemTitleLabel": "Title",
+  "bots.plan.itemTargetLabel": "Worker Target (whitelist only)",
+  "bots.plan.itemPromptLabel": "Item Prompt",
+  "bots.plan.deleteItemAria": "Remove plan item {title}",
+  "bots.plan.minOneItemHint":
+    "Keep at least 1 item, or click Abandon Plan to cancel.",
+  "bots.plan.diffSummary":
+    "Changes vs proposed plan: {edited} edited, {removed} removed ({current}/{original} items)",
+  "bots.plan.diffModifiedBadge": "Edited",
+  "bots.plan.diffRemovedList": "Removed items: {titles}",
+  "bots.plan.diffTargetChanged": "Target changed: {from} → {to}",
+  "bots.plan.diffUnchanged": "No edits compared to proposed plan",
+  "bots.plan.resetEdits": "Reset to Proposed",
+  "bots.plan.confirmButton": "Confirm & Dispatch ({count})",
+  "bots.plan.confirmingButton": "Dispatching…",
+  "bots.plan.abandonButton": "Abandon Plan",
+  "bots.plan.confirmedAt": "Confirmed and frozen at {time}",
+  "bots.plan.staleReloadButton": "Reload Latest Plan",
+  "bots.plan.confirmedToast": "Plan confirmed and worker tasks dispatched.",
+  "bots.plan.validationEmptyFields":
+    "All kept plan items must have non-empty titles and prompts within UTF-8 byte limits.",
+
+  "bots.runs.aria": "Bot task history",
+  "bots.runs.listAria": "Historical delegations list",
+  "bots.runs.detailAria": "Delegation details",
+  "bots.runs.filterAria": "Filter delegations by status",
+  "bots.runs.filterAll": "All",
+  "bots.runs.filterActive": "Active",
+  "bots.runs.filterReview": "Review",
+  "bots.runs.filterAccepted": "Accepted",
+  "bots.runs.filterIssues": "Issues / Partial",
+  "bots.runs.filterCancelled": "Cancelled / Interrupted",
+  "bots.runs.empty": "No delegations recorded yet",
+  "bots.runs.selectPrompt":
+    "Select a delegation to inspect its plan, steps, usage, diff stats, and acceptance record.",
+  "bots.runs.loadMore": "Load More Runs",
+  "bots.runs.stepsCount": "{done}/{total} steps completed",
+  "bots.runs.sectionMeta": "Run Metadata",
+  "bots.runs.sectionPlan": "Plan Snapshot",
+  "bots.runs.sectionSteps": "Coordinator & Worker Steps",
+  "bots.runs.sectionResult": "Execution Result & Usage",
+  "bots.runs.sectionAcceptance": "Manual Acceptance Record",
+  "bots.runs.requestIdLabel": "Request ID",
+  "bots.runs.profileRevLabel": "Profile Rev",
+  "bots.runs.memoryRevLabel": "Memory Rev",
+  "bots.runs.notAcceptedYet": "Not explicitly accepted by user yet.",
+  "bots.runs.resultOutcomeLabel": "Outcome",
+  "bots.runs.verificationLabel": "Verification",
+  "bots.runs.usageLabel": "Token Usage",
+  "bots.runs.diffLabel": "Total Diff",
+  "bots.runs.backToList": "Back to Runs",
+
+  "bots.memory.aria": "Bot long-term memory editor",
+  "bots.memory.title": "Long-Term Project Memory (MEMORY.md)",
+  "bots.memory.recipientsTitle": "Recipients & Privacy Boundary",
+  "bots.memory.recipientsDesc":
+    "These same-host CLIs will receive this memory on future delegations (host: {host}):",
+  "bots.memory.privacyBoundary":
+    "Memory is injected as background context only—it cannot grant permissions, alter hosts, or trigger auto-execution. Content is processed by the listed CLIs and may appear in session history or model provider logs.",
+  "bots.memory.clearScopeNotice":
+    "Clearing memory affects future injections only and cannot erase content already sent to CLIs or model providers.",
+  "bots.memory.projectBindingNotice":
+    'Strictly scoped to project "{workspace}". Switching projects requires a new Bot and never carries this memory across.',
+  "bots.memory.editorLabel": "Markdown memory content",
+  "bots.memory.editorPlaceholder":
+    "Document durable project lessons and rules (never paste secrets or credentials)…",
+  "bots.memory.bytesCounter": "{used} / {max} bytes (16 KiB limit)",
+  "bots.memory.overLimitWarning":
+    "Content exceeds the 16 KiB UTF-8 byte limit. Trim manually before saving (rules are never silently truncated).",
+  "bots.memory.revisionLabel": "Content Rev: {revision}",
+  "bots.memory.updatedAtLabel": "Last saved: {time}",
+  "bots.memory.neverSaved": "Not saved yet",
+  "bots.memory.unsavedBadge": "Unsaved changes",
+  "bots.memory.disabledActiveRun":
+    "Editing memory is disabled while a delegation is active.",
+  "bots.memory.disabledArchived":
+    "Restore this archived Bot before editing memory.",
+  "bots.memory.disabledMissingWorkspace":
+    "Bound project is missing; memory is read-only.",
+  "bots.memory.saveButton": "Save Memory",
+  "bots.memory.discardButton": "Discard Unsaved",
+  "bots.memory.clearButton": "Clear Memory",
+  "bots.memory.reloadButton": "Reload",
+  "bots.memory.savedToast": "Saved long-term memory",
+  "bots.memory.clearedToast":
+    "Cleared long-term memory (affects future injections only)",
+  "bots.memory.clearDialogTitle": "Clear long-term memory?",
+  "bots.memory.clearDialogDesc":
+    "This writes an empty MEMORY.md file. Clearing affects future delegations only and cannot erase content previously sent to CLIs or model services.",
+  "bots.memory.clearDialogConfirm": "Confirm Clear",
+  "bots.memory.conflictTitle":
+    "External Memory Edit Conflict (Your Draft Is Preserved)",
+  "bots.memory.conflictDesc":
+    "The memory file changed since you loaded it. Your draft is preserved—reload the latest saved version to compare before saving.",
+  "bots.memory.conflictReloadKeepDraft": "Load Latest (Keep My Draft)",
+  "bots.memory.conflictServerHeading":
+    "Latest saved content on disk (rev {revision})",
+  "bots.memory.conflictUseServer": "Replace Draft with Latest",
+  "bots.memory.conflictKeepDraft": "Save My Draft Over Latest",
+  "bots.memory.secretWarningTitle": "Security Guard: Suspected Secret Detected",
+  "bots.memory.secretWarningDesc":
+    "Suspected API keys, tokens, or private keys were detected and blocked from saving. Remove sensitive values and try again.",
+  "bots.memory.draftFromResultNotice":
+    "Excerpt appended to draft from a run result. Review and click Save Memory manually (never auto-saved).",
+
+  "bots.settings.aria": "Bot settings",
+  "bots.settings.projectCard": "Bound Project & Host",
+  "bots.settings.identityCard": "Identity & Rules",
+  "bots.settings.targetsCard": "Coordinator & Worker Whitelist",
+  "bots.settings.limitsCard": "Limits & Today's Quota",
+  "bots.settings.riskCard": "Permissions & Isolation Boundary",
+  "bots.settings.lifecycleCard": "Status & Lifecycle",
+  "bots.settings.workspaceIdLabel": "Workspace ID",
+  "bots.settings.hostLabel": "Execution Host",
+  "bots.settings.immutableNotice":
+    "Project binding cannot change after creation. Create a new Bot to switch projects without carrying memory.",
+  "bots.settings.missingWorkspaceBanner":
+    "The bound workspace was removed or is missing. This Bot is restricted to read-only history and archiving.",
+  "bots.settings.coordinatorRole": "Coordinator",
+  "bots.settings.workerRole": "Worker · {key}",
+  "bots.settings.noWorkersConfigured": "No worker targets whitelisted",
+  "bots.settings.dailyStepsUsed": "Today's steps: {used} / {limit}",
+  "bots.settings.dailyTokensUsed": "Today's tokens: {used} / {limit}",
+  "bots.settings.dailyTokensUnlimited": "Today's tokens: {used} (unlimited)",
+  "bots.settings.quotaResetsAt": "Resets at (UTC): {time}",
+  "bots.settings.editButton": "Edit Configuration",
+  "bots.settings.disableButton": "Disable Bot",
+  "bots.settings.enableButton": "Re-enable Bot",
+  "bots.settings.archiveButton": "Archive Bot",
+  "bots.settings.restoreButton": "Restore Bot",
+  "bots.settings.archiveDialogTitle": 'Archive Bot "{name}"?',
+  "bots.settings.archiveDialogDesc":
+    "Archiving hides this Bot from the default list and prevents new runs while preserving history and memory. You can restore it anytime.",
+  "bots.settings.archiveDialogConfirm": "Confirm Archive",
+  "bots.settings.disabledToast": "Bot disabled",
+  "bots.settings.enabledToast": "Bot enabled",
+  "bots.settings.archivedToast": "Bot archived",
+  "bots.settings.restoredToast": "Bot restored",
+  "bots.settings.editBlockedActive":
+    "Configuration edits are blocked during an active run; you may still disable the Bot.",
+  "bots.settings.archiveBlockedActive":
+    "Archiving is blocked while a run is active. Cancel or wait for it to settle first.",
+
+  "bots.reason.revisionMismatch":
+    "Version conflict: configuration or run changed elsewhere. Refresh and retry.",
+  "bots.reason.idempotencyConflict":
+    "Request ID conflicted with different content. Request key reset—please submit again.",
+  "bots.reason.botDisabled": "Bot is disabled; new dispatches are blocked.",
+  "bots.reason.botArchived": "Bot is archived. Restore it first.",
+  "bots.reason.activeRunExists": "An active delegation is already running.",
+  "bots.reason.invalidStateTransition":
+    "Action is not valid in the current state.",
+  "bots.reason.workspaceMissing":
+    "Bound workspace is missing. Only history reading and archiving are allowed.",
+  "bots.reason.workspaceNotGit":
+    "Only initialized Git workspaces are supported.",
+  "bots.reason.workspaceHostMismatch":
+    "Workspace host no longer matches the Bot host.",
+  "bots.reason.workspaceImmutable":
+    "Bound project cannot be changed after creation.",
+  "bots.reason.workspaceNoCommit":
+    "Git repository has no commits to pin as a baseline.",
+  "bots.reason.targetNotFound": "Target configuration not found.",
+  "bots.reason.targetUnavailable":
+    "Selected agent CLI is unavailable or not ready.",
+  "bots.reason.targetHostMismatch":
+    "Target agent host does not match the bound project host.",
+  "bots.reason.duplicateTargetKey": "Duplicate target key.",
+  "bots.reason.isolationViolation":
+    "Could not satisfy isolated worktree/policy constraints.",
+  "bots.reason.worktreePrepareFailed": "Failed to prepare isolated worktree.",
+  "bots.reason.validationFailed":
+    "Validation failed. Check required fields and bounds.",
+  "bots.reason.byteLimitExceeded": "Content exceeds UTF-8 byte limit.",
+  "bots.reason.secretDetected":
+    "Suspected secret or credential detected and blocked.",
+  "bots.reason.invalidMemoryPath": "Memory path failed safety validation.",
+  "bots.reason.memoryDecodeFailed":
+    "Memory file could not be decoded as valid UTF-8.",
+  "bots.reason.memoryConflict":
+    "Memory was modified externally. Reload before saving.",
+  "bots.reason.planParseFailed":
+    "Coordinator plan JSON was malformed or contained unknown fields.",
+  "bots.reason.planEmpty":
+    "At least 1 plan item is required; use Abandon Plan to cancel.",
+  "bots.reason.planDuplicateItemId": "Duplicate plan item ID.",
+  "bots.reason.planUnknownItemId":
+    "Unknown plan item ID not in the proposed plan.",
+  "bots.reason.planUnauthorizedTarget":
+    "Target is outside the allowed worker whitelist.",
+  "bots.reason.planLimitExceeded":
+    "Plan item count exceeds the maxWorkers limit.",
+  "bots.reason.dailyStepLimitReached": "Daily UTC step quota reached.",
+  "bots.reason.dailyTokenLimitReached": "Daily token threshold reached.",
+  "bots.reason.tokenUsageIncomplete":
+    "Token usage is incomplete for today while a daily token cap is active.",
+  "bots.reason.userCancelled": "Cancelled by user.",
+  "bots.reason.botDisabledCancelled": "Cancelled because the Bot was disabled.",
+  "bots.reason.stepTimedOut": "Step timed out.",
+  "bots.reason.turnMaxTokens":
+    "Output truncated at MaxTokens; recorded as incomplete.",
+  "bots.reason.turnRefusal": "Model refused the request; not marked succeeded.",
+  "bots.reason.turnError": "Agent execution error.",
+  "bots.reason.emptyResponse": "No usable reply or artifact returned.",
+  "bots.reason.taskDeleted": "Linked Braid session was deleted.",
+  "bots.reason.taskTakenOver":
+    "Linked Braid session was taken over interactively.",
+  "bots.reason.reconciliationPending": "Status reconciliation pending.",
+  "bots.reason.interruptedOnRestart":
+    "Interrupted during app restart without a complete result.",
+  "bots.reason.stopUnverified":
+    "Stop signal sent, but process exit is not yet verified.",
+  "bots.reason.timeout":
+    "Request timed out. Your draft and request ID are preserved for safe retry.",
 };
