@@ -9,6 +9,7 @@ import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { createMockApi } from "../lib/ipc/mock";
 import {
   EMPTY_COMPOSER_DRAFT,
+  isCachedRunStale,
   parseBotError,
   selectActiveBotCount,
   selectActiveBotTaskIds,
@@ -16,7 +17,9 @@ import {
   selectBotRuntimeSummary,
   selectEnabledBotCount,
   selectHasActiveBotRuns,
+  selectIsRunDetailStale,
   selectPendingActions,
+  selectStaleRunDetailIds,
   selectTotalPendingCount,
   useBotsStore,
   utf8ByteLength,
@@ -685,5 +688,280 @@ describe("useBotsStore", () => {
       .reconcileRun(reconciling2.id, reconciling2.revision, "reprobe");
     expect(autoSettled.status).toBe("interrupted");
     expect(selectHasActiveBotRuns(useBotsStore.getState())).toBe(false);
+  });
+
+  test("WP-167 P2-01: selectStaleRunDetailIds & selectIsRunDetailStale detect version/status/timestamp/count drift, exited active runs, and selected missing currentRun", async () => {
+    const mock = createMockApi({
+      bots: {
+        seedDefault: false,
+        asyncTransitionDelayMs: null,
+        emitAsyncTaskEvents: false,
+      },
+    });
+    const botA = await mock.botSave(makeBotInput({ name: "Bot Stale A" }));
+    const botB = await mock.botSave(makeBotInput({ name: "Bot Stale B" }));
+    const runB = await mock.botRunStart({
+      botId: botB.id,
+      requestId: "req-stale-b",
+      mode: "answer",
+      goal: "Run B",
+      expectedProfileRevision: botB.revision,
+      expectedMemoryRevision: botB.memoryRevision,
+    });
+
+    useBotsStore.getState().setApi(mock);
+    await useBotsStore.getState().loadSummaries();
+
+    // Unselected botB has uncached currentRun -> NOT stale until selected.
+    expect(selectStaleRunDetailIds(useBotsStore.getState())).toEqual([]);
+
+    // Condition 3: selecting botB with uncached currentRun flags runB.
+    useBotsStore.getState().selectBot(botB.id);
+    expect(selectStaleRunDetailIds(useBotsStore.getState())).toEqual([runB.id]);
+
+    // Loading detail clears stale flag.
+    await useBotsStore.getState().loadRunDetail(runB.id);
+    expect(selectStaleRunDetailIds(useBotsStore.getState())).toEqual([]);
+    expect(selectIsRunDetailStale(useBotsStore.getState(), runB.id)).toBe(
+      false,
+    );
+
+    // Condition 1: revision, status, updatedAt, stepCount/completedStepCount/pendingCount drift.
+    const cachedRunB = useBotsStore.getState().runsById[runB.id] as BotRun;
+    const summaryB = useBotsStore
+      .getState()
+      .summaries.find((s) => s.id === botB.id) as BotSummary;
+    const curB = summaryB.currentRun;
+    expect(curB).toBeDefined();
+    if (!curB) throw new Error("expected summaryB.currentRun");
+    expect(isCachedRunStale(cachedRunB, curB)).toBe(false);
+    expect(
+      isCachedRunStale(cachedRunB, { ...curB, revision: curB.revision + 1 }),
+    ).toBe(true);
+    expect(isCachedRunStale(cachedRunB, { ...curB, status: "accepted" })).toBe(
+      true,
+    );
+    expect(
+      isCachedRunStale(cachedRunB, { ...curB, updatedAt: curB.updatedAt + 5 }),
+    ).toBe(true);
+    expect(
+      isCachedRunStale(cachedRunB, { ...curB, stepCount: curB.stepCount + 1 }),
+    ).toBe(true);
+    expect(
+      isCachedRunStale(cachedRunB, {
+        ...curB,
+        completedStepCount: curB.completedStepCount + 1,
+      }),
+    ).toBe(true);
+    expect(
+      isCachedRunStale(cachedRunB, {
+        ...curB,
+        pendingCount: curB.pendingCount + 1,
+      }),
+    ).toBe(true);
+    // Strictly newer local cached revision is never considered stale.
+    expect(
+      isCachedRunStale(
+        { ...cachedRunB, revision: curB.revision + 2, status: "accepted" },
+        curB,
+      ),
+    ).toBe(false);
+
+    // Condition 2: locally cached active run whose Bot's summary says it exited active status or currentRun.
+    const startedA = await useBotsStore
+      .getState()
+      .startRun(
+        botA.id,
+        "plan",
+        "[mock:async-plan] [mock:async-exec] [mock:silent-async] Stale active run",
+      );
+    expect(mock.advanceAsyncTransitions(startedA.id)).toBe(1);
+    await useBotsStore.getState().refreshSummaries();
+    await useBotsStore.getState().syncActiveAndStaleRunDetails();
+    const awaitingA = useBotsStore.getState().runsById[startedA.id] as BotRun;
+    await useBotsStore.getState().confirmPlan(
+      awaitingA.id,
+      awaitingA.revision,
+      (awaitingA.plan?.items ?? []).map((item) => ({
+        id: item.id,
+        title: item.title,
+        targetKey: item.targetKey,
+        prompt: item.prompt,
+      })),
+    );
+    const executingA = useBotsStore.getState().runsById[startedA.id] as BotRun;
+    expect(executingA.status).toBe("executing");
+
+    // Backend settles to review, while botRunGet fails transiently.
+    const failSpy = vi
+      .spyOn(mock, "botRunGet")
+      .mockRejectedValue(new Error("transient ipc failure"));
+    expect(mock.advanceAsyncTransitions(startedA.id)).toBe(1);
+    await useBotsStore
+      .getState()
+      .refreshSummaries(undefined, { skipDetailSync: true });
+
+    // Summary is review, cached run is still executing -> flagged stale!
+    expect(selectHasActiveBotRuns(useBotsStore.getState())).toBe(false);
+    expect(selectStaleRunDetailIds(useBotsStore.getState())).toContain(
+      startedA.id,
+    );
+    expect(selectIsRunDetailStale(useBotsStore.getState(), startedA.id)).toBe(
+      true,
+    );
+
+    // Background sync preserves runErrorById and does not increment manualDetailRefreshSeq.
+    const seqBefore = useBotsStore.getState().manualDetailRefreshSeq;
+    await useBotsStore.getState().syncActiveAndStaleRunDetails();
+    expect(useBotsStore.getState().manualDetailRefreshSeq).toBe(seqBefore);
+    expect(useBotsStore.getState().runErrorById[startedA.id]).not.toBeNull();
+
+    // Exhausted flag marks run, and manual loadRunDetail increments seq + clears error & exhausted on recovery.
+    useBotsStore.getState().setStaleDetailRetryExhausted([startedA.id]);
+    expect(
+      useBotsStore.getState().runDetailRetryExhaustedById[startedA.id],
+    ).toBe(true);
+
+    failSpy.mockRestore();
+    await useBotsStore.getState().loadRunDetail(startedA.id);
+    expect(useBotsStore.getState().manualDetailRefreshSeq).toBe(seqBefore + 1);
+    expect(useBotsStore.getState().runsById[startedA.id]?.status).toBe(
+      "review",
+    );
+    expect(useBotsStore.getState().runErrorById[startedA.id]).toBeNull();
+    expect(
+      useBotsStore.getState().runDetailRetryExhaustedById[startedA.id],
+    ).toBeUndefined();
+    expect(selectStaleRunDetailIds(useBotsStore.getState())).toEqual([]);
+  });
+
+  test("WP-167 P2-02: unifies expectedMemoryRevision across profile/summary/memory cache, preserves unsaved memory drafts, and keeps botMemoryGet at 0 when memory was never opened", async () => {
+    let clock = 1_800_000_000_000;
+    const mock = createMockApi({
+      bots: { now: () => (clock += 1_000), seedDefault: false },
+    });
+    const botA = await mock.botSave(makeBotInput({ name: "Never Opened Mem" }));
+    const botB = await mock.botSave(makeBotInput({ name: "Opened Mem Bot" }));
+
+    const memGetSpy = vi.spyOn(mock, "botMemoryGet");
+    useBotsStore.getState().setApi(mock);
+
+    // 1. Never opened Memory tab: external edit -> conflict -> refreshSummaries/loadBotDetail -> 0 botMemoryGet calls & retry succeeds!
+    await useBotsStore.getState().loadSummaries();
+    await useBotsStore.getState().loadBotDetail(botA.id);
+    const extA = await mock.botMemorySave({
+      botId: botA.id,
+      expectedRevision: botA.memoryRevision,
+      markdown: "external update for A",
+    });
+    await expect(
+      useBotsStore.getState().startRun(botA.id, "answer", "goal A"),
+    ).rejects.toMatchObject({ code: "conflict" });
+
+    // Even refreshSummaries() alone syncs profilesById[botA.id].memoryRevision without calling botMemoryGet!
+    await useBotsStore.getState().refreshSummaries();
+    expect(memGetSpy).toHaveBeenCalledTimes(0);
+    expect(useBotsStore.getState().profilesById[botA.id]?.memoryRevision).toBe(
+      extA.revision,
+    );
+
+    const startSpy = vi.spyOn(mock, "botRunStart");
+    const runA = await useBotsStore
+      .getState()
+      .startRun(botA.id, "answer", "goal A");
+    expect(runA.memoryRevision).toBe(extA.revision);
+    expect(startSpy.mock.calls[0][0].expectedMemoryRevision).toBe(
+      extA.revision,
+    );
+    expect(memGetSpy).toHaveBeenCalledTimes(0);
+
+    // 2. Opened Memory tab WITHOUT unsaved draft (Astra repro):
+    // loadBotDetail + loadMemory -> external edit -> conflict -> loadBotDetail + refreshSummaries -> retry uses latest revision!
+    await useBotsStore.getState().loadBotDetail(botB.id);
+    await useBotsStore.getState().loadMemory(botB.id);
+    expect(memGetSpy).toHaveBeenCalledTimes(1);
+
+    const extB1 = await mock.botMemorySave({
+      botId: botB.id,
+      expectedRevision: botB.memoryRevision,
+      markdown: "changed externally v1",
+    });
+    await expect(
+      useBotsStore.getState().startRun(botB.id, "answer", "goal B1"),
+    ).rejects.toMatchObject({ code: "conflict" });
+
+    await Promise.allSettled([
+      useBotsStore.getState().loadBotDetail(botB.id),
+      useBotsStore.getState().refreshSummaries(),
+    ]);
+    expect(useBotsStore.getState().memoryStaleByBot[botB.id]).toBe(true);
+    expect(useBotsStore.getState().memoryConflictByBot[botB.id]).toBeFalsy();
+
+    startSpy.mockClear();
+    const runB1 = await useBotsStore
+      .getState()
+      .startRun(botB.id, "answer", "goal B1");
+    expect(startSpy.mock.calls[0][0].expectedMemoryRevision).toBe(
+      extB1.revision,
+    );
+    expect(runB1.memoryRevision).toBe(extB1.revision);
+
+    // Reloading memory with NO unsaved draft aligns memoryDraftByBot to latest disk markdown and clears stale flag.
+    await useBotsStore.getState().loadMemory(botB.id);
+    expect(useBotsStore.getState().memoryByBot[botB.id]?.revision).toBe(
+      extB1.revision,
+    );
+    expect(useBotsStore.getState().memoryDraftByBot[botB.id]).toBe(
+      "changed externally v1",
+    );
+    expect(useBotsStore.getState().memoryStaleByBot[botB.id]).toBe(false);
+
+    // 3. Opened Memory tab WITH unsaved draft: external edit + loadMemory MUST preserve draft and surface conflict!
+    useBotsStore.getState().setMemoryDraft(botB.id, "my unsaved local draft");
+    const extB2 = await mock.botMemorySave({
+      botId: botB.id,
+      expectedRevision: extB1.revision,
+      markdown: "changed externally v2",
+    });
+    await expect(
+      useBotsStore.getState().startRun(botB.id, "answer", "goal B2"),
+    ).rejects.toMatchObject({ code: "conflict" });
+
+    await Promise.allSettled([
+      useBotsStore.getState().loadBotDetail(botB.id),
+      useBotsStore.getState().refreshSummaries(),
+      useBotsStore.getState().loadMemory(botB.id),
+    ]);
+    expect(useBotsStore.getState().memoryByBot[botB.id]?.revision).toBe(
+      extB2.revision,
+    );
+    expect(useBotsStore.getState().memoryDraftByBot[botB.id]).toBe(
+      "my unsaved local draft",
+    );
+    expect(useBotsStore.getState().memoryConflictByBot[botB.id]).toBe(true);
+
+    startSpy.mockClear();
+    const runB2 = await useBotsStore
+      .getState()
+      .startRun(botB.id, "answer", "goal B2");
+    expect(startSpy.mock.calls[0][0].expectedMemoryRevision).toBe(
+      extB2.revision,
+    );
+    expect(runB2.memoryRevision).toBe(extB2.revision);
+    expect(useBotsStore.getState().memoryDraftByBot[botB.id]).toBe(
+      "my unsaved local draft",
+    );
+
+    // 4. saveMemory immediately syncs both profilesById and summaries memoryRevision.
+    const savedMem = await useBotsStore
+      .getState()
+      .saveMemory(botB.id, "saved merged memory");
+    expect(useBotsStore.getState().profilesById[botB.id]?.memoryRevision).toBe(
+      savedMem.revision,
+    );
+    expect(
+      useBotsStore.getState().summaries.find((s) => s.id === botB.id)
+        ?.memoryRevision,
+    ).toBe(savedMem.revision);
   });
 });

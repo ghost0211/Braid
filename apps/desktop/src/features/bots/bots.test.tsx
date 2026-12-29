@@ -1278,4 +1278,323 @@ describe("WP-157 BotsView workspace, workflows, edge states, i18n, and accessibi
       expect(fullCards).toHaveLength(10);
     });
   });
+
+  test("WP-167 P2-01 UI: surfaces inline stale-detail banner with Retry loading details button after bounded retries exhaust and recovers to review in Chat & Runs tabs", async () => {
+    const mock = createMockApi({
+      bots: {
+        seedDefault: false,
+        asyncTransitionDelayMs: null,
+        emitAsyncTaskEvents: false,
+      },
+    });
+    const workspaces = await mock.workspaceList();
+    const providers = await mock.providerList();
+    const bot = await mock.botSave({
+      id: null,
+      expectedRevision: null,
+      name: "Stale Detail UI Bot",
+      avatar: "bot",
+      purpose: "Verify stale detail retry UI recovery",
+      rules: "",
+      workspaceId: "ws-braid",
+      coordinator: { key: "coordinator", provider: "agy" },
+      workers: [{ key: "reviewer", provider: "codex" }],
+      limits: {
+        maxWorkers: 2,
+        maxParallel: 1,
+        timeoutMinutes: 15,
+        dailySteps: 20,
+        dailyTokens: null,
+      },
+      enabled: true,
+      archived: false,
+    });
+
+    useWorkspacesStore.setState({ workspaces });
+    useProvidersStore.setState({ providers });
+    useBotsStore.getState().setApi(mock);
+    useUiStore.setState({
+      view: "bots",
+      selectedBotId: bot.id,
+      selectedBotRunId: null,
+    });
+
+    const sync = createBotShellSyncController({
+      client: mock,
+      pollIntervalMs: 30,
+      detailRetryBaseDelayMs: 15,
+      maxDetailRetries: 2,
+    });
+    sync.start();
+
+    render(
+      <MountedBotsWorkspace
+        initialBotId={bot.id}
+        workspaces={workspaces}
+        providers={providers}
+        onOpenTask={() => undefined}
+      />,
+    );
+
+    await screen.findByRole("heading", {
+      level: 1,
+      name: "Stale Detail UI Bot",
+    });
+
+    // Start async split plan -> await plan -> confirm -> executing.
+    fireEvent.click(screen.getByRole("button", { name: "拆分任务" }));
+    fireEvent.change(screen.getByLabelText("委托目标"), {
+      target: { value: "[mock:async-plan] [mock:async-exec] 终态详情重试 UI" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "发起委托" }));
+
+    await waitFor(() => {
+      expect(
+        document
+          .querySelector(".bots-run-card")
+          ?.getAttribute("data-run-status"),
+      ).toBe("planning");
+    });
+    act(() => {
+      expect(mock.advanceAsyncTransitions()).toBe(1);
+    });
+    await waitFor(() => {
+      expect(document.querySelector(".bots-plan-card")).not.toBeNull();
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: /确认并派发/ }));
+    await waitFor(() => {
+      expect(
+        document
+          .querySelector(".bots-run-card")
+          ?.getAttribute("data-run-status"),
+      ).toBe("executing");
+    });
+
+    // Simulate persistent botRunGet outage when run transitions to terminal review.
+    const failSpy = vi
+      .spyOn(mock, "botRunGet")
+      .mockRejectedValue(new Error("temporary ipc outage"));
+    act(() => {
+      expect(mock.advanceAsyncTransitions()).toBe(1);
+    });
+
+    // Wait for bounded retries to exhaust -> inline alert banner + Retry loading details button appear!
+    await waitFor(() => {
+      expect(sync.getDebugState().detailRetryExhausted).toBe(true);
+      expect(sync.getDebugState().hasDetailRetryTimer).toBe(false);
+      expect(sync.getDebugState().hasPollTimer).toBe(false);
+    });
+    const chatBanner = await screen.findByTestId("bot-run-stale-detail-banner");
+    expect(
+      within(chatBanner).getByRole("button", { name: "重试刷新详情" }),
+    ).toBeTruthy();
+
+    // Switch to Runs tab and English locale -> verify banner & button render cleanly there too!
+    const runsTab = screen.getByRole("tab", { name: "任务" });
+    fireEvent.mouseDown(runsTab);
+    fireEvent.click(runsTab);
+    await act(async () => {
+      await useSettingsStore.getState().setLocale("en");
+    });
+
+    const runsBanner = await screen.findByTestId("bot-run-stale-detail-banner");
+    const retryBtn = within(runsBanner).getByRole("button", {
+      name: "Retry loading details",
+    });
+
+    // Restore botRunGet and click Retry loading details -> recovers cleanly to review!
+    failSpy.mockRestore();
+    fireEvent.click(retryBtn);
+
+    await waitFor(() => {
+      expect(screen.queryByTestId("bot-run-stale-detail-banner")).toBeNull();
+      expect(
+        screen.getByRole("button", { name: "Accept Result" }),
+      ).toBeTruthy();
+    });
+    expect(sync.getDebugState().detailRetryExhausted).toBe(false);
+    expect(sync.getDebugState().hasDetailRetryTimer).toBe(false);
+    expect(sync.getDebugState().hasPollTimer).toBe(false);
+
+    sync.dispose();
+  });
+
+  test("WP-167 P2-02 (review memory revision): chat conflict refresh sends latest expectedMemoryRevision after opening Memory tab while preserving unsaved memory draft and keeping botMemoryGet at 0 when unopened", async () => {
+    let clock = 1_800_000_000_000;
+    const mock = createMockApi({
+      bots: { now: () => (clock += 1_000), seedDefault: false },
+    });
+    const workspaces = await mock.workspaceList();
+    const providers = await mock.providerList();
+    const bot = await mock.botSave({
+      id: null,
+      expectedRevision: null,
+      name: "Revision Bot",
+      avatar: "bot",
+      purpose: "Review memory revision conflict",
+      rules: "",
+      workspaceId: "ws-braid",
+      coordinator: { key: "coordinator", provider: "agy" },
+      workers: [],
+      limits: {
+        maxWorkers: 2,
+        maxParallel: 1,
+        timeoutMinutes: 15,
+        dailySteps: 50,
+        dailyTokens: null,
+      },
+      enabled: true,
+      archived: false,
+    });
+
+    const memGetSpy = vi.spyOn(mock, "botMemoryGet");
+    const runStartSpy = vi.spyOn(mock, "botRunStart");
+    useBotsStore.getState().setApi(mock);
+
+    render(
+      <MountedBotsWorkspace
+        initialBotId={bot.id}
+        workspaces={workspaces}
+        providers={providers}
+        onOpenTask={() => undefined}
+      />,
+    );
+
+    await screen.findByRole("heading", { level: 1, name: "Revision Bot" });
+    expect(memGetSpy).toHaveBeenCalledTimes(0);
+
+    // 1. Never opened Memory tab: external edit -> conflict -> click Refresh Config & Memory -> 0 botMemoryGet calls & retry succeeds!
+    const ext1 = await mock.botMemorySave({
+      botId: bot.id,
+      expectedRevision: bot.memoryRevision,
+      markdown: "external v1 before opening memory tab",
+    });
+
+    fireEvent.change(screen.getByLabelText("委托目标"), {
+      target: { value: "未打开记忆页时的冲突重试" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "发起委托" }));
+
+    const refreshBtn1 = await screen.findByRole("button", {
+      name: "刷新配置与记忆",
+    });
+    fireEvent.click(refreshBtn1);
+    await waitFor(() => {
+      expect(
+        screen.queryByRole("button", { name: "刷新配置与记忆" }),
+      ).toBeNull();
+    });
+    expect(memGetSpy).toHaveBeenCalledTimes(0);
+    expect(
+      (screen.getByLabelText("委托目标") as HTMLTextAreaElement).value,
+    ).toBe("未打开记忆页时的冲突重试");
+
+    runStartSpy.mockClear();
+    fireEvent.click(screen.getByRole("button", { name: "发起委托" }));
+    await screen.findByText("未打开记忆页时的冲突重试");
+    expect(runStartSpy.mock.calls[0][0].expectedMemoryRevision).toBe(
+      ext1.revision,
+    );
+    expect(memGetSpy).toHaveBeenCalledTimes(0);
+
+    // 2. Open Memory tab (no unsaved draft) -> back to Chat -> external edit -> conflict -> Refresh Config & Memory -> succeeds with latest revision!
+    const memoryTab = screen.getByRole("tab", { name: "记忆" });
+    fireEvent.mouseDown(memoryTab);
+    fireEvent.click(memoryTab);
+    const memEditor = (await screen.findByLabelText(
+      "Markdown 记忆正文",
+    )) as HTMLTextAreaElement;
+    await waitFor(() => {
+      expect(memEditor.value).toBe("external v1 before opening memory tab");
+    });
+    expect(memGetSpy).toHaveBeenCalledTimes(1);
+
+    const chatTab = screen.getByRole("tab", { name: "聊天" });
+    fireEvent.mouseDown(chatTab);
+    fireEvent.click(chatTab);
+    await screen.findByLabelText("委托目标");
+
+    const ext2 = await mock.botMemorySave({
+      botId: bot.id,
+      expectedRevision: ext1.revision,
+      markdown: "changed externally v2",
+    });
+
+    fireEvent.change(screen.getByLabelText("委托目标"), {
+      target: { value: "打开记忆页无草稿冲突重试" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "发起委托" }));
+
+    fireEvent.click(
+      await screen.findByRole("button", { name: "刷新配置与记忆" }),
+    );
+    await waitFor(() => {
+      expect(
+        screen.queryByRole("button", { name: "刷新配置与记忆" }),
+      ).toBeNull();
+    });
+
+    runStartSpy.mockClear();
+    fireEvent.click(screen.getByRole("button", { name: "发起委托" }));
+    await screen.findByText("打开记忆页无草稿冲突重试");
+    expect(runStartSpy.mock.calls[0][0].expectedMemoryRevision).toBe(
+      ext2.revision,
+    );
+
+    // 3. Open Memory tab, type UNSAVED draft -> switch to Chat -> external edit -> conflict -> Refresh Config & Memory -> retry succeeds AND unsaved draft is intact!
+    fireEvent.mouseDown(memoryTab);
+    fireEvent.click(memoryTab);
+    const memEditor2 = (await screen.findByLabelText(
+      "Markdown 记忆正文",
+    )) as HTMLTextAreaElement;
+    await waitFor(() => {
+      expect(memEditor2.value).toBe("changed externally v2");
+    });
+    fireEvent.change(memEditor2, {
+      target: { value: "绝不可丢失的未保存记忆草稿" },
+    });
+
+    fireEvent.mouseDown(chatTab);
+    fireEvent.click(chatTab);
+    await screen.findByLabelText("委托目标");
+
+    const ext3 = await mock.botMemorySave({
+      botId: bot.id,
+      expectedRevision: ext2.revision,
+      markdown: "changed externally v3",
+    });
+
+    fireEvent.change(screen.getByLabelText("委托目标"), {
+      target: { value: "有未保存草稿时的冲突重试" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "发起委托" }));
+
+    fireEvent.click(
+      await screen.findByRole("button", { name: "刷新配置与记忆" }),
+    );
+    await waitFor(() => {
+      expect(
+        screen.queryByRole("button", { name: "刷新配置与记忆" }),
+      ).toBeNull();
+    });
+
+    runStartSpy.mockClear();
+    fireEvent.click(screen.getByRole("button", { name: "发起委托" }));
+    await screen.findByText("有未保存草稿时的冲突重试");
+    expect(runStartSpy.mock.calls[0][0].expectedMemoryRevision).toBe(
+      ext3.revision,
+    );
+
+    // Return to Memory tab -> unsaved draft is 100% preserved and conflict notice is shown!
+    fireEvent.mouseDown(memoryTab);
+    fireEvent.click(memoryTab);
+    const memEditorAfter = (await screen.findByLabelText(
+      "Markdown 记忆正文",
+    )) as HTMLTextAreaElement;
+    expect(memEditorAfter.value).toBe("绝不可丢失的未保存记忆草稿");
+    expect(
+      await screen.findByText("检测到记忆外部修改冲突（已保留你的草稿）"),
+    ).toBeTruthy();
+  });
 });

@@ -316,12 +316,94 @@ function isRunSummaryFresher(
   );
 }
 
-function isCachedRunStale(cached: BotRun, summaryRun: BotRunSummary): boolean {
+/** Optional UI selection context used to evaluate stale or missing Run details. */
+export interface StaleRunDetailContext {
+  selectedBotId?: BotId | null;
+  selectedRunId?: BotRunId | null;
+}
+
+/** Returns whether a locally cached BotRun lags behind an authoritative BotRunSummary. */
+export function isCachedRunStale(
+  cached: BotRun,
+  summaryRun: BotRunSummary,
+): boolean {
+  if (cached.revision > summaryRun.revision) return false;
   if (cached.revision < summaryRun.revision) return true;
   if (cached.status !== summaryRun.status) return true;
   if (cached.updatedAt < summaryRun.updatedAt) return true;
   const cachedSummary = buildRunSummaryFromRun(cached);
-  return isRunSummaryFresher(cachedSummary, summaryRun);
+  return (
+    cachedSummary.stepCount !== summaryRun.stepCount ||
+    cachedSummary.completedStepCount !== summaryRun.completedStepCount ||
+    cachedSummary.pendingCount !== summaryRun.pendingCount ||
+    isRunSummaryFresher(cachedSummary, summaryRun)
+  );
+}
+
+function collectStaleRunDetailTargets(
+  state: BotsState,
+  context?: StaleRunDetailContext,
+): Map<BotRunId, number> {
+  const selectedBotIds = new Set<BotId>();
+  if (state.selectedBotId) selectedBotIds.add(state.selectedBotId);
+  if (context?.selectedBotId) selectedBotIds.add(context.selectedBotId);
+
+  const targets = new Map<BotRunId, number>();
+  const summaryByBot = new Map<BotId, BotSummary>();
+  const currentRunByBot = new Map<BotId, BotRunSummary>();
+
+  for (const summary of state.summaries) {
+    summaryByBot.set(summary.id, summary);
+    const cur = summary.currentRun;
+    if (!cur) continue;
+    currentRunByBot.set(summary.id, cur);
+
+    const cached = state.runsById[cur.id];
+    if (cached) {
+      if (isCachedRunStale(cached, cur)) {
+        targets.set(cur.id, cur.revision);
+      }
+    } else if (selectedBotIds.has(summary.id)) {
+      targets.set(cur.id, cur.revision);
+    }
+  }
+
+  // Always pull terminal/latest detail for locally cached active runs whose Bot's
+  // authoritative summary shows the run exited currentRun or left active status.
+  for (const run of Object.values(state.runsById)) {
+    if (!run || !isBotRunActiveStatus(run.status)) continue;
+    if (!summaryByBot.has(run.botId)) continue;
+    const cur = currentRunByBot.get(run.botId);
+    if (!cur || cur.id !== run.id || !isBotRunActiveStatus(cur.status)) {
+      if (!targets.has(run.id)) {
+        targets.set(
+          run.id,
+          cur && cur.id === run.id
+            ? Math.max(cur.revision, run.revision + 1)
+            : run.revision + 1,
+        );
+      }
+    } else if (isCachedRunStale(run, cur)) {
+      targets.set(run.id, cur.revision);
+    }
+  }
+
+  const selectedRunId = context?.selectedRunId ?? state.selectedRunId;
+  if (selectedRunId) {
+    const selectedRun = state.runsById[selectedRunId];
+    if (selectedRun && isBotRunActiveStatus(selectedRun.status)) {
+      const cur = currentRunByBot.get(selectedRun.botId);
+      if (
+        cur &&
+        cur.id === selectedRunId &&
+        isCachedRunStale(selectedRun, cur)
+      ) {
+        targets.set(selectedRunId, cur.revision);
+      }
+    }
+  }
+
+  return targets;
 }
 
 function shouldReplaceSummaryCurrentRun(
@@ -370,6 +452,8 @@ export interface BotsState {
   runsById: Record<BotRunId, BotRun | undefined>;
   runLoadingById: Record<BotRunId, boolean>;
   runErrorById: Record<BotRunId, BotActionError | null>;
+  runDetailRetryExhaustedById: Record<BotRunId, boolean>;
+  manualDetailRefreshSeq: number;
 
   memoryByBot: Record<BotId, BotMemory | undefined>;
   memoryLoadingByBot: Record<BotId, boolean>;
@@ -377,6 +461,7 @@ export interface BotsState {
   memoryErrorByBot: Record<BotId, BotActionError | null>;
   memoryDraftByBot: Record<BotId, string | undefined>;
   memoryConflictByBot: Record<BotId, boolean>;
+  memoryStaleByBot: Record<BotId, boolean>;
   memoryDraftFromResultByBot: Record<BotId, boolean>;
 
   draftsByBot: Record<BotId, BotComposerDraft | undefined>;
@@ -398,16 +483,20 @@ export interface BotsState {
   /** Loads Bot summaries (never fetches botMemoryGet). */
   loadSummaries: (includeArchived?: boolean) => Promise<BotSummary[]>;
   /** Deduplicated summary refresh; discards out-of-order stale responses. */
-  refreshSummaries: (includeArchived?: boolean) => Promise<BotSummary[]>;
+  refreshSummaries: (
+    includeArchived?: boolean,
+    options?: { skipDetailSync?: boolean },
+  ) => Promise<BotSummary[]>;
   /**
    * Synchronizes cached Run details against authoritative Bot summaries:
    * - Fetches details for stale cached runs or the currently selected Bot's currentRun.
    * - Pulls terminal details for any locally cached active Run that exited `summary.currentRun`.
    */
-  syncActiveAndStaleRunDetails: (context?: {
-    selectedBotId?: BotId | null;
-    selectedRunId?: BotRunId | null;
-  }) => Promise<void>;
+  syncActiveAndStaleRunDetails: (
+    context?: StaleRunDetailContext,
+  ) => Promise<void>;
+  /** Records which stale Run IDs have exhausted automatic background detail retries. */
+  setStaleDetailRetryExhausted: (runIds: readonly BotRunId[]) => void;
 
   selectBot: (botId: BotId | null) => void;
   selectRun: (runId: BotRunId | null) => void;
@@ -419,7 +508,10 @@ export interface BotsState {
     limit?: number,
   ) => Promise<BotRunPage | null>;
   loadMoreRuns: (botId: BotId, limit?: number) => Promise<BotRunPage | null>;
-  loadRunDetail: (runId: BotRunId) => Promise<BotRun | null>;
+  loadRunDetail: (
+    runId: BotRunId,
+    options?: { background?: boolean },
+  ) => Promise<BotRun | null>;
 
   saveBot: (input: BotSaveInput) => Promise<BotProfile>;
 
@@ -473,12 +565,15 @@ const initialStateData = () => ({
   runsById: {} as Record<BotRunId, BotRun | undefined>,
   runLoadingById: {} as Record<BotRunId, boolean>,
   runErrorById: {} as Record<BotRunId, BotActionError | null>,
+  runDetailRetryExhaustedById: {} as Record<BotRunId, boolean>,
+  manualDetailRefreshSeq: 0,
   memoryByBot: {} as Record<BotId, BotMemory | undefined>,
   memoryLoadingByBot: {} as Record<BotId, boolean>,
   memorySavingByBot: {} as Record<BotId, boolean>,
   memoryErrorByBot: {} as Record<BotId, BotActionError | null>,
   memoryDraftByBot: {} as Record<BotId, string | undefined>,
   memoryConflictByBot: {} as Record<BotId, boolean>,
+  memoryStaleByBot: {} as Record<BotId, boolean>,
   memoryDraftFromResultByBot: {} as Record<BotId, boolean>,
   draftsByBot: {} as Record<BotId, BotComposerDraft | undefined>,
   confirmingRunIds: {} as Record<BotRunId, boolean>,
@@ -606,6 +701,7 @@ export const useBotsStore = create<BotsState>((set, get) => {
   function fetchSummariesInternal(
     includeArchived: boolean,
     deduplicate: boolean,
+    skipDetailSync = false,
   ): Promise<BotSummary[]> {
     if (
       deduplicate &&
@@ -676,7 +772,48 @@ export const useBotsStore = create<BotsState>((set, get) => {
           });
 
           let nextRunsPagesByBot = state.runsPagesByBot;
+          let nextProfilesById = state.profilesById;
+          let nextMemoryStaleByBot = state.memoryStaleByBot;
+          let nextMemoryConflictByBot = state.memoryConflictByBot;
+
           for (const summary of reconciled) {
+            const cachedProfile = nextProfilesById[summary.id];
+            if (
+              cachedProfile &&
+              summary.revision >= cachedProfile.revision &&
+              cachedProfile.memoryRevision !== summary.memoryRevision
+            ) {
+              if (nextProfilesById === state.profilesById) {
+                nextProfilesById = { ...state.profilesById };
+              }
+              nextProfilesById[summary.id] = {
+                ...cachedProfile,
+                memoryRevision: summary.memoryRevision,
+              };
+            }
+
+            const cachedMem = state.memoryByBot[summary.id];
+            if (cachedMem) {
+              const isStale = cachedMem.revision !== summary.memoryRevision;
+              if (Boolean(nextMemoryStaleByBot[summary.id]) !== isStale) {
+                if (nextMemoryStaleByBot === state.memoryStaleByBot) {
+                  nextMemoryStaleByBot = { ...state.memoryStaleByBot };
+                }
+                nextMemoryStaleByBot[summary.id] = isStale;
+              }
+              if (isStale) {
+                const draft = state.memoryDraftByBot[summary.id];
+                const hasUnsavedDraft =
+                  draft !== undefined && draft !== cachedMem.markdown;
+                if (hasUnsavedDraft && !nextMemoryConflictByBot[summary.id]) {
+                  if (nextMemoryConflictByBot === state.memoryConflictByBot) {
+                    nextMemoryConflictByBot = { ...state.memoryConflictByBot };
+                  }
+                  nextMemoryConflictByBot[summary.id] = true;
+                }
+              }
+            }
+
             const cur = summary.currentRun;
             if (!cur) continue;
             const existingPage = nextRunsPagesByBot[summary.id];
@@ -697,13 +834,18 @@ export const useBotsStore = create<BotsState>((set, get) => {
 
           return {
             summaries: reconciled,
+            profilesById: nextProfilesById,
+            memoryStaleByBot: nextMemoryStaleByBot,
+            memoryConflictByBot: nextMemoryConflictByBot,
             runsPagesByBot: nextRunsPagesByBot,
             summariesReady: true,
             summariesLoading: false,
             summariesError: null,
           };
         });
-        void get().syncActiveAndStaleRunDetails();
+        if (!skipDetailSync) {
+          void get().syncActiveAndStaleRunDetails();
+        }
         return get().summaries;
       })
       .catch((error: unknown) => {
@@ -760,64 +902,18 @@ export const useBotsStore = create<BotsState>((set, get) => {
       return fetchSummariesInternal(targetInclude, true);
     },
 
-    refreshSummaries: (includeArchived) => {
+    refreshSummaries: (includeArchived, options) => {
       const targetInclude = includeArchived ?? get().includeArchived;
-      return fetchSummariesInternal(targetInclude, true);
+      return fetchSummariesInternal(
+        targetInclude,
+        true,
+        Boolean(options?.skipDetailSync),
+      );
     },
 
     syncActiveAndStaleRunDetails: async (context) => {
       const epoch = storeEpoch;
-      const state = get();
-      const selectedBotIds = new Set<BotId>();
-      if (state.selectedBotId) selectedBotIds.add(state.selectedBotId);
-      if (context?.selectedBotId) selectedBotIds.add(context.selectedBotId);
-
-      const targets = new Map<BotRunId, number>();
-      const currentRunByBot = new Map<BotId, BotRunSummary>();
-
-      for (const summary of state.summaries) {
-        const cur = summary.currentRun;
-        if (!cur) continue;
-        currentRunByBot.set(summary.id, cur);
-
-        const cached = state.runsById[cur.id];
-        if (cached) {
-          if (isCachedRunStale(cached, cur)) {
-            targets.set(cur.id, cur.revision);
-          }
-        } else if (selectedBotIds.has(summary.id)) {
-          targets.set(cur.id, cur.revision);
-        }
-      }
-
-      // Always pull terminal/latest detail for locally cached active runs, even
-      // when they have already left `summary.currentRun` or the user switched views.
-      for (const run of Object.values(state.runsById)) {
-        if (!run || !isBotRunActiveStatus(run.status)) continue;
-        const cur = currentRunByBot.get(run.botId);
-        if (!cur || cur.id !== run.id || !isBotRunActiveStatus(cur.status)) {
-          if (!targets.has(run.id)) {
-            targets.set(run.id, run.revision + 1);
-          }
-        } else if (isCachedRunStale(run, cur)) {
-          targets.set(run.id, cur.revision);
-        }
-      }
-
-      const selectedRunId = context?.selectedRunId ?? state.selectedRunId;
-      if (selectedRunId) {
-        const selectedRun = state.runsById[selectedRunId];
-        if (selectedRun && isBotRunActiveStatus(selectedRun.status)) {
-          const cur = currentRunByBot.get(selectedRun.botId);
-          if (
-            cur &&
-            cur.id === selectedRunId &&
-            isCachedRunStale(selectedRun, cur)
-          ) {
-            targets.set(selectedRunId, cur.revision);
-          }
-        }
-      }
+      const targets = collectStaleRunDetailTargets(get(), context);
 
       if (targets.size === 0) return;
 
@@ -829,7 +925,7 @@ export const useBotsStore = create<BotsState>((set, get) => {
           continue;
         }
         const fetchPromise = get()
-          .loadRunDetail(runId)
+          .loadRunDetail(runId, { background: true })
           .catch(() => null)
           .finally(() => {
             if (inflightSyncDetails.get(runId)?.promise === fetchPromise) {
@@ -845,6 +941,26 @@ export const useBotsStore = create<BotsState>((set, get) => {
 
       await Promise.allSettled(promises);
       if (epoch !== storeEpoch) return;
+    },
+
+    setStaleDetailRetryExhausted: (runIds) => {
+      set((state) => {
+        const next: Record<BotRunId, boolean> = {};
+        for (const id of runIds) {
+          next[id] = true;
+        }
+        const prevKeys = Object.keys(state.runDetailRetryExhaustedById).filter(
+          (id) => state.runDetailRetryExhaustedById[id],
+        );
+        const nextKeys = Object.keys(next);
+        if (
+          prevKeys.length === nextKeys.length &&
+          prevKeys.every((id) => next[id])
+        ) {
+          return {};
+        }
+        return { runDetailRetryExhaustedById: next };
+      });
     },
 
     selectBot: (botId) => {
@@ -897,13 +1013,58 @@ export const useBotsStore = create<BotsState>((set, get) => {
               },
             };
           }
+
+          let nextSummaries = state.summaries;
+          const summaryIdx = state.summaries.findIndex(
+            (item) => item.id === botId,
+          );
+          if (
+            summaryIdx >= 0 &&
+            profile.revision >= state.summaries[summaryIdx].revision &&
+            state.summaries[summaryIdx].memoryRevision !==
+              profile.memoryRevision
+          ) {
+            nextSummaries = state.summaries.slice();
+            nextSummaries[summaryIdx] = {
+              ...state.summaries[summaryIdx],
+              memoryRevision: profile.memoryRevision,
+            };
+          }
+
+          const cachedMem = state.memoryByBot[botId];
+          let nextMemoryStaleByBot = state.memoryStaleByBot;
+          let nextMemoryConflictByBot = state.memoryConflictByBot;
+          if (cachedMem) {
+            const isStale = cachedMem.revision !== profile.memoryRevision;
+            if (Boolean(state.memoryStaleByBot[botId]) !== isStale) {
+              nextMemoryStaleByBot = {
+                ...state.memoryStaleByBot,
+                [botId]: isStale,
+              };
+            }
+            if (isStale) {
+              const draft = state.memoryDraftByBot[botId];
+              const hasUnsavedDraft =
+                draft !== undefined && draft !== cachedMem.markdown;
+              if (hasUnsavedDraft && !state.memoryConflictByBot[botId]) {
+                nextMemoryConflictByBot = {
+                  ...state.memoryConflictByBot,
+                  [botId]: true,
+                };
+              }
+            }
+          }
+
           return {
+            summaries: nextSummaries,
             profilesById: { ...state.profilesById, [botId]: profile },
             profileLoadingById: {
               ...state.profileLoadingById,
               [botId]: false,
             },
             profileErrorById: { ...state.profileErrorById, [botId]: null },
+            memoryStaleByBot: nextMemoryStaleByBot,
+            memoryConflictByBot: nextMemoryConflictByBot,
           };
         });
         return get().profilesById[botId] ?? profile;
@@ -1010,15 +1171,30 @@ export const useBotsStore = create<BotsState>((set, get) => {
       return get().loadRuns(botId, false, limit);
     },
 
-    loadRunDetail: async (runId) => {
+    loadRunDetail: async (runId, options) => {
       const epoch = storeEpoch;
       const seq = (runDetailReqSeq.get(runId) ?? 0) + 1;
       runDetailReqSeq.set(runId, seq);
+      const isBackground = Boolean(options?.background);
 
-      set((state) => ({
-        runLoadingById: { ...state.runLoadingById, [runId]: true },
-        runErrorById: { ...state.runErrorById, [runId]: null },
-      }));
+      set((state) => {
+        if (isBackground) {
+          return {
+            runLoadingById: { ...state.runLoadingById, [runId]: true },
+          };
+        }
+        let nextExhausted = state.runDetailRetryExhaustedById;
+        if (nextExhausted[runId]) {
+          const { [runId]: _cleared, ...rest } = nextExhausted;
+          nextExhausted = rest;
+        }
+        return {
+          runLoadingById: { ...state.runLoadingById, [runId]: true },
+          runErrorById: { ...state.runErrorById, [runId]: null },
+          runDetailRetryExhaustedById: nextExhausted,
+          manualDetailRefreshSeq: state.manualDetailRefreshSeq + 1,
+        };
+      });
 
       try {
         const run = await client.botRunGet(runId);
@@ -1026,10 +1202,18 @@ export const useBotsStore = create<BotsState>((set, get) => {
           return null;
         }
         applyRunSnapshot(run, false);
-        set((state) => ({
-          runLoadingById: { ...state.runLoadingById, [runId]: false },
-          runErrorById: { ...state.runErrorById, [runId]: null },
-        }));
+        set((state) => {
+          let nextExhausted = state.runDetailRetryExhaustedById;
+          if (nextExhausted[runId]) {
+            const { [runId]: _cleared, ...rest } = nextExhausted;
+            nextExhausted = rest;
+          }
+          return {
+            runLoadingById: { ...state.runLoadingById, [runId]: false },
+            runErrorById: { ...state.runErrorById, [runId]: null },
+            runDetailRetryExhaustedById: nextExhausted,
+          };
+        });
         return get().runsById[runId] ?? run;
       } catch (error) {
         if (epoch === storeEpoch && runDetailReqSeq.get(runId) === seq) {
@@ -1103,29 +1287,79 @@ export const useBotsStore = create<BotsState>((set, get) => {
         }
 
         set((state) => {
+          const prevMemory = state.memoryByBot[botId];
           const existingDraft = state.memoryDraftByBot[botId];
+          const hasUnsavedDraft =
+            existingDraft !== undefined &&
+            prevMemory !== undefined &&
+            existingDraft !== prevMemory.markdown;
+          const externalChanged =
+            prevMemory !== undefined && prevMemory.revision !== memory.revision;
+
           let nextDraft: string;
+          let nextConflict = false;
           let fromResult = Boolean(state.memoryDraftFromResultByBot[botId]);
-          if (options?.preserveDraft && existingDraft !== undefined) {
+
+          if (options?.preserveDraft === false) {
+            if (pendingSnippet) {
+              nextDraft = appendMemoryExcerpt(memory.markdown, pendingSnippet);
+              fromResult = true;
+            } else {
+              nextDraft = memory.markdown;
+              fromResult = false;
+            }
+            nextConflict = false;
+          } else if (
+            options?.preserveDraft === true &&
+            existingDraft !== undefined
+          ) {
             nextDraft = pendingSnippet
               ? appendMemoryExcerpt(existingDraft, pendingSnippet)
               : existingDraft;
+            nextConflict = Boolean(state.memoryConflictByBot[botId]);
+          } else if (hasUnsavedDraft) {
+            // Strictly preserve unsaved user edits and surface external change notice.
+            nextDraft = pendingSnippet
+              ? appendMemoryExcerpt(existingDraft, pendingSnippet)
+              : existingDraft;
+            nextConflict =
+              externalChanged || Boolean(state.memoryConflictByBot[botId]);
           } else if (pendingSnippet) {
             nextDraft = appendMemoryExcerpt(memory.markdown, pendingSnippet);
             fromResult = true;
+            nextConflict = false;
           } else if (
             fromResult &&
             existingDraft !== undefined &&
             existingDraft !== memory.markdown
           ) {
             nextDraft = existingDraft;
+            nextConflict =
+              externalChanged || Boolean(state.memoryConflictByBot[botId]);
           } else {
             nextDraft = memory.markdown;
             fromResult = false;
+            nextConflict = false;
           }
 
           const cachedProfile = state.profilesById[botId];
+          const summaryIdx = state.summaries.findIndex(
+            (item) => item.id === botId,
+          );
+          let nextSummaries = state.summaries;
+          if (
+            summaryIdx >= 0 &&
+            state.summaries[summaryIdx].memoryRevision !== memory.revision
+          ) {
+            nextSummaries = state.summaries.slice();
+            nextSummaries[summaryIdx] = {
+              ...state.summaries[summaryIdx],
+              memoryRevision: memory.revision,
+            };
+          }
+
           return {
+            summaries: nextSummaries,
             memoryByBot: { ...state.memoryByBot, [botId]: memory },
             memoryLoadingByBot: {
               ...state.memoryLoadingByBot,
@@ -1135,9 +1369,11 @@ export const useBotsStore = create<BotsState>((set, get) => {
             memoryDraftByBot: { ...state.memoryDraftByBot, [botId]: nextDraft },
             memoryConflictByBot: {
               ...state.memoryConflictByBot,
-              [botId]: options?.preserveDraft
-                ? Boolean(state.memoryConflictByBot[botId])
-                : false,
+              [botId]: nextConflict,
+            },
+            memoryStaleByBot: {
+              ...state.memoryStaleByBot,
+              [botId]: false,
             },
             memoryDraftFromResultByBot: {
               ...state.memoryDraftFromResultByBot,
@@ -1257,7 +1493,22 @@ export const useBotsStore = create<BotsState>((set, get) => {
 
         set((state) => {
           const cachedProfile = state.profilesById[botId];
+          const summaryIdx = state.summaries.findIndex(
+            (item) => item.id === botId,
+          );
+          let nextSummaries = state.summaries;
+          if (
+            summaryIdx >= 0 &&
+            state.summaries[summaryIdx].memoryRevision !== saved.revision
+          ) {
+            nextSummaries = state.summaries.slice();
+            nextSummaries[summaryIdx] = {
+              ...state.summaries[summaryIdx],
+              memoryRevision: saved.revision,
+            };
+          }
           return {
+            summaries: nextSummaries,
             memoryByBot: { ...state.memoryByBot, [botId]: saved },
             memoryDraftByBot: {
               ...state.memoryDraftByBot,
@@ -1266,6 +1517,10 @@ export const useBotsStore = create<BotsState>((set, get) => {
             memorySavingByBot: { ...state.memorySavingByBot, [botId]: false },
             memoryConflictByBot: {
               ...state.memoryConflictByBot,
+              [botId]: false,
+            },
+            memoryStaleByBot: {
+              ...state.memoryStaleByBot,
               [botId]: false,
             },
             memoryErrorByBot: { ...state.memoryErrorByBot, [botId]: null },
@@ -1389,9 +1644,9 @@ export const useBotsStore = create<BotsState>((set, get) => {
         const expectedProfileRevision =
           profile?.revision ?? summary?.revision ?? 1;
         const expectedMemoryRevision =
-          get().memoryByBot[botId]?.revision ??
           profile?.memoryRevision ??
           summary?.memoryRevision ??
+          get().memoryByBot[botId]?.revision ??
           BOT_EMPTY_MEMORY_REVISION;
 
         const run = await client.botRunStart({
@@ -1770,6 +2025,52 @@ export function selectHasActiveBotRuns(state: BotsState): boolean {
       return true;
     }
   }
+  return false;
+}
+
+/**
+ * Pure selector returning Run IDs whose local detail cache lags behind or is missing
+ * relative to authoritative Bot summaries (imperative/sync use; returns a fresh array).
+ */
+export function selectStaleRunDetailIds(
+  state: BotsState,
+  context?: StaleRunDetailContext,
+): BotRunId[] {
+  return [...collectStaleRunDetailTargets(state, context).keys()];
+}
+
+/**
+ * Pure boolean selector returning whether a specific cached Run detail lags behind
+ * authoritative Bot summaries or paginated Run summaries.
+ */
+export function selectIsRunDetailStale(
+  state: BotsState,
+  runId: BotRunId,
+): boolean {
+  const cached = state.runsById[runId];
+  if (!cached) return false;
+
+  const summary = state.summaries.find((item) => item.id === cached.botId);
+  if (summary) {
+    const cur = summary.currentRun;
+    if (cur && cur.id === runId && isCachedRunStale(cached, cur)) {
+      return true;
+    }
+    if (
+      isBotRunActiveStatus(cached.status) &&
+      (!cur || cur.id !== runId || !isBotRunActiveStatus(cur.status))
+    ) {
+      return true;
+    }
+  }
+
+  const pageItem = state.runsPagesByBot[cached.botId]?.items.find(
+    (item) => item.id === runId,
+  );
+  if (pageItem && isCachedRunStale(cached, pageItem)) {
+    return true;
+  }
+
   return false;
 }
 
