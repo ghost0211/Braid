@@ -335,3 +335,60 @@
 - **合并与发版建议**：
   - **合入主干**：WP-169 / WP-170 / WP-171 具备合入条件（由合并者统一处理并更新 `docs/STATUS.md`）。
   - **正式对外发版前**：保持与 §9.6 / §10.6 一致，建议补跑 Windows 真机（重点验证 BUG-07 编译与 NTFS 硬链接/重解析点实测）及真实外部 CLI / 可选 OpenSSH 冒烟后再正式挂签发版。
+
+---
+
+## 12. 复审四轮前端边界修复验证（WP-172～WP-173）
+
+> **范围声明**：本节记录对 Astra 第四轮复审（基线 `d42e794`，覆盖 4 项前端边界缺陷 **P2-05**、**P2-06**、**P2-07**、**P2-08**）在连续完成 WP-172 与 WP-173 修复后的复现补丁全量回放（第四轮 `AUDIT172` 4/4 + 第三轮 `AUDIT169` 5/5）、永久自动化回归固化、Bots Playwright E2E（12/12）与全仓门禁复验结果。仍严格区分 **(A) Mock 浏览器 E2E 与前端单测（`mockApi` / `pnpm dev:web` / Vitest）**、**(B) 真实 Rust 离线内核 + SQLite `0009` + 真实磁盘 `MEMORY.md` + 临时 Git 仓库集成测试** 与 **(C) 未实测真机范围**。复审复现补丁 `/tmp/braid-review-d42e794/{repro.patch,old.patch}` 仅作只读核验后即刻回滚，未合入仓库。
+
+### 12.1 第四轮复审修复复验基线与环境
+
+| 项 | 值 |
+|---|---|
+| 修复与验收工作包 | WP-172（`wp/172-memory-draft-guard` `ece746d`，修复 P2-05 / P2-06）+ WP-173（`wp/173-sync-isolation-regression`，修复 P2-07 / P2-08 并汇总四轮回归验证） |
+| 复审基线 SHA | `d42e794`（`main`） |
+| 复验日期 | 2026-12-29 |
+| 操作系统与工具链 | Linux `x86_64` · `rustc 1.98.0` / `node v22.23.2` / `pnpm 10.27.0` / `git 2.43.0` |
+| 构建缓存配置 | `CARGO_TARGET_DIR=/tmp/braid-bots-target`、`CARGO_PROFILE_DEV_DEBUG=0`、`CARGO_INCREMENTAL=0`、`CARGO_BUILD_JOBS=6`（worktree 内零独立 `target/` 目录） |
+| 契约版本 | `v1.67`（未发生任何契约或 Rust 代码变更） |
+
+### 12.2 Astra 第四轮复审 4 项前端缺陷逐条复验对照表（P2-05 ～ P2-08）
+
+| 缺陷编号 | 级别 | 归属修复包 | 第四轮复审复现问题（对照 `/tmp/braid-review-d42e794/repro.patch`） | 修复后复验结果 | 永久自动化回归测试名（Vitest） | 复现补丁验证证据 |
+|---|---|---|---|---|---|---|
+| **P2-05** | P2 | WP-172 | 首次打开记忆页时 `botMemoryGet` 失败一次；编辑器仍允许输入，切到聊天再切回记忆页后成功读回的 `initial memory v1` 静默替换刚输入的草稿 | **通过（UI + Store 双防线）**：`BotMemoryTab` 在 `!memory` 时禁用 `<Textarea>`、保存与清空按钮并在错误横幅提供「重试加载记忆」；Store 层 `loadMemory` 纵深防线保留无基准版本的非空草稿，非空磁盘时转冲突预览二选一、空磁盘时平滑对齐版本并允许保存 | `bots.test.tsx` → `WP-172 P2-05 (UI): disables editor, save, and clear on first memory read failure and recovers cleanly via inline retry (zh-CN & en)`、`WP-172 P2-05 (Store defense-in-depth): preserves baseless draft on first successful loadMemory, flagging conflict on non-empty disk and allowing clean save on empty disk` | `AUDIT172 preserves text entered after first memory read failed` 通过 |
+| **P2-06** | P2 | WP-172 | 编辑 V1 时外部更新为 V2，普通保存触发 `memoryConflict`；点击页头「重新加载」绕过冲突面板二选一，直接用 V2 替换草稿并清除冲突标记 | **通过**：统一页头「重新加载」、陈旧横幅「重新加载」、冲突面板加载与首次失败重试均走 `loadMemory(profile.id, { preserveDraft: true })`；有未保存或冲突草稿时完整保留草稿并立即可见 V2 预览及显式「采用最新版本替换草稿 / 保留当前草稿并覆盖保存」按钮；无未保存更改且无冲突时仍平滑加载无误冲突 | `bots.test.tsx` → `WP-172 P2-06 (Conflict header reload): clicking header Reload during memoryConflict preserves draft, keeps conflict active, and opens V2 preview with explicit Adopt/Overwrite controls`、`WP-172 P2-06 (Unsaved non-conflict & unmodified reload): header and stale Reload preserve unsaved draft into conflict preview on external V2, and cleanly load external updates when unmodified` | `AUDIT172 header reload should not discard conflicted draft` 通过（日志 `after header reload 直接保存碰撞本地草稿 conflict true`） |
+| **P2-07** | P2 | WP-173 | 直接深链接打开 Bot A 的委托 `runA` 并令 `botRunGet(runA)` 持续失败；`runA` 耗尽重试后，Bot B 从 `planning` 演进至 `awaitingPlan` 刷新 `runsById`，`BotsView.tsx` 深链接 `useEffect` 重跑并调用手动 `loadRunDetail(runA)`，重启全部重试预算（请求数 `4 → 7`） | **通过**：`BotsView.tsx` 移除对整张 `runsById` 映射的订阅，将深链接 `useEffect` 依赖收窄为 `[effectiveRunId, loadRunDetail]`，内部按需读取 `useBotsStore.getState()` 检查 `runsById / runLoadingById / runDetailRetryExhaustedById` 并统一以 `{ background: true }` 发起预加载，绝不误递增 `manualDetailRefreshSeq`；同时为 `BotChatTab.tsx` 与 `BotRunsTab.tsx` 自动详情加载副作用补充 `runDetailRetryExhaustedById` 守卫；显式点击「重试刷新详情」仍可手动恢复 | `bots.test.tsx` → `WP-173 P2-07: deep-linked exhausted Run makes 0 extra botRunGet calls when another Bot updates runsById, while explicit user Retry still recovers` | `AUDIT172 deep link should not restart exhausted retries on another run update` 通过（日志 `A calls before/after B transition 4 4 exhausted true`） |
+| **P2-08** | P2 | WP-173 | Bot A 与 Bot B 同轮进入 `review`；`botRunGet(runA)` 无限挂起、`botRunGet(runB)` 首次瞬态失败；因 `runSummaryRefresh` 与 `runDetailRetry` 共享跨委托 `Promise.allSettled` 及全局 `inSummaryRefresh` / `inDetailRetry` 锁，60 秒后 B 仍停在 `executing` 且轮询与重试计时器全停 | **通过**：`sync.ts` 彻底解耦摘要刷新（`activeSummaryRefreshes` 仅覆盖 `botList`）与每委托独立 `launchBackgroundDetailFetch()`；移除全局 `inDetailRetry` 锁与跨委托共享等待，改为按 `runId` 令牌化在途表（`inflightDetailFetchRuns` / `inflightDetailRetryRuns`）与独立 `runDetailRetryForRun()`；单委托挂起不影响无关委托的轮询、并发/交错重试恢复与 `reconcileBrokerIfNeeded()`；`stores/bots.ts` 手动 `loadRunDetail` 清理旧 `inflightSyncDetails` 条目，`dispose()` 后滞后落定零计时器泄漏 | `sync.test.ts` → `WP-173 P2-08 (Poll isolation): hanging botRunGet for Run A does not block Run B retry recovery or active polling for Bot C`、`WP-173 P2-08 (Retry isolation): hanging botRunGet during concurrent and staggered detail retries never blocks unrelated Runs' backoff or recovery`、`WP-173 P2-08 (Dispose & manual supersede): late-settling hanging botRunGet after dispose leaks zero timers and manual loadRunDetail supersedes hung background fetch` | `AUDIT172 one pending request should not delay retry of an unrelated run` 通过（日志 `stalled A after 60s: B calls 2 summary review detail review poll false retry false`） |
+
+### 12.3 第四轮复审复验全量命令与门禁实测数据
+
+| # | 验证层级 | 执行命令 | 结果 | 通过 / 失败 / 跳过 | 耗时 / 备注 |
+|---|---|---|---|---|---|
+| 1 | 第四轮复现补丁回放（临时应用后干净回滚） | `repro.patch` → `vitest run src/features/bots/bots.test.tsx src/features/bot-shell/sync.test.ts -t AUDIT172 --silent=false` | 通过 | `4 / 0 / 31` | 1.47s；全部 4 项 `AUDIT172`（P2-05 / P2-06 / P2-07 / P2-08）100% 通过，验证后 `git checkout` 干净还原无残留 |
+| 2 | 第三轮原始回归补丁回放（临时应用后干净回滚） | `old.patch` → `vitest run src/features/bots/bots.test.tsx src/features/bot-shell/sync.test.ts -t AUDIT169 --silent=false` | 通过 | `5 / 0 / 30` | 1.44s；全部 5 项 `AUDIT169`（P1-04 / P2-03 / P2-04）100% 通过，验证后 `git checkout` 干净还原无残留 |
+| 3 | 定向 Bots 永久回归套件 | `(cd apps/desktop && pnpm exec vitest run src/features/bots/bots.test.tsx src/features/bot-shell/sync.test.ts src/stores/bots.test.ts)` | 通过 | `3 文件 47 / 0 / 0` | 5.67s（`bots.test.tsx` `20/20`、`sync.test.ts` `15/15`、`stores/bots.test.ts` `12/12`） |
+| 4 | Mock 浏览器 E2E（Chromium） | `BRAID_E2E_PORT=1588 pnpm e2e bots` | 通过 | `12 / 0 / 0` | `3.1m`；0 console errors、0 page errors、全视口零横向溢出、退出后零残留 `vite`/`playwright`/`chromium` 进程 |
+| 5 | 全仓门禁：`pnpm lint` | `biome ci .` | 通过 | `450` 文件 `0 errors`（1 条既有 `reef-surface.ts:8` warning） | `316ms` |
+| 6 | 全仓门禁：`pnpm typecheck` | `pnpm -r run typecheck` | 通过 | `@braid/protocol-ts` (`82ms`) + `@braid/desktop` (`1.2s`) | 0 错误 |
+| 7 | 全仓门禁：`pnpm test` | `pnpm --filter @braid/desktop test` | 通过 | `97 文件 845 / 0 / 0` | `50.58s`（较 WP-171 的 837 项净增 8 项永久回归：WP-172 4 项 + WP-173 4 项） |
+| 8 | 全仓门禁：`check:types` | `pnpm --filter @braid/protocol-ts check:types` | 通过 | `Protocol TypeScript bindings are up to date.` | Rust ↔ TS 契约 100% 同步 |
+| 9 | 全仓门禁：`cargo fmt` & `cargo clippy` | `cargo fmt --all --check && cargo clippy --workspace --all-targets -- -D warnings` | 通过 | 0 差异 / 0 警告 | 全工作区 target 无告警 |
+| 10 | 全仓门禁：`cargo test --workspace` | `cargo test --workspace` | 通过 | `77 套件 870 / 0 / 26` | 离线核心、Tauri 13 条冻结命令、网关回归零退化；26 项 `#[ignore]` 为真机 CLI/SSH/压测/Shell 用例 |
+| 11 | 全仓门禁：`pnpm build --debug` | `pnpm build --debug` | 通过 | 产物 `/tmp/braid-bots-target/debug/braid-desktop` | 前端 `1.92s` + Tauri Rust `27.44s`；`pnpm check` 总耗时 `3m30s`，退出码 `0` |
+
+### 12.4 未验证真机范围声明（继续诚实保留）
+
+本轮复审修复与 WP-172～WP-173 全量回归验证仍运行在 Linux `x86_64` 离线测试环境，以下真机范围**仍属未实测范围**，正式发版前须继续诚实披露并按需补验：
+1. **Windows 真机环境（重点：BUG-07）**：未在真实 Windows 10/11 主机上编译 `#[cfg(windows)]` 路径的 `GetFileInformationByHandle` 调用或实测 NTFS 硬链接（`mklink /H`）与重解析点/目录联接（`mklink /J` / `mklink /D`）拦截、Tauri 桌面壳启动与路径兼容。
+2. **真实已登录外部 CLI Agent**：未在真实账号下运行 `agy`、`codex`、`claude`、`opencode`、`pi` 等外部 CLI 进程（`cargo test --workspace` 中 26 项 `#[ignore]` 用例保持跳过）。
+3. **真实远端 OpenSSH 主机**：未连接真实远端 SSH 服务器实测网络中断、远端孤儿进程核查与 `bot_run_reconcile` 人工确认。
+4. **macOS 真机与真实桌面 Tauri WebView 图形界面**：`pnpm e2e bots` 运行于 Chromium + `mockApi`（`pnpm dev:web`），尚未在真机图形窗口内完成真实 WebView ↔ Tauri IPC 人工点测。
+
+### 12.5 第四轮复审修复轮最终判定
+
+- **Astra 第四轮复审 4 项前端缺陷闭环状态**：P2-05、P2-06（WP-172）与 P2-07、P2-08（WP-173）均已通过复现补丁回放（`AUDIT172` 4/4 + `AUDIT169` 5/5）、永久 Vitest 回归（97 文件 845/845）、Playwright E2E（12/12）与全仓 `pnpm check`（含 Rust 870/870 + Debug 构建）验证闭合，未发现修复遗漏或新增回归。
+- **合并与发版建议**：
+  - **合入主干**：WP-172 / WP-173 具备合入条件（由合并者统一处理并更新 `docs/STATUS.md`）。
+  - **正式对外发版前**：保持与 §9.6 / §10.6 / §11.6 一致，建议补跑 Windows 真机（重点验证 BUG-07 编译与 NTFS 硬链接/重解析点实测）及真实外部 CLI / 可选 OpenSSH 冒烟后再正式挂签发版。

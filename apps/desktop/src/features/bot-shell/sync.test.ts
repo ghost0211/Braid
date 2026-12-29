@@ -1268,4 +1268,411 @@ describe("BotShellSyncController anti-leak, coalescing, sleep/wake & error backo
 
     controller.dispose();
   });
+
+  test("WP-173 P2-08 (Poll isolation): hanging botRunGet for Run A does not block Run B retry recovery or active polling for Bot C", async () => {
+    const mockApi = createMockApi({
+      bots: {
+        seedDefault: false,
+        asyncTransitionDelayMs: null,
+        emitAsyncTaskEvents: false,
+      },
+    });
+    const saveBot = (name: string) =>
+      mockApi.botSave({
+        id: null,
+        expectedRevision: null,
+        name,
+        avatar: "bot",
+        purpose: `Verify hanging request isolation for ${name}`,
+        rules: "",
+        workspaceId: "ws-braid",
+        coordinator: { key: "coordinator", provider: "agy" },
+        workers: [{ key: "reviewer", provider: "codex" }],
+        limits: {
+          maxWorkers: 2,
+          maxParallel: 1,
+          timeoutMinutes: 15,
+          dailySteps: 20,
+          dailyTokens: null,
+        },
+        enabled: true,
+        archived: false,
+      });
+
+    const botA = await saveBot("Hanging Bot A");
+    const botB = await saveBot("Recovering Bot B");
+    const botC = await saveBot("Active Polling Bot C");
+
+    useBotsStore.getState().setApi(mockApi);
+    const controller = createBotShellSyncController({
+      client: mockApi,
+      pollIntervalMs: BOT_ACTIVE_POLL_INTERVAL_MS,
+    });
+    controller.start();
+    await vi.advanceTimersByTimeAsync(0);
+
+    const runA = await useBotsStore
+      .getState()
+      .startRun(
+        botA.id,
+        "plan",
+        "[mock:async-plan] [mock:async-exec] [mock:silent-async] Hanging A",
+      );
+    const runB = await useBotsStore
+      .getState()
+      .startRun(
+        botB.id,
+        "plan",
+        "[mock:async-plan] [mock:async-exec] [mock:silent-async] Transient B",
+      );
+    const runC = await useBotsStore
+      .getState()
+      .startRun(
+        botC.id,
+        "plan",
+        "[mock:async-plan] [mock:silent-async] Active C",
+      );
+    await vi.advanceTimersByTimeAsync(0);
+
+    for (const run of [runA, runB]) {
+      expect(mockApi.advanceAsyncTransitions(run.id)).toBe(1);
+      const awaiting = await useBotsStore.getState().loadRunDetail(run.id);
+      if (!awaiting?.plan) throw new Error("expected plan");
+      await useBotsStore.getState().confirmPlan(
+        run.id,
+        awaiting.revision,
+        awaiting.plan.items.map(({ id, title, targetKey, prompt }) => ({
+          id,
+          title,
+          targetKey,
+          prompt,
+        })),
+      );
+    }
+    await vi.advanceTimersByTimeAsync(0);
+
+    let unblockA!: () => void;
+    const stalledA = new Promise<void>((resolve) => {
+      unblockA = resolve;
+    });
+    const origGet = mockApi.botRunGet.bind(mockApi);
+    let aCalls = 0;
+    let bCalls = 0;
+    vi.spyOn(mockApi, "botRunGet").mockImplementation(async (id) => {
+      if (id === runA.id) {
+        aCalls += 1;
+        await stalledA;
+      }
+      if (id === runB.id && ++bCalls === 1) {
+        throw new Error("one transient failure B");
+      }
+      return origGet(id);
+    });
+
+    try {
+      // Both A and B enter review on the same poll while C remains planning.
+      expect(mockApi.advanceAsyncTransitions(runA.id)).toBe(1);
+      expect(mockApi.advanceAsyncTransitions(runB.id)).toBe(1);
+
+      // Poll fires at +3s: A hangs, B fails once and arms its +1s retry timer,
+      // and active polling remains armed for C.
+      await vi.advanceTimersByTimeAsync(BOT_ACTIVE_POLL_INTERVAL_MS);
+      expect(aCalls).toBe(1);
+      expect(bCalls).toBe(1);
+      expect(controller.getDebugState().hasPollTimer).toBe(true);
+      expect(controller.getDebugState().hasDetailRetryTimer).toBe(true);
+
+      // +1s later: B retries independently and recovers to review!
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(bCalls).toBe(2);
+      expect(useBotsStore.getState().runsById[runB.id]?.status).toBe("review");
+      expect(controller.getDebugState().hasDetailRetryTimer).toBe(false);
+
+      // While A stays hung across further polls, C transitions planning -> awaitingPlan
+      // and syncs cleanly without duplicating botRunGet(runA).
+      expect(mockApi.advanceAsyncTransitions(runC.id)).toBe(1);
+      await vi.advanceTimersByTimeAsync(BOT_ACTIVE_POLL_INTERVAL_MS * 2);
+      expect(useBotsStore.getState().runsById[runC.id]?.status).toBe(
+        "awaitingPlan",
+      );
+      expect(aCalls).toBe(1);
+
+      // When A finally unblocks, it settles cleanly too.
+      unblockA();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(useBotsStore.getState().runsById[runA.id]?.status).toBe("review");
+    } finally {
+      unblockA();
+      controller.dispose();
+      await vi.advanceTimersByTimeAsync(0);
+    }
+  });
+
+  test("WP-173 P2-08 (Retry isolation): hanging botRunGet during concurrent and staggered detail retries never blocks unrelated Runs' backoff or recovery", async () => {
+    const mockApi = createMockApi({
+      bots: {
+        seedDefault: false,
+        asyncTransitionDelayMs: null,
+        emitAsyncTaskEvents: false,
+      },
+    });
+    const saveBot = (name: string) =>
+      mockApi.botSave({
+        id: null,
+        expectedRevision: null,
+        name,
+        avatar: "bot",
+        purpose: `Verify retry tick isolation for ${name}`,
+        rules: "",
+        workspaceId: "ws-braid",
+        coordinator: { key: "coordinator", provider: "agy" },
+        workers: [{ key: "reviewer", provider: "codex" }],
+        limits: {
+          maxWorkers: 2,
+          maxParallel: 1,
+          timeoutMinutes: 15,
+          dailySteps: 20,
+          dailyTokens: null,
+        },
+        enabled: true,
+        archived: false,
+      });
+
+    const botA = await saveBot("Retry Hang Bot A");
+    const botB = await saveBot("Retry Recover Bot B");
+    const botC = await saveBot("Staggered Retry Bot C");
+
+    useBotsStore.getState().setApi(mockApi);
+    const controller = createBotShellSyncController({
+      client: mockApi,
+      pollIntervalMs: BOT_ACTIVE_POLL_INTERVAL_MS,
+    });
+    controller.start();
+    await vi.advanceTimersByTimeAsync(0);
+
+    const runA = await useBotsStore
+      .getState()
+      .startRun(
+        botA.id,
+        "plan",
+        "[mock:async-plan] [mock:async-exec] [mock:silent-async] Retry Hang A",
+      );
+    const runB = await useBotsStore
+      .getState()
+      .startRun(
+        botB.id,
+        "plan",
+        "[mock:async-plan] [mock:async-exec] [mock:silent-async] Retry Recover B",
+      );
+    const runC = await useBotsStore
+      .getState()
+      .startRun(
+        botC.id,
+        "plan",
+        "[mock:async-plan] [mock:async-exec] [mock:silent-async] Staggered C",
+      );
+    await vi.advanceTimersByTimeAsync(0);
+
+    for (const run of [runA, runB, runC]) {
+      expect(mockApi.advanceAsyncTransitions(run.id)).toBe(1);
+      const awaiting = await useBotsStore.getState().loadRunDetail(run.id);
+      if (!awaiting?.plan) throw new Error("expected plan");
+      await useBotsStore.getState().confirmPlan(
+        run.id,
+        awaiting.revision,
+        awaiting.plan.items.map(({ id, title, targetKey, prompt }) => ({
+          id,
+          title,
+          targetKey,
+          prompt,
+        })),
+      );
+    }
+    await vi.advanceTimersByTimeAsync(0);
+
+    let unblockRetryA!: () => void;
+    const stalledRetryA = new Promise<void>((resolve) => {
+      unblockRetryA = resolve;
+    });
+    const origGet = mockApi.botRunGet.bind(mockApi);
+    let aCalls = 0;
+    let bCalls = 0;
+    let cCalls = 0;
+
+    vi.spyOn(mockApi, "botRunGet").mockImplementation(async (id) => {
+      if (id === runA.id) {
+        aCalls += 1;
+        // Initial poll fails; retry #1 hangs indefinitely!
+        if (aCalls === 1) throw new Error("initial failure A");
+        await stalledRetryA;
+      }
+      if (id === runB.id) {
+        bCalls += 1;
+        // Initial poll & retry #1 fail; retry #2 succeeds!
+        if (bCalls <= 2) throw new Error(`transient failure B #${bCalls}`);
+      }
+      if (id === runC.id) {
+        cCalls += 1;
+        // Initial poll fails; retry #1 succeeds!
+        if (cCalls === 1) throw new Error("initial failure C");
+      }
+      return origGet(id);
+    });
+
+    try {
+      // Transition A and B together first; C remains executing for one more poll so
+      // C enters backoff on a staggered schedule.
+      expect(mockApi.advanceAsyncTransitions(runA.id)).toBe(1);
+      expect(mockApi.advanceAsyncTransitions(runB.id)).toBe(1);
+      await vi.advanceTimersByTimeAsync(BOT_ACTIVE_POLL_INTERVAL_MS);
+      expect(aCalls).toBe(1);
+      expect(bCalls).toBe(1);
+
+      // +1s: concurrent retry tick fires for BOTH A (hangs!) and B (fails #2 -> next at +2s).
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(aCalls).toBe(2);
+      expect(bCalls).toBe(2);
+      expect(controller.getDebugState().detailRetryAttemptsByRun[runB.id]).toBe(
+        1,
+      );
+      expect(controller.getDebugState().hasDetailRetryTimer).toBe(true);
+
+      // +2s: B's retry #2 fires and recovers cleanly even though A is STILL hung inside retry #1!
+      await vi.advanceTimersByTimeAsync(2_000);
+      expect(bCalls).toBe(3);
+      expect(useBotsStore.getState().runsById[runB.id]?.status).toBe("review");
+
+      // Now C finishes on backend and fails initial fetch; C's staggered +1s retry still
+      // fires on schedule and recovers while A remains hung!
+      expect(mockApi.advanceAsyncTransitions(runC.id)).toBe(1);
+      await vi.advanceTimersByTimeAsync(BOT_ACTIVE_POLL_INTERVAL_MS);
+      expect(cCalls).toBe(1);
+      expect(controller.getDebugState().hasDetailRetryTimer).toBe(true);
+
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(cCalls).toBe(2);
+      expect(useBotsStore.getState().runsById[runC.id]?.status).toBe("review");
+      expect(controller.getDebugState().hasPollTimer).toBe(false);
+      expect(controller.getDebugState().hasDetailRetryTimer).toBe(false);
+    } finally {
+      unblockRetryA();
+      controller.dispose();
+      await vi.advanceTimersByTimeAsync(0);
+    }
+  });
+
+  test("WP-173 P2-08 (Dispose & manual supersede): late-settling hanging botRunGet after dispose leaks zero timers and manual loadRunDetail supersedes hung background fetch", async () => {
+    const mockApi = createMockApi({
+      bots: {
+        seedDefault: false,
+        asyncTransitionDelayMs: null,
+        emitAsyncTaskEvents: false,
+      },
+    });
+    const bot = await mockApi.botSave({
+      id: null,
+      expectedRevision: null,
+      name: "Dispose Safety Bot",
+      avatar: "bot",
+      purpose: "Verify late-settling hanging detail requests are harmless",
+      rules: "",
+      workspaceId: "ws-braid",
+      coordinator: { key: "coordinator", provider: "agy" },
+      workers: [{ key: "reviewer", provider: "codex" }],
+      limits: {
+        maxWorkers: 2,
+        maxParallel: 1,
+        timeoutMinutes: 15,
+        dailySteps: 20,
+        dailyTokens: null,
+      },
+      enabled: true,
+      archived: false,
+    });
+
+    useBotsStore.getState().setApi(mockApi);
+    const controller = createBotShellSyncController({
+      client: mockApi,
+      pollIntervalMs: BOT_ACTIVE_POLL_INTERVAL_MS,
+    });
+    controller.start();
+    await vi.advanceTimersByTimeAsync(0);
+
+    const run = await useBotsStore
+      .getState()
+      .startRun(
+        bot.id,
+        "plan",
+        "[mock:async-plan] [mock:async-exec] [mock:silent-async] Late settle",
+      );
+    await vi.advanceTimersByTimeAsync(0);
+
+    let unblockFirst!: () => void;
+    const hungFirst = new Promise<void>((resolve) => {
+      unblockFirst = resolve;
+    });
+    const origGet = mockApi.botRunGet.bind(mockApi);
+    let getCalls = 0;
+    vi.spyOn(mockApi, "botRunGet").mockImplementation(async (id) => {
+      if (id === run.id && ++getCalls === 1) {
+        await hungFirst;
+        throw new Error("late failure from superseded hung fetch");
+      }
+      return origGet(id);
+    });
+
+    // 1. Background poll starts a hanging fetch, then user triggers manual loadRunDetail.
+    expect(mockApi.advanceAsyncTransitions(run.id)).toBe(1);
+    await vi.advanceTimersByTimeAsync(BOT_ACTIVE_POLL_INTERVAL_MS);
+    expect(getCalls).toBe(1);
+
+    const manual = await useBotsStore.getState().loadRunDetail(run.id);
+    expect(manual?.status).toBe("awaitingPlan");
+    expect(useBotsStore.getState().runsById[run.id]?.status).toBe(
+      "awaitingPlan",
+    );
+
+    // Late rejection from hung fetch #1 must NOT corrupt error state or re-arm retry timers.
+    unblockFirst();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(useBotsStore.getState().runErrorById[run.id]).toBeNull();
+    expect(controller.getDebugState().hasDetailRetryTimer).toBe(false);
+
+    // 2. Dispose while another hanging fetch is pending, then resolve it -> zero leaked timers!
+    await useBotsStore.getState().confirmPlan(
+      run.id,
+      manual?.revision as number,
+      (manual?.plan?.items ?? []).map(({ id, title, targetKey, prompt }) => ({
+        id,
+        title,
+        targetKey,
+        prompt,
+      })),
+    );
+    await vi.advanceTimersByTimeAsync(0);
+
+    let unblockSecond!: () => void;
+    const hungSecond = new Promise<void>((resolve) => {
+      unblockSecond = resolve;
+    });
+    vi.mocked(mockApi.botRunGet).mockImplementation(async (id) => {
+      if (id === run.id) {
+        await hungSecond;
+        throw new Error("late error after dispose");
+      }
+      return origGet(id);
+    });
+
+    expect(mockApi.advanceAsyncTransitions(run.id)).toBe(1);
+    await vi.advanceTimersByTimeAsync(BOT_ACTIVE_POLL_INTERVAL_MS);
+
+    controller.dispose();
+    unblockSecond();
+    await vi.advanceTimersByTimeAsync(30_000);
+
+    expect(controller.getDebugState().disposed).toBe(true);
+    expect(controller.getDebugState().hasPollTimer).toBe(false);
+    expect(controller.getDebugState().hasCoalesceTimer).toBe(false);
+    expect(controller.getDebugState().hasDetailRetryTimer).toBe(false);
+  });
 });

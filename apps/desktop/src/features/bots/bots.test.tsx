@@ -2903,4 +2903,168 @@ describe("WP-157 BotsView workspace, workflows, edge states, i18n, and accessibi
       "unsaved local draft on v3",
     );
   });
+
+  test("WP-173 P2-07: deep-linked exhausted Run makes 0 extra botRunGet calls when another Bot updates runsById, while explicit user Retry still recovers", async () => {
+    const mock = createMockApi({
+      bots: {
+        seedDefault: false,
+        asyncTransitionDelayMs: null,
+        emitAsyncTaskEvents: false,
+      },
+    });
+    const workspaces = await mock.workspaceList();
+    const providers = await mock.providerList();
+    const botA = await mock.botSave({
+      id: null,
+      expectedRevision: null,
+      name: "Deep-Link Exhausted Bot A",
+      avatar: "bot",
+      purpose: "Do not restart exhausted retries when Bot B updates runsById",
+      rules: "",
+      workspaceId: "ws-braid",
+      coordinator: { key: "coordinator", provider: "agy" },
+      workers: [{ key: "reviewer", provider: "codex" }],
+      limits: {
+        maxWorkers: 2,
+        maxParallel: 1,
+        timeoutMinutes: 15,
+        dailySteps: 20,
+        dailyTokens: null,
+      },
+      enabled: true,
+      archived: false,
+    });
+    const botB = await mock.botSave({
+      id: null,
+      expectedRevision: null,
+      name: "Updating Companion Bot B",
+      avatar: "bot",
+      purpose: "Transition planning -> awaitingPlan while Bot A is deep-linked",
+      rules: "",
+      workspaceId: "ws-braid",
+      coordinator: { key: "coordinator", provider: "agy" },
+      workers: [{ key: "reviewer", provider: "codex" }],
+      limits: {
+        maxWorkers: 2,
+        maxParallel: 1,
+        timeoutMinutes: 15,
+        dailySteps: 20,
+        dailyTokens: null,
+      },
+      enabled: true,
+      archived: false,
+    });
+
+    useWorkspacesStore.setState({ workspaces });
+    useProvidersStore.setState({ providers });
+    useBotsStore.getState().setApi(mock);
+
+    const runA = await mock.botRunStart({
+      botId: botA.id,
+      requestId: "wp173-deep-link-a",
+      mode: "answer",
+      goal: "Deep-linked completed run A",
+      expectedProfileRevision: botA.revision,
+      expectedMemoryRevision: botA.memoryRevision,
+    });
+    const runB = await useBotsStore
+      .getState()
+      .startRun(
+        botB.id,
+        "plan",
+        "[mock:async-plan] [mock:silent-async] Companion B transition",
+      );
+
+    const origGet = mock.botRunGet.bind(mock);
+    let failRunA = true;
+    const runGetSpy = vi
+      .spyOn(mock, "botRunGet")
+      .mockImplementation(async (id) => {
+        if (id === runA.id && failRunA) {
+          throw new Error("persistent ipc outage A");
+        }
+        return origGet(id);
+      });
+
+    useUiStore.setState({
+      view: "bots",
+      selectedBotId: botA.id,
+      selectedBotRunId: runA.id,
+    });
+
+    const controller = createBotShellSyncController({
+      client: mock,
+      pollIntervalMs: 50,
+      detailRetryBaseDelayMs: 20,
+      maxDetailRetries: 2,
+    });
+    controller.start();
+
+    try {
+      render(
+        <MountedBotsWorkspace
+          initialBotId={botA.id}
+          initialRunId={runA.id}
+          workspaces={workspaces}
+          providers={providers}
+          onOpenTask={() => undefined}
+        />,
+      );
+
+      await waitFor(() => {
+        expect(
+          useBotsStore.getState().runDetailRetryExhaustedById[runA.id],
+        ).toBe(true);
+      });
+
+      const callsForA = () =>
+        runGetSpy.mock.calls.filter((call) => call[0] === runA.id).length;
+      const callsBeforeBTransition = callsForA();
+      const manualSeqBefore = useBotsStore.getState().manualDetailRefreshSeq;
+
+      // Bot B transitions planning -> awaitingPlan, mutating runsById!
+      act(() => {
+        expect(mock.advanceAsyncTransitions(runB.id)).toBe(1);
+      });
+      await waitFor(() => {
+        expect(useBotsStore.getState().runsById[runB.id]?.status).toBe(
+          "awaitingPlan",
+        );
+      });
+
+      // Wait across multiple polling ticks: Bot A MUST NOT restart retries or bump manualDetailRefreshSeq!
+      await new Promise((resolve) => setTimeout(resolve, 180));
+      expect(callsForA()).toBe(callsBeforeBTransition);
+      expect(useBotsStore.getState().manualDetailRefreshSeq).toBe(
+        manualSeqBefore,
+      );
+      expect(useBotsStore.getState().runDetailRetryExhaustedById[runA.id]).toBe(
+        true,
+      );
+
+      // Explicit user click on "重试刷新详情" MUST still trigger a fresh load and recover!
+      const banner = await screen.findByTestId("bot-run-stale-detail-banner");
+      const retryBtn = within(banner).getByRole("button", {
+        name: "重试刷新详情",
+      });
+
+      failRunA = false;
+      fireEvent.click(retryBtn);
+
+      await waitFor(() => {
+        expect(useBotsStore.getState().runsById[runA.id]?.status).toBe(
+          "review",
+        );
+        expect(
+          useBotsStore.getState().runDetailRetryExhaustedById[runA.id],
+        ).toBeUndefined();
+      });
+      expect(useBotsStore.getState().manualDetailRefreshSeq).toBe(
+        manualSeqBefore + 1,
+      );
+      expect(screen.queryByTestId("bot-run-stale-detail-banner")).toBeNull();
+    } finally {
+      controller.dispose();
+    }
+  });
 });

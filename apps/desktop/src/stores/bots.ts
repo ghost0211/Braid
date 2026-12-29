@@ -1375,6 +1375,9 @@ export const useBotsStore = create<BotsState>((set, get) => {
       const seq = (runDetailReqSeq.get(runId) ?? 0) + 1;
       runDetailReqSeq.set(runId, seq);
       const isBackground = Boolean(options?.background);
+      if (!isBackground) {
+        inflightSyncDetails.delete(runId);
+      }
 
       set((state) => {
         if (isBackground) {
