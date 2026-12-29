@@ -21,7 +21,7 @@ import {
   ShieldAlert,
   Sparkles,
 } from "lucide-react";
-import { type FormEvent, useEffect, useMemo } from "react";
+import { type FormEvent, useEffect, useMemo, useState } from "react";
 import {
   Button,
   EmptyState,
@@ -34,6 +34,7 @@ import {
   type BotActionError,
   EMPTY_COMPOSER_DRAFT,
   isBotRunActiveStatus,
+  selectIsRunDetailStale,
   useBotsStore,
   utf8ByteLength,
 } from "../../stores/bots";
@@ -99,6 +100,20 @@ function BotDelegationCard({
   const actionError = useBotsStore(
     (state) => state.runActionErrorById[run.id] ?? null,
   );
+  const runDetailError = useBotsStore(
+    (state) => state.runErrorById[run.id] ?? null,
+  );
+  const runDetailLoading = useBotsStore((state) =>
+    Boolean(state.runLoadingById[run.id]),
+  );
+  const isDetailStale = useBotsStore((state) =>
+    selectIsRunDetailStale(state, run.id),
+  );
+  const detailRetryExhausted = useBotsStore((state) =>
+    Boolean(state.runDetailRetryExhaustedById[run.id]),
+  );
+  const showStaleDetailBanner =
+    runDetailError !== null || (isDetailStale && detailRetryExhausted);
 
   const isActive = isBotRunActiveStatus(run.status);
   const canCancel = run.status === "planning" || run.status === "executing";
@@ -185,6 +200,47 @@ function BotDelegationCard({
 
       {run.status === "reconciling" && (
         <BotReconcileBanner run={run} onOpenTask={onOpenTask} />
+      )}
+
+      {showStaleDetailBanner && (
+        <div
+          className="bots-banner"
+          data-tone={runDetailError ? "danger" : "warning"}
+          data-testid="bot-run-stale-detail-banner"
+          role="alert"
+        >
+          <AlertTriangle size={14} aria-hidden="true" />
+          <div className="bots-banner-body">
+            <span>
+              {runDetailError && isDetailStale
+                ? t("bots.chat.staleDetailErrorBanner", {
+                    error: formatBotActionError(runDetailError, t),
+                  })
+                : runDetailError
+                  ? t("bots.chat.detailLoadErrorBanner", {
+                      error: formatBotActionError(runDetailError, t),
+                    })
+                  : t("bots.chat.staleDetailExhaustedBanner")}
+            </span>
+            <div>
+              <Button
+                type="button"
+                variant="default"
+                disabled={runDetailLoading}
+                onClick={() =>
+                  void loadRunDetail(run.id).catch(() => undefined)
+                }
+              >
+                <RefreshCw
+                  size={12}
+                  className={runDetailLoading ? "bots-spin-icon" : undefined}
+                  aria-hidden="true"
+                />
+                <span>{t("bots.chat.retryLoadDetail")}</span>
+              </Button>
+            </div>
+          </div>
+        </div>
       )}
 
       {run.rawPlanOutput && (
@@ -488,14 +544,30 @@ function BotDelegationSummaryPlaceholder({
       </div>
 
       {error ? (
-        <div className="bots-banner" data-tone="danger" role="alert">
+        <div
+          className="bots-banner"
+          data-tone="danger"
+          data-testid="bot-run-stale-detail-banner"
+          role="alert"
+        >
           <AlertTriangle size={14} aria-hidden="true" />
           <div className="bots-banner-body">
             <span>{formatBotActionError(error, t)}</span>
-            <Button type="button" variant="default" onClick={onRetry}>
-              <RefreshCw size={12} aria-hidden="true" />
-              <span>{t("common.retry")}</span>
-            </Button>
+            <div>
+              <Button
+                type="button"
+                variant="default"
+                disabled={loading}
+                onClick={onRetry}
+              >
+                <RefreshCw
+                  size={12}
+                  className={loading ? "bots-spin-icon" : undefined}
+                  aria-hidden="true"
+                />
+                <span>{t("bots.chat.retryLoadDetail")}</span>
+              </Button>
+            </div>
           </div>
         </div>
       ) : (
@@ -536,7 +608,9 @@ export function BotChatTab({
   const loadRunDetail = useBotsStore((state) => state.loadRunDetail);
   const loadMoreRuns = useBotsStore((state) => state.loadMoreRuns);
   const loadBotDetail = useBotsStore((state) => state.loadBotDetail);
+  const loadMemory = useBotsStore((state) => state.loadMemory);
   const refreshSummaries = useBotsStore((state) => state.refreshSummaries);
+  const [refreshingRevisions, setRefreshingRevisions] = useState(false);
 
   const runSummaries = useMemo(() => {
     const base = page?.items ?? [];
@@ -585,7 +659,7 @@ export function BotChatTab({
       if (remainingSlots <= 0) break;
       if (!runsById[id] && !runLoadingById[id] && !runErrorById[id]) {
         remainingSlots -= 1;
-        void loadRunDetail(id).catch(() => undefined);
+        void loadRunDetail(id, { background: true }).catch(() => undefined);
       }
     }
   }, [targetDetailIds, runsById, runLoadingById, runErrorById, loadRunDetail]);
@@ -705,8 +779,21 @@ export function BotChatTab({
   }
 
   async function handleRefreshRevisions() {
-    clearDraftError(profile.id);
-    await Promise.allSettled([loadBotDetail(profile.id), refreshSummaries()]);
+    if (refreshingRevisions) return;
+    setRefreshingRevisions(true);
+    try {
+      const hasLoadedMemory = Boolean(
+        useBotsStore.getState().memoryByBot[profile.id],
+      );
+      await Promise.allSettled([
+        loadBotDetail(profile.id),
+        refreshSummaries(),
+        hasLoadedMemory ? loadMemory(profile.id) : Promise.resolve(null),
+      ]);
+      clearDraftError(profile.id);
+    } finally {
+      setRefreshingRevisions(false);
+    }
   }
 
   const hostLabel = formatHostLabel(profile.sshHostId, t);
@@ -838,9 +925,16 @@ export function BotChatTab({
                 <Button
                   type="button"
                   variant="default"
+                  disabled={refreshingRevisions}
                   onClick={() => void handleRefreshRevisions()}
                 >
-                  <RefreshCw size={12} aria-hidden="true" />
+                  <RefreshCw
+                    size={12}
+                    className={
+                      refreshingRevisions ? "bots-spin-icon" : undefined
+                    }
+                    aria-hidden="true"
+                  />
                   <span>{t("bots.chat.refreshAndRetry")}</span>
                 </Button>
               )}

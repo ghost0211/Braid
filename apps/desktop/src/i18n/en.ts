@@ -5089,6 +5089,13 @@ export const en: Record<MessageKey, string> = {
   "bots.chat.revisionTag": "Rev r{revision}",
   "bots.chat.refreshRun": "Refresh Status",
   "bots.chat.refreshAndRetry": "Refresh Config & Memory",
+  "bots.chat.retryLoadDetail": "Retry loading details",
+  "bots.chat.staleDetailErrorBanner":
+    "Failed to refresh delegation details; shown status may be outdated: {error}",
+  "bots.chat.staleDetailExhaustedBanner":
+    "Delegation status has updated, but automatic detail retries reached the limit. Retry manually.",
+  "bots.chat.detailLoadErrorBanner":
+    "Failed to refresh delegation details: {error}",
 
   "bots.plan.title": "Plan Awaiting Confirmation",
   "bots.plan.zeroWorkersNotice":
@@ -5205,6 +5212,8 @@ export const en: Record<MessageKey, string> = {
     "Suspected API keys, tokens, or private keys were detected and blocked from saving. Remove sensitive values and try again.",
   "bots.memory.draftFromResultNotice":
     "Excerpt appended to draft from a run result. Review and click Save Memory manually (never auto-saved).",
+  "bots.memory.externalUpdateNotice":
+    "MEMORY.md was updated on disk. Reload to view the latest content.",
 
   "bots.settings.aria": "Bot settings",
   "bots.settings.projectCard": "Bound Project & Host",
