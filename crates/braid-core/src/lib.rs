@@ -3,6 +3,7 @@
 pub mod approval;
 pub mod bot_context;
 pub mod bot_execution;
+pub mod bot_runner;
 pub mod cli_resume;
 pub mod compare;
 pub mod compare_verify;
@@ -36,6 +37,7 @@ mod workspace_backend;
 pub mod worktree;
 
 pub use approval::ApprovalBroker;
+pub use bot_runner::{BotRecoveryReport, BotRunner, BotRunnerConfig};
 pub use compare::CompareService;
 pub use core::BraidCore;
 pub use diff::DiffService;

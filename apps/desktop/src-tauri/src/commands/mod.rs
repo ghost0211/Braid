@@ -2,6 +2,7 @@
 
 pub(crate) mod app;
 mod approval;
+mod bots;
 mod cli_resume;
 mod compare;
 mod compare_verify;
@@ -205,5 +206,17 @@ pub(crate) fn register<R: Runtime>(builder: Builder<R>) -> Builder<R> {
         skin_store::skin_registry_save_sources,
         skin_store::skin_registry_fetch,
         skin_store::skin_registry_install,
+        bots::bot_list,
+        bots::bot_get,
+        bots::bot_save,
+        bots::bot_memory_get,
+        bots::bot_memory_save,
+        bots::bot_run_start,
+        bots::bot_run_list,
+        bots::bot_run_get,
+        bots::bot_plan_confirm,
+        bots::bot_run_cancel,
+        bots::bot_stop_all,
+        bots::bot_run_accept,
     ])
 }
