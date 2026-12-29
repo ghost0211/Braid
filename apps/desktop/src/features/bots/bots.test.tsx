@@ -2371,4 +2371,536 @@ describe("WP-157 BotsView workspace, workflows, edge states, i18n, and accessibi
 
     sync.dispose();
   });
+
+  test("WP-172 P2-05 (UI): disables editor, save, and clear on first memory read failure and recovers cleanly via inline retry (zh-CN & en)", async () => {
+    let clock = 1_800_000_000_000;
+    const mock = createMockApi({
+      bots: { now: () => (clock += 1_000), seedDefault: false },
+    });
+    const workspaces = await mock.workspaceList();
+    const providers = await mock.providerList();
+    const bot = await mock.botSave({
+      id: null,
+      expectedRevision: null,
+      name: "Memory Init Failure Bot",
+      avatar: "bot",
+      purpose: "Disable editing until initial memory read succeeds",
+      rules: "",
+      workspaceId: "ws-braid",
+      coordinator: { key: "coordinator", provider: "agy" },
+      workers: [],
+      limits: {
+        maxWorkers: 2,
+        maxParallel: 1,
+        timeoutMinutes: 15,
+        dailySteps: 50,
+        dailyTokens: null,
+      },
+      enabled: true,
+      archived: false,
+    });
+
+    await mock.botMemorySave({
+      botId: bot.id,
+      expectedRevision: bot.memoryRevision,
+      markdown: "initial memory v1",
+    });
+
+    useBotsStore.getState().setApi(mock);
+
+    const { container } = render(
+      <MountedBotsWorkspace
+        initialBotId={bot.id}
+        workspaces={workspaces}
+        providers={providers}
+        onOpenTask={() => undefined}
+      />,
+    );
+
+    await screen.findByRole("heading", {
+      level: 1,
+      name: "Memory Init Failure Bot",
+    });
+
+    vi.spyOn(mock, "botMemoryGet").mockRejectedValueOnce(
+      new Error("temporary IPC error"),
+    );
+
+    const memoryTab = screen.getByRole("tab", { name: "记忆" });
+    fireEvent.mouseDown(memoryTab);
+    fireEvent.click(memoryTab);
+
+    const memEditor = (await screen.findByLabelText(
+      "Markdown 记忆正文",
+    )) as HTMLTextAreaElement;
+
+    await waitFor(() => {
+      expect(useBotsStore.getState().memoryErrorByBot[bot.id]).toBeTruthy();
+      expect(useBotsStore.getState().memoryLoadingByBot[bot.id]).toBe(false);
+    });
+
+    expect(useBotsStore.getState().memoryByBot[bot.id]).toBeUndefined();
+    expect(memEditor.disabled).toBe(true);
+    expect(
+      (screen.getByRole("button", { name: "保存记忆" }) as HTMLButtonElement)
+        .disabled,
+    ).toBe(true);
+    expect(
+      (screen.getByRole("button", { name: "清空记忆" }) as HTMLButtonElement)
+        .disabled,
+    ).toBe(true);
+    expect(
+      (screen.getByRole("button", { name: "重新加载" }) as HTMLButtonElement)
+        .disabled,
+    ).toBe(false);
+
+    const errorBanner = screen.getByTestId("bot-memory-load-error-banner");
+    expect(errorBanner.textContent).toContain(
+      "长期记忆尚未成功加载，编辑与保存已暂时禁用，请重试加载 MEMORY.md。",
+    );
+    const retryBtn = within(errorBanner).getByRole("button", {
+      name: "重试加载记忆",
+    }) as HTMLButtonElement;
+    expect(retryBtn.disabled).toBe(false);
+    assertAllIconButtonsAccessible(container);
+
+    // Verify English copy renders cleanly as well before retrying.
+    await act(async () => {
+      await useSettingsStore.getState().setLocale("en");
+    });
+    expect(
+      screen.getByTestId("bot-memory-load-error-banner").textContent,
+    ).toContain(
+      "Long-term memory has not loaded yet. Editing and saving are disabled until MEMORY.md loads—please retry.",
+    );
+    expect(
+      screen.getByRole("button", { name: "Retry Loading Memory" }),
+    ).toBeTruthy();
+
+    await act(async () => {
+      await useSettingsStore.getState().setLocale("zh-CN");
+    });
+
+    // Click inline retry -> loads V1 cleanly and re-enables editing & actions.
+    fireEvent.click(screen.getByRole("button", { name: "重试加载记忆" }));
+
+    await waitFor(() => {
+      expect(memEditor.value).toBe("initial memory v1");
+      expect(memEditor.disabled).toBe(false);
+    });
+    expect(screen.queryByTestId("bot-memory-load-error-banner")).toBeNull();
+    expect(
+      (screen.getByRole("button", { name: "清空记忆" }) as HTMLButtonElement)
+        .disabled,
+    ).toBe(false);
+    expect(
+      (screen.getByRole("button", { name: "保存记忆" }) as HTMLButtonElement)
+        .disabled,
+    ).toBe(true);
+
+    // User can now edit and save normally.
+    fireEvent.change(memEditor, { target: { value: "updated after retry" } });
+    const saveBtn = screen.getByRole("button", {
+      name: "保存记忆",
+    }) as HTMLButtonElement;
+    expect(saveBtn.disabled).toBe(false);
+    fireEvent.click(saveBtn);
+    await waitFor(async () => {
+      expect((await mock.botMemoryGet(bot.id)).markdown).toBe(
+        "updated after retry",
+      );
+    });
+  });
+
+  test("WP-172 P2-05 (Store defense-in-depth): preserves baseless draft on first successful loadMemory, flagging conflict on non-empty disk and allowing clean save on empty disk", async () => {
+    let clock = 1_800_000_000_000;
+    const mock = createMockApi({
+      bots: { now: () => (clock += 1_000), seedDefault: false },
+    });
+    const botNonEmpty = await mock.botSave({
+      id: null,
+      expectedRevision: null,
+      name: "Baseless Draft Non-Empty Bot",
+      avatar: "bot",
+      purpose: "Preserve baseless draft when disk has content",
+      rules: "",
+      workspaceId: "ws-braid",
+      coordinator: { key: "coordinator", provider: "agy" },
+      workers: [],
+      limits: {
+        maxWorkers: 2,
+        maxParallel: 1,
+        timeoutMinutes: 15,
+        dailySteps: 50,
+        dailyTokens: null,
+      },
+      enabled: true,
+      archived: false,
+    });
+    const botEmpty = await mock.botSave({
+      id: null,
+      expectedRevision: null,
+      name: "Baseless Draft Empty Bot",
+      avatar: "bot",
+      purpose: "Preserve baseless draft cleanly when disk is empty",
+      rules: "",
+      workspaceId: "ws-braid",
+      coordinator: { key: "coordinator", provider: "agy" },
+      workers: [],
+      limits: {
+        maxWorkers: 2,
+        maxParallel: 1,
+        timeoutMinutes: 15,
+        dailySteps: 50,
+        dailyTokens: null,
+      },
+      enabled: true,
+      archived: false,
+    });
+
+    const v1 = await mock.botMemorySave({
+      botId: botNonEmpty.id,
+      expectedRevision: botNonEmpty.memoryRevision,
+      markdown: "initial memory v1",
+    });
+
+    useBotsStore.getState().setApi(mock);
+
+    // 1. Non-empty disk: initial load fails, a baseless draft exists in store, then loadMemory succeeds.
+    vi.spyOn(mock, "botMemoryGet").mockRejectedValueOnce(
+      new Error("temporary IPC error"),
+    );
+    await expect(
+      useBotsStore.getState().loadMemory(botNonEmpty.id),
+    ).rejects.toThrow("temporary IPC error");
+    expect(useBotsStore.getState().memoryByBot[botNonEmpty.id]).toBeUndefined();
+
+    useBotsStore
+      .getState()
+      .setMemoryDraft(botNonEmpty.id, "baseless draft after IPC failure");
+
+    const loadedNonEmpty = await useBotsStore
+      .getState()
+      .loadMemory(botNonEmpty.id);
+    expect(loadedNonEmpty?.markdown).toBe("initial memory v1");
+    expect(useBotsStore.getState().memoryDraftByBot[botNonEmpty.id]).toBe(
+      "baseless draft after IPC failure",
+    );
+    expect(useBotsStore.getState().memoryConflictByBot[botNonEmpty.id]).toBe(
+      true,
+    );
+    expect(
+      useBotsStore.getState().memoryConflictServerLoadedByBot[botNonEmpty.id],
+    ).toBe(true);
+
+    // Ordinary saveMemory must remain blocked until user explicitly adopts or overwrites.
+    await expect(
+      useBotsStore
+        .getState()
+        .saveMemory(botNonEmpty.id, "baseless draft after IPC failure"),
+    ).rejects.toMatchObject({
+      code: "conflict",
+      reasonCode: "memoryConflict",
+    });
+    expect((await mock.botMemoryGet(botNonEmpty.id)).markdown).toBe(
+      "initial memory v1",
+    );
+
+    // Explicit overwrite succeeds cleanly.
+    const overwritten = await useBotsStore
+      .getState()
+      .saveMemory(
+        botNonEmpty.id,
+        "baseless draft after IPC failure",
+        v1.revision,
+        { allowOverwriteConflict: true },
+      );
+    expect(overwritten.markdown).toBe("baseless draft after IPC failure");
+    expect(useBotsStore.getState().memoryConflictByBot[botNonEmpty.id]).toBe(
+      false,
+    );
+
+    // 2. Empty disk: baseless draft is preserved WITHOUT false conflict and saves cleanly.
+    expect(useBotsStore.getState().memoryByBot[botEmpty.id]).toBeUndefined();
+    useBotsStore
+      .getState()
+      .setMemoryDraft(botEmpty.id, "baseless draft on empty disk");
+
+    const loadedEmpty = await useBotsStore.getState().loadMemory(botEmpty.id);
+    expect(loadedEmpty?.markdown).toBe("");
+    expect(useBotsStore.getState().memoryDraftByBot[botEmpty.id]).toBe(
+      "baseless draft on empty disk",
+    );
+    expect(useBotsStore.getState().memoryConflictByBot[botEmpty.id]).toBe(
+      false,
+    );
+    expect(
+      useBotsStore.getState().memoryConflictServerLoadedByBot[botEmpty.id],
+    ).toBe(false);
+    expect(useBotsStore.getState().memoryBaseRevisionByBot[botEmpty.id]).toBe(
+      loadedEmpty?.revision,
+    );
+
+    const savedEmpty = await useBotsStore
+      .getState()
+      .saveMemory(botEmpty.id, "baseless draft on empty disk");
+    expect(savedEmpty.markdown).toBe("baseless draft on empty disk");
+  });
+
+  test("WP-172 P2-06 (Conflict header reload): clicking header Reload during memoryConflict preserves draft, keeps conflict active, and opens V2 preview with explicit Adopt/Overwrite controls", async () => {
+    let clock = 1_800_000_000_000;
+    const mock = createMockApi({
+      bots: { now: () => (clock += 1_000), seedDefault: false },
+    });
+    const workspaces = await mock.workspaceList();
+    const providers = await mock.providerList();
+    const bot = await mock.botSave({
+      id: null,
+      expectedRevision: null,
+      name: "Header Reload Conflict Bot",
+      avatar: "bot",
+      purpose: "Keep conflicted draft intact on header Reload",
+      rules: "",
+      workspaceId: "ws-braid",
+      coordinator: { key: "coordinator", provider: "agy" },
+      workers: [],
+      limits: {
+        maxWorkers: 2,
+        maxParallel: 1,
+        timeoutMinutes: 15,
+        dailySteps: 50,
+        dailyTokens: null,
+      },
+      enabled: true,
+      archived: false,
+    });
+
+    const v1 = await mock.botMemorySave({
+      botId: bot.id,
+      expectedRevision: bot.memoryRevision,
+      markdown: "initial memory v1",
+    });
+
+    useBotsStore.getState().setApi(mock);
+
+    render(
+      <MountedBotsWorkspace
+        initialBotId={bot.id}
+        workspaces={workspaces}
+        providers={providers}
+        onOpenTask={() => undefined}
+      />,
+    );
+
+    await screen.findByRole("heading", {
+      level: 1,
+      name: "Header Reload Conflict Bot",
+    });
+
+    const memoryTab = screen.getByRole("tab", { name: "记忆" });
+    fireEvent.mouseDown(memoryTab);
+    fireEvent.click(memoryTab);
+    const memEditor = (await screen.findByLabelText(
+      "Markdown 记忆正文",
+    )) as HTMLTextAreaElement;
+    await waitFor(() => {
+      expect(memEditor.value).toBe("initial memory v1");
+    });
+
+    fireEvent.change(memEditor, {
+      target: { value: "直接保存碰撞本地草稿" },
+    });
+
+    // External update writes V2 to disk.
+    await mock.botMemorySave({
+      botId: bot.id,
+      expectedRevision: v1.revision,
+      markdown: "外部抢先写入 v2",
+    });
+
+    // Ordinary Save hits memoryConflict; preview is not loaded yet.
+    fireEvent.click(screen.getByRole("button", { name: "保存记忆" }));
+    await screen.findByTestId("bot-memory-conflict-panel");
+    expect(
+      useBotsStore.getState().memoryConflictServerLoadedByBot[bot.id],
+    ).toBe(false);
+    expect(
+      screen.queryByTestId("bot-memory-conflict-server-preview"),
+    ).toBeNull();
+
+    // Click HEADER "重新加载" button -> draft MUST be preserved, conflict stays active, V2 preview & explicit resolution buttons appear!
+    fireEvent.click(screen.getByRole("button", { name: "重新加载" }));
+
+    const preview = await screen.findByTestId(
+      "bot-memory-conflict-server-preview",
+    );
+    expect(preview.textContent).toContain("外部抢先写入 v2");
+    expect(memEditor.value).toBe("直接保存碰撞本地草稿");
+    expect(useBotsStore.getState().memoryConflictByBot[bot.id]).toBe(true);
+    expect(
+      useBotsStore.getState().memoryConflictServerLoadedByBot[bot.id],
+    ).toBe(true);
+    expect(
+      screen.getByRole("button", { name: "采用最新版本替换草稿" }),
+    ).toBeTruthy();
+    expect(
+      screen.getByRole("button", { name: "保留当前草稿并覆盖保存" }),
+    ).toBeTruthy();
+    expect(
+      (screen.getByRole("button", { name: "保存记忆" }) as HTMLButtonElement)
+        .disabled,
+    ).toBe(true);
+    expect(
+      (screen.getByRole("button", { name: "清空记忆" }) as HTMLButtonElement)
+        .disabled,
+    ).toBe(true);
+    expect((await mock.botMemoryGet(bot.id)).markdown).toBe("外部抢先写入 v2");
+
+    // Only explicit Adopt discards draft and clears conflict.
+    fireEvent.click(
+      screen.getByRole("button", { name: "采用最新版本替换草稿" }),
+    );
+    await waitFor(() => {
+      expect(screen.queryByTestId("bot-memory-conflict-panel")).toBeNull();
+    });
+    expect(memEditor.value).toBe("外部抢先写入 v2");
+    expect(useBotsStore.getState().memoryConflictByBot[bot.id]).toBe(false);
+  });
+
+  test("WP-172 P2-06 (Unsaved non-conflict & unmodified reload): header and stale Reload preserve unsaved draft into conflict preview on external V2, and cleanly load external updates when unmodified", async () => {
+    let clock = 1_800_000_000_000;
+    const mock = createMockApi({
+      bots: { now: () => (clock += 1_000), seedDefault: false },
+    });
+    const workspaces = await mock.workspaceList();
+    const providers = await mock.providerList();
+    const bot = await mock.botSave({
+      id: null,
+      expectedRevision: null,
+      name: "Unified Reload Bot",
+      avatar: "bot",
+      purpose: "Verify unmodified vs unsaved reload semantics",
+      rules: "",
+      workspaceId: "ws-braid",
+      coordinator: { key: "coordinator", provider: "agy" },
+      workers: [],
+      limits: {
+        maxWorkers: 2,
+        maxParallel: 1,
+        timeoutMinutes: 15,
+        dailySteps: 50,
+        dailyTokens: null,
+      },
+      enabled: true,
+      archived: false,
+    });
+
+    const v1 = await mock.botMemorySave({
+      botId: bot.id,
+      expectedRevision: bot.memoryRevision,
+      markdown: "initial memory v1",
+    });
+
+    useBotsStore.getState().setApi(mock);
+
+    render(
+      <MountedBotsWorkspace
+        initialBotId={bot.id}
+        workspaces={workspaces}
+        providers={providers}
+        onOpenTask={() => undefined}
+      />,
+    );
+
+    await screen.findByRole("heading", {
+      level: 1,
+      name: "Unified Reload Bot",
+    });
+
+    const memoryTab = screen.getByRole("tab", { name: "记忆" });
+    fireEvent.mouseDown(memoryTab);
+    fireEvent.click(memoryTab);
+    const memEditor = (await screen.findByLabelText(
+      "Markdown 记忆正文",
+    )) as HTMLTextAreaElement;
+    await waitFor(() => {
+      expect(memEditor.value).toBe("initial memory v1");
+    });
+
+    // 1. Unmodified on V1 + external V2 + stale banner Reload -> cleanly loads V2 with NO false conflict!
+    const v2 = await mock.botMemorySave({
+      botId: bot.id,
+      expectedRevision: v1.revision,
+      markdown: "external disk v2",
+    });
+    await act(async () => {
+      await useBotsStore.getState().refreshSummaries();
+    });
+    const staleBanner = await screen.findByTestId("bot-memory-stale-banner");
+    fireEvent.click(
+      within(staleBanner).getByRole("button", { name: "重新加载" }),
+    );
+
+    await waitFor(() => {
+      expect(memEditor.value).toBe("external disk v2");
+    });
+    expect(useBotsStore.getState().memoryConflictByBot[bot.id]).toBe(false);
+    expect(screen.queryByTestId("bot-memory-conflict-panel")).toBeNull();
+    expect(screen.queryByTestId("bot-memory-stale-banner")).toBeNull();
+
+    // 2. Unmodified on V2 + external V3 + header Reload -> cleanly loads V3 with NO false conflict!
+    const v3 = await mock.botMemorySave({
+      botId: bot.id,
+      expectedRevision: v2.revision,
+      markdown: "external disk v3",
+    });
+    fireEvent.click(screen.getByRole("button", { name: "重新加载" }));
+
+    await waitFor(() => {
+      expect(memEditor.value).toBe("external disk v3");
+    });
+    expect(useBotsStore.getState().memoryConflictByBot[bot.id]).toBe(false);
+    expect(screen.queryByTestId("bot-memory-conflict-panel")).toBeNull();
+
+    // 3. Unsaved non-conflict draft on V3 + external V4 + header Reload -> preserves draft & opens conflict preview!
+    fireEvent.change(memEditor, {
+      target: { value: "unsaved local draft on v3" },
+    });
+    await mock.botMemorySave({
+      botId: bot.id,
+      expectedRevision: v3.revision,
+      markdown: "external disk v4",
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: "重新加载" }));
+
+    const preview = await screen.findByTestId(
+      "bot-memory-conflict-server-preview",
+    );
+    expect(preview.textContent).toContain("external disk v4");
+    expect(memEditor.value).toBe("unsaved local draft on v3");
+    expect(useBotsStore.getState().memoryConflictByBot[bot.id]).toBe(true);
+    expect(
+      useBotsStore.getState().memoryConflictServerLoadedByBot[bot.id],
+    ).toBe(true);
+    expect(
+      (screen.getByRole("button", { name: "保存记忆" }) as HTMLButtonElement)
+        .disabled,
+    ).toBe(true);
+    expect(
+      (screen.getByRole("button", { name: "清空记忆" }) as HTMLButtonElement)
+        .disabled,
+    ).toBe(true);
+
+    // Explicit overwrite saves draft and clears conflict.
+    fireEvent.click(
+      screen.getByRole("button", { name: "保留当前草稿并覆盖保存" }),
+    );
+    await waitFor(() => {
+      expect(screen.queryByTestId("bot-memory-conflict-panel")).toBeNull();
+    });
+    expect((await mock.botMemoryGet(bot.id)).markdown).toBe(
+      "unsaved local draft on v3",
+    );
+  });
 });

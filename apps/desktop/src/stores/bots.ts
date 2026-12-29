@@ -1502,13 +1502,20 @@ export const useBotsStore = create<BotsState>((set, get) => {
           const wasConflicted = Boolean(state.memoryConflictByBot[botId]);
           const hasUnsavedDraft =
             existingDraft !== undefined &&
-            prevMemory !== undefined &&
-            existingDraft !== prevMemory.markdown;
+            (prevMemory !== undefined
+              ? existingDraft !== prevMemory.markdown
+              : existingDraft.length > 0 && existingDraft !== memory.markdown);
           const externalChanged =
             prevMemory !== undefined && prevMemory.revision !== memory.revision;
           const baseRevMismatch =
             prevBaseRevision !== undefined &&
             prevBaseRevision !== memory.revision;
+          const baselessDiskConflict =
+            prevMemory === undefined &&
+            existingDraft !== undefined &&
+            existingDraft.length > 0 &&
+            memory.markdown.length > 0 &&
+            existingDraft !== memory.markdown;
 
           let nextDraft: string;
           let nextConflict = false;
@@ -1528,27 +1535,24 @@ export const useBotsStore = create<BotsState>((set, get) => {
             nextConflictServerLoaded = false;
             nextBaseRevision = memory.revision;
           } else if (
-            options?.preserveDraft === true &&
-            existingDraft !== undefined
+            existingDraft !== undefined &&
+            (hasUnsavedDraft ||
+              wasConflicted ||
+              (fromResult && existingDraft !== memory.markdown))
           ) {
+            // Strictly preserve unsaved, conflicted, or baseless user drafts and keep
+            // the original base revision so ordinary saves cannot silently overwrite disk.
             nextDraft = pendingSnippet
               ? appendMemoryExcerpt(existingDraft, pendingSnippet)
               : existingDraft;
-            nextConflict = wasConflicted || externalChanged || baseRevMismatch;
-            nextConflictServerLoaded = nextConflict;
-            nextBaseRevision = nextConflict
-              ? (prevBaseRevision ?? memory.revision)
-              : memory.revision;
-          } else if (
-            hasUnsavedDraft ||
-            (wasConflicted && existingDraft !== undefined)
-          ) {
-            // Strictly preserve unsaved user edits and keep the original base revision so
-            // ordinary saves cannot silently overwrite the externally updated disk revision.
-            nextDraft = pendingSnippet
-              ? appendMemoryExcerpt(existingDraft, pendingSnippet)
-              : existingDraft;
-            nextConflict = externalChanged || wasConflicted || baseRevMismatch;
+            if (pendingSnippet) {
+              fromResult = true;
+            }
+            nextConflict =
+              wasConflicted ||
+              externalChanged ||
+              baseRevMismatch ||
+              baselessDiskConflict;
             nextConflictServerLoaded = nextConflict;
             nextBaseRevision = nextConflict
               ? (prevBaseRevision ?? memory.revision)
@@ -1559,17 +1563,6 @@ export const useBotsStore = create<BotsState>((set, get) => {
             nextConflict = false;
             nextConflictServerLoaded = false;
             nextBaseRevision = memory.revision;
-          } else if (
-            fromResult &&
-            existingDraft !== undefined &&
-            existingDraft !== memory.markdown
-          ) {
-            nextDraft = existingDraft;
-            nextConflict = externalChanged || wasConflicted || baseRevMismatch;
-            nextConflictServerLoaded = nextConflict;
-            nextBaseRevision = nextConflict
-              ? (prevBaseRevision ?? memory.revision)
-              : memory.revision;
           } else {
             nextDraft = memory.markdown;
             fromResult = false;
