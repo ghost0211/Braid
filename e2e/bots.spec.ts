@@ -823,3 +823,438 @@ test.describe("WP-161 Braid Bots E2E (mockApi via pnpm dev:web)", () => {
     errors.assertClean();
   });
 });
+
+test.describe("WP-165 Astra 审核缺陷前端真实异步与恢复回归 (mockApi via pnpm dev:web)", () => {
+  test("BUG-01 真实异步无事件纯轮询自动呈现计划卡与执行中切换视图终态同步", async ({
+    page,
+  }) => {
+    const errors = trackPageErrors(page);
+    await page.setViewportSize({ width: 1440, height: 900 });
+
+    await withMockSetup(
+      page,
+      `
+      await api.settingsSet({ ...(await api.settingsGet()), theme: "dark", locale: "zh-CN" });
+
+      // Start from empty Bots list so newly created Bot starts with selectedBotRunId === null.
+      const existing = await api.botList(true);
+      for (const summary of existing) {
+        if (!summary.archived) {
+          const prof = await api.botGet(summary.id);
+          await api.botSave({
+            id: prof.id,
+            expectedRevision: prof.revision,
+            name: prof.name,
+            avatar: prof.avatar,
+            purpose: prof.purpose,
+            rules: prof.rules,
+            workspaceId: prof.workspaceId,
+            coordinator: prof.coordinator,
+            workers: prof.workers,
+            limits: prof.limits,
+            enabled: false,
+            archived: true,
+          });
+        }
+      }
+
+      const probe = {
+        startStatuses: [],
+        confirmStatuses: [],
+        botRunGetCalls: 0,
+      };
+      window.__wp165Bug01 = probe;
+
+      const origStart = api.botRunStart.bind(api);
+      api.botRunStart = async (input) => {
+        const res = await origStart(input);
+        probe.startStatuses.push(res.status);
+        return res;
+      };
+
+      const origConfirm = api.botPlanConfirm.bind(api);
+      api.botPlanConfirm = async (input) => {
+        const res = await origConfirm(input);
+        probe.confirmStatuses.push(res.status);
+        return res;
+      };
+
+      const origGet = api.botRunGet.bind(api);
+      api.botRunGet = async (runId) => {
+        probe.botRunGetCalls += 1;
+        return origGet(runId);
+      };
+      `,
+    );
+
+    // 1. Create a brand-new Bot from empty state (initial selectedBotRunId === null).
+    const sidebarBots = page.getByTestId("sidebar-bots-section");
+    await expect(sidebarBots).toBeVisible();
+    await expect(sidebarBots).toHaveAttribute("data-empty", "true");
+    await sidebarBots.getByRole("button", { name: /暂无 Bot/ }).click();
+
+    const editorDialog = page.getByRole("dialog", { name: "新建 Bot" });
+    await expect(editorDialog).toBeVisible();
+    await editorDialog
+      .getByRole("button", { name: /预填“交接检查员”示例/ })
+      .click();
+    await editorDialog.getByRole("button", { name: "保存", exact: true }).click();
+    await expect(editorDialog).toHaveCount(0);
+    await expect(
+      page.getByRole("heading", { name: "交接检查员" }),
+    ).toBeVisible();
+    await expect(page.getByText("尚未发起委托")).toBeVisible();
+
+    // 2. Send `[mock:async-plan] [mock:silent-async]` (returns `planning`, emits NO task events,
+    //    transitions in background to `awaitingPlan` after ~300ms).
+    await page.getByRole("button", { name: "拆分任务", exact: true }).click();
+    await page
+      .getByLabel("委托目标")
+      .fill(
+        "验证无事件纯轮询自动拉取计划 [mock:async-plan] [mock:silent-async]",
+      );
+    await page.getByRole("button", { name: "发起委托", exact: true }).click();
+
+    const planningCard = page.locator(
+      '.bots-run-card[data-run-status="planning"]',
+    );
+    await expect(planningCard).toBeVisible();
+    const planCard = page.locator(".bots-plan-card");
+    await expect(planCard).toHaveCount(0);
+
+    const startStatus1 = await page.evaluate(
+      () =>
+        (
+          window as unknown as {
+            __wp165Bug01: { startStatuses: string[] };
+          }
+        ).__wp165Bug01.startStatuses[0],
+    );
+    expect(startStatus1).toBe("planning");
+
+    // Without clicking any refresh button, pure polling must pull detail and display `.bots-plan-card`.
+    await expect(planCard).toBeVisible({ timeout: 10_000 });
+    await expect(planCard.locator(".bots-plan-zero-workers")).toContainText(
+      "确认前尚未创建任何 Worker 任务（0 个执行项）",
+    );
+    const getCallsAfterPlan = await page.evaluate(
+      () =>
+        (
+          window as unknown as {
+            __wp165Bug01: { botRunGetCalls: number };
+          }
+        ).__wp165Bug01.botRunGetCalls,
+    );
+    expect(getCallsAfterPlan).toBeGreaterThan(0);
+
+    await expectNoHorizontalOverflow(page, "wp165-bug01-async-plan-auto-sync");
+    await page.screenshot({
+      path: path.join(screenshotsDir, "wp165-01-async-plan-auto-sync.png"),
+      animations: "disabled",
+    });
+
+    // Confirm first plan so slot is released cleanly for `[mock:async-exec]` delegation.
+    await planCard.getByRole("button", { name: /确认并派发（2 项）/ }).click();
+    await expect(
+      page.locator('.bots-run-card[data-run-status="review"]').last(),
+    ).toBeVisible();
+
+    // 3. Send `[mock:async-exec]`, confirm dispatch, switch away to Settings/Tasks during
+    //    `executing`, then return to Bots and verify terminal `review` synced automatically.
+    await page
+      .getByLabel("委托目标")
+      .fill("验证执行中跨视图切换返回后同步终态 [mock:async-exec]");
+    await page.getByRole("button", { name: "发起委托", exact: true }).click();
+    await expect(planCard).toBeVisible();
+    await planCard.getByRole("button", { name: /确认并派发（2 项）/ }).click();
+
+    const confirmStatuses = await page.evaluate(
+      () =>
+        (
+          window as unknown as {
+            __wp165Bug01: { confirmStatuses: string[] };
+          }
+        ).__wp165Bug01.confirmStatuses,
+    );
+    expect(confirmStatuses[confirmStatuses.length - 1]).toBe("executing");
+
+    // Immediately switch to Settings and Tasks views while workers are executing asynchronously.
+    await page.locator('nav.app-rail button[aria-label="设置"]').click();
+    await expect(page.getByRole("heading", { name: "设置" }).first()).toBeVisible();
+    await page.waitForTimeout(600);
+    await page.locator('nav.app-rail button[aria-label="聊天"]').click();
+    await expect(
+      page.getByRole("complementary", { name: "任务侧栏" }),
+    ).toBeVisible();
+
+    // Switch back to My Bots and verify latest Run accurately synced to `review` without manual refresh.
+    await page.locator('nav.app-rail button[aria-label^="我的 Bots"]').click();
+    await expect(
+      page.getByRole("heading", { name: "交接检查员" }),
+    ).toBeVisible();
+    const reviewCards = page.locator('.bots-run-card[data-run-status="review"]');
+    await expect(reviewCards).toHaveCount(2, { timeout: 10_000 });
+    await expect(reviewCards.last()).toContainText(
+      "验证执行中跨视图切换返回后同步终态",
+    );
+    await expect(
+      reviewCards.last().getByRole("button", { name: "标记已验收", exact: true }),
+    ).toBeVisible();
+
+    await expectNoHorizontalOverflow(page, "wp165-bug01-cross-view-review");
+    errors.assertClean();
+  });
+
+  test("BUG-04 人工核实解除 Reconciling 占槽闭环与重新核实自动结算", async ({
+    page,
+  }) => {
+    const errors = trackPageErrors(page);
+    await page.setViewportSize({ width: 1440, height: 900 });
+
+    await withMockSetup(
+      page,
+      `
+      await api.settingsSet({ ...(await api.settingsGet()), theme: "dark", locale: "zh-CN" });
+
+      // Clear optional dailyTokens threshold on seeded Bot so interrupted unmeasured steps
+      // do not block the immediate follow-up delegation with tokenUsageIncomplete.
+      const list = await api.botList(false);
+      if (list[0]) {
+        const prof = await api.botGet(list[0].id);
+        await api.botSave({
+          id: prof.id,
+          expectedRevision: prof.revision,
+          name: prof.name,
+          avatar: prof.avatar,
+          purpose: prof.purpose,
+          rules: prof.rules,
+          workspaceId: prof.workspaceId,
+          coordinator: prof.coordinator,
+          workers: prof.workers,
+          limits: { ...prof.limits, dailyTokens: null },
+          enabled: prof.enabled,
+          archived: prof.archived,
+        });
+      }
+      `,
+    );
+
+    await page.locator('nav.app-rail button[aria-label^="我的 Bots"]').click();
+    await expect(
+      page.getByRole("heading", { name: "交接检查员" }),
+    ).toBeVisible();
+
+    // 1. Trigger `[mock:unverified-stop]` -> cancel -> `reconciling` with `bot-reconcile-banner`.
+    await page.getByRole("button", { name: "拆分任务", exact: true }).click();
+    await page
+      .getByLabel("委托目标")
+      .fill("核实停止未证实待核实恢复闭环 [mock:unverified-stop]");
+    await page.getByRole("button", { name: "发起委托", exact: true }).click();
+    await page
+      .locator(".bots-plan-card")
+      .getByRole("button", { name: /确认并派发（2 项）/ })
+      .click();
+    const execCard = page
+      .locator('.bots-run-card[data-run-status="executing"]')
+      .last();
+    await expect(execCard).toBeVisible();
+    await execCard.getByRole("button", { name: "取消委托", exact: true }).click();
+
+    const reconcilingCard = page
+      .locator('.bots-run-card[data-run-status="reconciling"]')
+      .last();
+    await expect(reconcilingCard).toBeVisible();
+    const banner = reconcilingCard.getByTestId("bot-reconcile-banner");
+    await expect(banner).toBeVisible();
+    await expect(page.getByLabel("委托目标")).toBeDisabled();
+
+    // 2. Click "重新核实状态" -> remains `reconciling` with explicit inline feedback.
+    await banner.getByRole("button", { name: "重新核实状态", exact: true }).click();
+    await expect(
+      banner.getByTestId("bot-reconcile-reprobe-feedback"),
+    ).toBeVisible();
+    await expect(reconcilingCard).toHaveAttribute(
+      "data-run-status",
+      "reconciling",
+    );
+    await banner.scrollIntoViewIfNeeded();
+
+    await expectNoHorizontalOverflow(page, "wp165-bug04-reconcile-banner");
+    await page.screenshot({
+      path: path.join(screenshotsDir, "wp165-02-reconciling-banner-reprobe.png"),
+      animations: "disabled",
+    });
+
+    // 3. Click "打开关联会话" -> navigates to linked Task with BotReturnBanner -> return cleanly.
+    await banner.getByRole("button", { name: "打开关联会话", exact: true }).click();
+    const returnBanner = page.getByTestId("bot-return-banner");
+    await expect(returnBanner).toBeVisible();
+    await expect(page.locator(".conversation-view[data-task-id]")).toBeVisible();
+    await returnBanner.getByRole("button", { name: "返回原 Bot Run" }).click();
+    await expect(banner).toBeVisible();
+
+    // 4. Click "确认已停止并释放槽位" -> verify explicit risk disclosure dialog & worktree list.
+    await banner
+      .getByRole("button", { name: "确认已停止并释放槽位", exact: true })
+      .click();
+    const riskDialog = page.getByRole("dialog", {
+      name: "确认已停止并释放执行槽？",
+    });
+    await expect(riskDialog).toBeVisible();
+    await expect(riskDialog).toContainText("不会终止孤儿远端进程");
+    await expect(riskDialog).toContainText("不会自动清理独立 Git Worktree");
+    expect(
+      await riskDialog.locator(".bots-reconcile-worktree-list li").count(),
+    ).toBeGreaterThanOrEqual(1);
+
+    await expectNoHorizontalOverflow(page, "wp165-bug04-confirm-dialog");
+    await page.screenshot({
+      path: path.join(screenshotsDir, "wp165-03-reconcile-confirm-dialog.png"),
+      animations: "disabled",
+    });
+
+    // 5. Confirm inside dialog -> releases slot (`interrupted`) and immediately unlocks composer.
+    await riskDialog
+      .getByRole("button", { name: "确认释放槽位", exact: true })
+      .click();
+    await expect(riskDialog).toHaveCount(0);
+    await expect(page.getByTestId("bot-reconcile-banner")).toHaveCount(0);
+    await expect(
+      page.locator('.bots-run-card[data-run-status="interrupted"]').last(),
+    ).toBeVisible();
+    await expect(page.getByLabel("委托目标")).toBeEnabled();
+
+    // 6. Immediately start next delegation with `[mock:unverified-stop] [mock:reprobe-settled]`,
+    //    enter `reconciling`, and verify "重新核实状态" directly auto-settles and frees slot!
+    await page
+      .getByLabel("委托目标")
+      .fill(
+        "验证重新核实自动结算释放槽位 [mock:unverified-stop] [mock:reprobe-settled]",
+      );
+    await page.getByRole("button", { name: "发起委托", exact: true }).click();
+    await page
+      .locator(".bots-plan-card")
+      .getByRole("button", { name: /确认并派发（2 项）/ })
+      .click();
+    await page
+      .locator('.bots-run-card[data-run-status="executing"]')
+      .last()
+      .getByRole("button", { name: "取消委托", exact: true })
+      .click();
+
+    const reprobeBanner = page.getByTestId("bot-reconcile-banner");
+    await expect(reprobeBanner).toBeVisible();
+    await reprobeBanner
+      .getByRole("button", { name: "重新核实状态", exact: true })
+      .click();
+    await expect(page.getByTestId("bot-reconcile-banner")).toHaveCount(0);
+    await expect(page.getByLabel("委托目标")).toBeEnabled();
+
+    // Confirm slot is truly free by starting and completing a direct answer immediately.
+    await page.getByRole("button", { name: "直接回答", exact: true }).click();
+    await page.getByLabel("委托目标").fill("槽位释放后的全新直接答复");
+    await page.getByRole("button", { name: "发起委托", exact: true }).click();
+    await expect(
+      page.locator('.bots-run-card[data-run-status="review"]').last(),
+    ).toContainText("槽位释放后的全新直接答复");
+
+    await expectNoHorizontalOverflow(page, "wp165-bug04-post-release");
+    errors.assertClean();
+  });
+
+  test("BUG-08 历史分页完整加载并渲染全部更早条目（不被 6 条截断）", async ({
+    page,
+  }) => {
+    const errors = trackPageErrors(page);
+    await page.setViewportSize({ width: 1440, height: 900 });
+
+    await withMockSetup(
+      page,
+      `
+      await api.settingsSet({ ...(await api.settingsGet()), theme: "dark", locale: "zh-CN" });
+
+      // Create a dedicated Bot with 22 historical delegations (> default page size 20 AND > old 6 cap)
+      // using real botRunStart calls with strictly increasing timestamps.
+      const bot = await api.botSave({
+        id: null,
+        expectedRevision: null,
+        name: "分页历史核验 Bot",
+        avatar: "bot",
+        purpose: "验证聊天页历史分页完整渲染全部更早委托",
+        rules: "",
+        workspaceId: "ws-braid",
+        coordinator: { key: "coordinator", provider: "agy", model: "gemini-4-neon" },
+        workers: [],
+        limits: {
+          maxWorkers: 2,
+          maxParallel: 1,
+          timeoutMinutes: 15,
+          dailySteps: 50,
+          dailyTokens: null,
+        },
+        enabled: true,
+        archived: false,
+      });
+
+      for (let i = 1; i <= 22; i += 1) {
+        await api.botRunStart({
+          botId: bot.id,
+          requestId: "wp165-page-run-" + String(i).padStart(2, "0"),
+          mode: "answer",
+          goal: "历史分页委托条目 #" + String(i).padStart(2, "0"),
+          expectedProfileRevision: bot.revision,
+          expectedMemoryRevision: bot.memoryRevision,
+        });
+        await new Promise((resolve) => setTimeout(resolve, 2));
+      }
+      `,
+    );
+
+    await page.locator('nav.app-rail button[aria-label^="我的 Bots"]').click();
+    await page
+      .getByRole("complementary", { name: "Bot 列表" })
+      .getByRole("button", { name: /分页历史核验 Bot/ })
+      .click();
+    await expect(
+      page.getByRole("heading", { name: "分页历史核验 Bot" }),
+    ).toBeVisible();
+
+    // Page 1 returns newest 20 runs (#22..#03), proving >6 truncation is completely removed.
+    const fullCards = page.locator(".bots-run-card:not([data-placeholder])");
+    await expect(fullCards).toHaveCount(20);
+    await expect(
+      page.getByText("历史分页委托条目 #22", { exact: true }),
+    ).toBeVisible();
+    await expect(
+      page.getByText("历史分页委托条目 #03", { exact: true }),
+    ).toBeVisible();
+    await expect(
+      page.getByText("历史分页委托条目 #01", { exact: true }),
+    ).toHaveCount(0);
+
+    // Send one more live delegation via UI (#23) -> 21 cards visible before loading page 2.
+    await page.getByLabel("委托目标").fill("历史分页委托条目 #23");
+    await page.getByRole("button", { name: "发起委托", exact: true }).click();
+    await expect(fullCards).toHaveCount(21);
+
+    // Click "加载更早委托" -> loads remaining page (#02 and #01); ALL 23 cards render in full!
+    const loadEarlierBtn = page.getByRole("button", {
+      name: "加载更早委托",
+      exact: true,
+    });
+    await expect(loadEarlierBtn).toBeVisible();
+    await loadEarlierBtn.click();
+
+    await expect(fullCards).toHaveCount(23);
+    await expect(
+      page.getByText("历史分页委托条目 #02", { exact: true }),
+    ).toBeVisible();
+    await expect(
+      page.getByText("历史分页委托条目 #01", { exact: true }),
+    ).toBeVisible();
+    await expect(loadEarlierBtn).toHaveCount(0);
+
+    await expectNoHorizontalOverflow(page, "wp165-bug08-pagination");
+    errors.assertClean();
+  });
+});
