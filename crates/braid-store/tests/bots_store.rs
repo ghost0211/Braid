@@ -2991,3 +2991,551 @@ async fn audit_and_errors_never_contain_prompt_rules_or_memory_text() {
         );
     }
 }
+
+#[tokio::test]
+async fn wp163_block_unstarted_steps_late_cancel_and_reconcile_store_transactions() {
+    let (_dir, store, _ws) = setup_store_with_workspace().await;
+    let bots = store.bots().at(DAY_1_NOON);
+    let mut bot_in = sample_bot_input("ws-braid");
+    bot_in.limits.daily_steps = 50;
+    let bot = bots.save_bot(bot_in).await.unwrap();
+
+    // -------------------------------------------------------------------------
+    // 1. BUG-06 Store Check (a): All steps already terminal in `Planning` ->
+    //    `request_run_cancel` MUST NOT overwrite to `Cancelled`, returns `already_finished = true`.
+    // -------------------------------------------------------------------------
+    let ans_run = bots
+        .create_or_reuse_run(CreateBotRunInput {
+            bot_id: bot.id.clone(),
+            request_id: "req-wp163-late-planning".into(),
+            mode: BotRunMode::Answer,
+            goal: "已完成协调步但未 finalize 的取消保护".into(),
+            expected_profile_revision: bot.revision,
+            expected_memory_revision: bot.memory_revision.clone(),
+            base_commit: "6d4c219a".into(),
+            base_branch: None,
+            coordinator_step_title: "协调答复".into(),
+            run_id: None,
+            coordinator_step_id: None,
+            coordinator_task_id: None,
+            coordinator_turn_id: None,
+        })
+        .await
+        .unwrap()
+        .run;
+    let coord_id = ans_run.steps[0].id.clone();
+    assert!(matches!(
+        bots.claim_step_launch(&coord_id).await.unwrap(),
+        StepLaunchClaim::Claimed(_)
+    ));
+    bots.mark_step_running(MarkStepRunningInput {
+        step_id: coord_id.clone(),
+        worktree_path: None,
+        worktree_branch: None,
+    })
+    .await
+    .unwrap();
+    bots.settle_and_finish_step(SettleStepInput {
+        step_id: coord_id,
+        status: BotStepStatus::Completed,
+        stop_reason: Some(StopReason::EndTurn),
+        reason_code: None,
+        after_seq: Some(5),
+        usage: Some(TokenUsage {
+            input: 100,
+            output: 50,
+            cached: None,
+            reasoning: None,
+        }),
+        summary: Some("协调已完成".into()),
+        error: None,
+        diff_stats: None,
+        worktree_path: None,
+        worktree_branch: None,
+    })
+    .await
+    .unwrap();
+
+    let late_cancel = bots
+        .request_run_cancel(&ans_run.id, BotReasonCode::UserCancelled)
+        .await
+        .unwrap();
+    assert!(late_cancel.already_finished);
+    assert_eq!(late_cancel.cancelled_unstarted_steps, 0);
+    assert!(late_cancel.stop_targets.is_empty());
+    assert_eq!(
+        late_cancel.run.status,
+        BotRunStatus::Planning,
+        "late cancel when all steps already terminal must NOT overwrite status to Cancelled"
+    );
+    assert_eq!(late_cancel.run.steps[0].status, BotStepStatus::Completed);
+
+    // Finalize Run 1 as Review to release slot for next tests.
+    let reviewed = bots
+        .finalize_run(FinalizeRunInput {
+            run_id: ans_run.id.clone(),
+            expected_revision: Some(late_cancel.run.revision),
+            status: BotRunStatus::Review,
+            reason_code: None,
+            error: None,
+            raw_plan_output: None,
+            result: None,
+        })
+        .await
+        .unwrap();
+    assert_eq!(reviewed.status, BotRunStatus::Review);
+
+    // -------------------------------------------------------------------------
+    // 2. BUG-06 Store Check (b): W1 Completed + W2 Reserved -> `request_run_cancel`
+    //    cancels W2 (releasing quota) and transitions Run to `Partial` preserving W1!
+    // -------------------------------------------------------------------------
+    let partial_run = bots
+        .create_or_reuse_run(CreateBotRunInput {
+            bot_id: bot.id.clone(),
+            request_id: "req-wp163-partial-cancel".into(),
+            mode: BotRunMode::Plan,
+            goal: "W1 已完成且 W2 未启动时取消应结为 Partial".into(),
+            expected_profile_revision: bot.revision,
+            expected_memory_revision: bot.memory_revision.clone(),
+            base_commit: "6d4c219a".into(),
+            base_branch: None,
+            coordinator_step_title: "协调规划".into(),
+            run_id: None,
+            coordinator_step_id: None,
+            coordinator_task_id: None,
+            coordinator_turn_id: None,
+        })
+        .await
+        .unwrap()
+        .run;
+    let c2_id = partial_run.steps[0].id.clone();
+    assert!(matches!(
+        bots.claim_step_launch(&c2_id).await.unwrap(),
+        StepLaunchClaim::Claimed(_)
+    ));
+    bots.mark_step_running(MarkStepRunningInput {
+        step_id: c2_id.clone(),
+        worktree_path: None,
+        worktree_branch: None,
+    })
+    .await
+    .unwrap();
+    bots.settle_and_finish_step(SettleStepInput {
+        step_id: c2_id,
+        status: BotStepStatus::Completed,
+        stop_reason: Some(StopReason::EndTurn),
+        reason_code: None,
+        after_seq: Some(2),
+        usage: Some(TokenUsage {
+            input: 40,
+            output: 20,
+            cached: None,
+            reasoning: None,
+        }),
+        summary: Some("ok".into()),
+        error: None,
+        diff_stats: None,
+        worktree_path: None,
+        worktree_branch: None,
+    })
+    .await
+    .unwrap();
+    let awaiting = bots
+        .record_plan_draft(RecordPlanDraftInput {
+            run_id: partial_run.id.clone(),
+            expected_revision: partial_run.revision,
+            plan: sample_plan_draft(),
+        })
+        .await
+        .unwrap();
+    let executing = bots
+        .confirm_plan_and_reserve_workers(ConfirmPlanInput {
+            run_id: awaiting.id.clone(),
+            expected_revision: awaiting.revision,
+            items: sample_confirm_items(),
+            preallocated_ids: None,
+        })
+        .await
+        .unwrap()
+        .run;
+    let w1_id = executing.steps[1].id.clone();
+    let w2_id = executing.steps[2].id.clone();
+    let quota_before_partial_cancel = bots.daily_quota_usage(&bot.id).await.unwrap().steps_used;
+
+    assert!(matches!(
+        bots.claim_step_launch(&w1_id).await.unwrap(),
+        StepLaunchClaim::Claimed(_)
+    ));
+    bots.mark_step_running(MarkStepRunningInput {
+        step_id: w1_id.clone(),
+        worktree_path: None,
+        worktree_branch: None,
+    })
+    .await
+    .unwrap();
+    bots.settle_and_finish_step(SettleStepInput {
+        step_id: w1_id.clone(),
+        status: BotStepStatus::Completed,
+        stop_reason: Some(StopReason::EndTurn),
+        reason_code: None,
+        after_seq: Some(4),
+        usage: Some(TokenUsage {
+            input: 80,
+            output: 40,
+            cached: None,
+            reasoning: None,
+        }),
+        summary: Some("Worker 1 完整产出".into()),
+        error: None,
+        diff_stats: None,
+        worktree_path: None,
+        worktree_branch: None,
+    })
+    .await
+    .unwrap();
+
+    // W2 is still `Reserved` (`launch_claimed == 0`). Cancel now!
+    let partial_cancel = bots
+        .request_run_cancel(&executing.id, BotReasonCode::UserCancelled)
+        .await
+        .unwrap();
+    assert!(!partial_cancel.already_finished);
+    assert_eq!(partial_cancel.cancelled_unstarted_steps, 1);
+    assert!(partial_cancel.stop_targets.is_empty());
+    assert_eq!(partial_cancel.run.status, BotRunStatus::Partial);
+    assert_eq!(
+        partial_cancel.run.result.as_ref().unwrap().outcome,
+        BotExecutionOutcome::Partial
+    );
+    let w1_after = partial_cancel
+        .run
+        .steps
+        .iter()
+        .find(|s| s.id == w1_id)
+        .unwrap();
+    let w2_after = partial_cancel
+        .run
+        .steps
+        .iter()
+        .find(|s| s.id == w2_id)
+        .unwrap();
+    assert_eq!(w1_after.status, BotStepStatus::Completed);
+    assert_eq!(w1_after.summary.as_deref(), Some("Worker 1 完整产出"));
+    assert_eq!(w2_after.status, BotStepStatus::Cancelled);
+    assert_eq!(
+        bots.daily_quota_usage(&bot.id).await.unwrap().steps_used,
+        quota_before_partial_cancel - 1,
+        "unstarted cancelled W2 must release its daily step reservation"
+    );
+
+    // -------------------------------------------------------------------------
+    // 3. BUG-03/05 (`block_unstarted_steps`) + BUG-04 (`touch_reconciling_reprobe`
+    //    & `confirm_reconciling_run_stopped`) preserving completed steps & releasing quota.
+    // -------------------------------------------------------------------------
+    let rec_run = bots
+        .create_or_reuse_run(CreateBotRunInput {
+            bot_id: bot.id.clone(),
+            request_id: "req-wp163-reconcile".into(),
+            mode: BotRunMode::Plan,
+            goal: "验证 block_unstarted_steps 与 confirm_reconciling_run_stopped".into(),
+            expected_profile_revision: bot.revision,
+            expected_memory_revision: bot.memory_revision.clone(),
+            base_commit: "6d4c219a".into(),
+            base_branch: None,
+            coordinator_step_title: "协调规划".into(),
+            run_id: None,
+            coordinator_step_id: None,
+            coordinator_task_id: None,
+            coordinator_turn_id: None,
+        })
+        .await
+        .unwrap()
+        .run;
+    let c3_id = rec_run.steps[0].id.clone();
+    bots.claim_step_launch(&c3_id).await.unwrap();
+    bots.mark_step_running(MarkStepRunningInput {
+        step_id: c3_id.clone(),
+        worktree_path: None,
+        worktree_branch: None,
+    })
+    .await
+    .unwrap();
+    bots.settle_and_finish_step(SettleStepInput {
+        step_id: c3_id,
+        status: BotStepStatus::Completed,
+        stop_reason: Some(StopReason::EndTurn),
+        reason_code: None,
+        after_seq: Some(1),
+        usage: Some(TokenUsage {
+            input: 10,
+            output: 10,
+            cached: None,
+            reasoning: None,
+        }),
+        summary: Some("plan".into()),
+        error: None,
+        diff_stats: None,
+        worktree_path: None,
+        worktree_branch: None,
+    })
+    .await
+    .unwrap();
+    let awaiting3 = bots
+        .record_plan_draft(RecordPlanDraftInput {
+            run_id: rec_run.id.clone(),
+            expected_revision: rec_run.revision,
+            plan: BotPlan {
+                version: 1,
+                items: vec![
+                    BotPlanItem {
+                        id: "01JPLN16300000000000000001".into(),
+                        title: "W1 已完成".into(),
+                        target_key: "reviewer".into(),
+                        prompt: "核对 1".into(),
+                        resolved_target: reviewer_target(),
+                    },
+                    BotPlanItem {
+                        id: "01JPLN16300000000000000002".into(),
+                        title: "W2 待核实".into(),
+                        target_key: "tester".into(),
+                        prompt: "核对 2".into(),
+                        resolved_target: tester_target(),
+                    },
+                    BotPlanItem {
+                        id: "01JPLN16300000000000000003".into(),
+                        title: "W3 未启动".into(),
+                        target_key: "reviewer".into(),
+                        prompt: "核对 3".into(),
+                        resolved_target: reviewer_target(),
+                    },
+                ],
+                confirmed_digest: None,
+                confirmed_at: None,
+            },
+        })
+        .await
+        .unwrap();
+    let exec3 = bots
+        .confirm_plan_and_reserve_workers(ConfirmPlanInput {
+            run_id: awaiting3.id.clone(),
+            expected_revision: awaiting3.revision,
+            items: awaiting3
+                .plan
+                .as_ref()
+                .unwrap()
+                .items
+                .iter()
+                .map(|i| BotPlanConfirmItem {
+                    id: i.id.clone(),
+                    title: i.title.clone(),
+                    target_key: i.target_key.clone(),
+                    prompt: i.prompt.clone(),
+                })
+                .collect(),
+            preallocated_ids: None,
+        })
+        .await
+        .unwrap()
+        .run;
+    let rw1 = exec3.steps[1].id.clone();
+    let rw2 = exec3.steps[2].id.clone();
+    let rw3 = exec3.steps[3].id.clone();
+    let quota_with_3_workers = bots.daily_quota_usage(&bot.id).await.unwrap().steps_used;
+
+    // W1 finishes Completed; W2 launches and enters Reconciling; W3 remains Reserved.
+    bots.claim_step_launch(&rw1).await.unwrap();
+    bots.mark_step_running(MarkStepRunningInput {
+        step_id: rw1.clone(),
+        worktree_path: None,
+        worktree_branch: None,
+    })
+    .await
+    .unwrap();
+    bots.settle_and_finish_step(SettleStepInput {
+        step_id: rw1.clone(),
+        status: BotStepStatus::Completed,
+        stop_reason: Some(StopReason::EndTurn),
+        reason_code: None,
+        after_seq: Some(3),
+        usage: Some(TokenUsage {
+            input: 200,
+            output: 100,
+            cached: None,
+            reasoning: None,
+        }),
+        summary: Some("W1 保留证据".into()),
+        error: None,
+        diff_stats: Some(DiffStats {
+            files: 2,
+            additions: 15,
+            deletions: 3,
+        }),
+        worktree_path: None,
+        worktree_branch: None,
+    })
+    .await
+    .unwrap();
+
+    bots.claim_step_launch(&rw2).await.unwrap();
+    bots.mark_step_running(MarkStepRunningInput {
+        step_id: rw2.clone(),
+        worktree_path: None,
+        worktree_branch: None,
+    })
+    .await
+    .unwrap();
+
+    // block_unstarted_steps blocks ONLY W3 and releases W3's quota reservation.
+    let blocked = bots
+        .block_unstarted_steps(
+            &exec3.id,
+            BotReasonCode::ReconciliationPending,
+            Some("W2 进入待核实，阻断未启动项"),
+        )
+        .await
+        .unwrap();
+    assert_eq!(blocked, 1);
+    assert_eq!(
+        bots.block_unstarted_steps(&exec3.id, BotReasonCode::ReconciliationPending, None)
+            .await
+            .unwrap(),
+        0,
+        "second block_unstarted_steps call must be idempotent"
+    );
+    assert_eq!(
+        bots.get_step(&rw3).await.unwrap().unwrap().status,
+        BotStepStatus::Blocked
+    );
+    assert_eq!(
+        bots.get_step(&rw3).await.unwrap().unwrap().reason_code,
+        Some(BotReasonCode::ReconciliationPending)
+    );
+    assert_eq!(
+        bots.daily_quota_usage(&bot.id).await.unwrap().steps_used,
+        quota_with_3_workers - 1
+    );
+
+    // Mark W2 + Run as Reconciling.
+    let rec3 = bots
+        .mark_run_reconciling(MarkRunReconcilingInput {
+            run_id: exec3.id.clone(),
+            expected_revision: None,
+            step_ids: vec![rw2.clone()],
+            reason_code: BotReasonCode::StopUnverified,
+            error: Some("远端停止未证实".into()),
+        })
+        .await
+        .unwrap();
+    assert_eq!(rec3.status, BotRunStatus::Reconciling);
+
+    // Invalid revision rejected on touch_reconciling_reprobe & confirm_reconciling_run_stopped.
+    assert_eq!(
+        bots.touch_reconciling_reprobe(
+            &rec3.id,
+            rec3.revision + 5,
+            BotReasonCode::StopUnverified,
+            None,
+        )
+        .await
+        .unwrap_err()
+        .bot_reason(),
+        Some(BotReasonCode::RevisionMismatch)
+    );
+
+    // Non-reconciling run rejected with InvalidStateTransition.
+    assert_eq!(
+        bots.confirm_reconciling_run_stopped(
+            braid_protocol::BotRunReconcileInput {
+                run_id: reviewed.id.clone(),
+                expected_revision: reviewed.revision,
+                action: braid_protocol::BotReconcileAction::ConfirmStopped,
+            },
+            None,
+        )
+        .await
+        .unwrap_err()
+        .bot_reason(),
+        Some(BotReasonCode::InvalidStateTransition)
+    );
+
+    // Reprobe keeps Reconciling and bumps revision.
+    let reprobed = bots
+        .touch_reconciling_reprobe(
+            &rec3.id,
+            rec3.revision,
+            BotReasonCode::StopUnverified,
+            Some("再次探活仍无法证实已停"),
+        )
+        .await
+        .unwrap();
+    assert_eq!(reprobed.status, BotRunStatus::Reconciling);
+    assert_eq!(reprobed.revision, rec3.revision + 1);
+
+    // ConfirmStopped preserves W1 Completed + Diff, settles W2 Interrupted, keeps W3 Blocked,
+    // resolves Run to Partial (Unverified), appends RunReconciled + RunInterrupted audits, and releases slot!
+    let settled_partial = bots
+        .confirm_reconciling_run_stopped(
+            braid_protocol::BotRunReconcileInput {
+                run_id: reprobed.id.clone(),
+                expected_revision: reprobed.revision,
+                action: braid_protocol::BotReconcileAction::ConfirmStopped,
+            },
+            Some("人工确认远端已停"),
+        )
+        .await
+        .unwrap();
+    assert_eq!(settled_partial.status, BotRunStatus::Partial);
+    assert!(settled_partial.status.has_released_slot());
+    let res = settled_partial.result.as_ref().unwrap();
+    assert_eq!(res.outcome, BotExecutionOutcome::Partial);
+    assert_eq!(res.verification_status, BotVerificationStatus::Unverified);
+    assert!(!res.has_verification_evidence);
+    assert_eq!(res.diff_stats.files, 2);
+    assert_eq!(
+        settled_partial
+            .steps
+            .iter()
+            .find(|s| s.id == rw1)
+            .unwrap()
+            .status,
+        BotStepStatus::Completed
+    );
+    assert_eq!(
+        settled_partial
+            .steps
+            .iter()
+            .find(|s| s.id == rw2)
+            .unwrap()
+            .status,
+        BotStepStatus::Interrupted
+    );
+    assert_eq!(
+        settled_partial
+            .steps
+            .iter()
+            .find(|s| s.id == rw3)
+            .unwrap()
+            .status,
+        BotStepStatus::Blocked
+    );
+
+    let audits = bots
+        .list_audit(BotAuditQuery {
+            bot_id: Some(bot.id.clone()),
+            run_id: Some(settled_partial.id.clone()),
+            limit: Some(50),
+        })
+        .await
+        .unwrap();
+    assert!(
+        audits
+            .iter()
+            .any(|a| a.action == BotAuditAction::RunReconciled)
+    );
+    assert!(
+        audits
+            .iter()
+            .any(|a| a.action == BotAuditAction::RunInterrupted)
+    );
+    assert!(bots.list_recoverable_runs().await.unwrap().is_empty());
+}

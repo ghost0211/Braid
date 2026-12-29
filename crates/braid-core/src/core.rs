@@ -10,8 +10,8 @@ use braid_git::Git;
 use braid_protocol::{
     AdoptComparisonInput, AdoptComparisonResult, AttachmentImageData, BotId, BotMemory,
     BotMemorySaveInput, BotPlanConfirmInput, BotProfile, BotRun, BotRunAcceptInput, BotRunCursor,
-    BotRunId, BotRunPage, BotRunStartInput, BotSaveInput, BotStopReport, BotSummary,
-    CompareVerificationReport, Comparison, ContentBlock, CreateComparisonInput,
+    BotRunId, BotRunPage, BotRunReconcileInput, BotRunStartInput, BotSaveInput, BotStopReport,
+    BotSummary, CompareVerificationReport, Comparison, ContentBlock, CreateComparisonInput,
     CreateScheduleInput, CreateTaskInput, DiscardComparisonInput, EditAndResendInput, Effort,
     ExternalSessionInfo, FileDiff, FileDiffSummary, FileOpenTarget, FileReadResult, GitBranchList,
     GitStatus, HandoffPreview, HandoffTaskInput, ImportExternalSessionInput, MergeStrategy,
@@ -2484,6 +2484,11 @@ impl BraidCore {
     /// Explicitly accepts a `review` Bot Run while preserving execution evidence and verification status.
     pub async fn bot_run_accept(&self, input: BotRunAcceptInput) -> Result<BotRun> {
         self.bots.bot_run_accept(input).await
+    }
+
+    /// Re-probes or manually confirms stop for a `reconciling` Bot Run, releasing its active slot once resolved (contract v1.67).
+    pub async fn bot_run_reconcile(&self, input: BotRunReconcileInput) -> Result<BotRun> {
+        self.bots.bot_run_reconcile(input).await
     }
 }
 
