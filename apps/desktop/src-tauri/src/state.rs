@@ -4580,6 +4580,43 @@ mod tests {
     }
 
     #[test]
+    fn security_csp_allows_sandbox_srcdoc_scripts_without_asset_hash_override() {
+        let raw = include_str!("../tauri.conf.json");
+        let parsed: serde_json::Value = serde_json::from_str(raw).unwrap();
+        let security = &parsed["app"]["security"];
+        let csp = security["csp"]
+            .as_str()
+            .expect("app.security.csp must be set");
+
+        assert!(
+            csp.contains("script-src 'self' 'unsafe-inline'"),
+            "host CSP must permit inline scripts for inherited sandboxed srcdoc iframes: {csp}"
+        );
+        assert!(
+            csp.contains("frame-src") && csp.contains("about:"),
+            "host CSP frame-src must permit about: for srcdoc sandboxes: {csp}"
+        );
+        assert!(
+            !csp.contains("http://[::1]:*"),
+            "host CSP must not contain invalid IPv6 wildcard source http://[::1]:*: {csp}"
+        );
+
+        // Tauri 2 automatically appends SHA-256 hashes of every bundled .js asset to `script-src`
+        // unless `dangerousDisableAssetCspModification` disables `"script-src"`. Per CSP3, any
+        // hash in `script-src` causes Chromium/WebView2 to ignore `'unsafe-inline'`, silently
+        // blocking all Layer 3 skin sandbox and HTML artifact `srcdoc` inline scripts in releases.
+        let disabled = &security["dangerousDisableAssetCspModification"];
+        let disables_script_src = disabled.as_bool() == Some(true)
+            || disabled
+                .as_array()
+                .is_some_and(|list| list.iter().any(|item| item.as_str() == Some("script-src")));
+        assert!(
+            disables_script_src,
+            "app.security.dangerousDisableAssetCspModification must disable \"script-src\" so Tauri does not inject .js SHA-256 hashes that nullify 'unsafe-inline' inside srcdoc sandboxes"
+        );
+    }
+
+    #[test]
     fn bundle_config_enables_current_user_nsis_and_complete_icon_set() {
         let raw = include_str!("../tauri.conf.json");
         let parsed: serde_json::Value = serde_json::from_str(raw).unwrap();

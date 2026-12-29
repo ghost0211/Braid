@@ -2,6 +2,12 @@
 
 本文件记录每个正式版本的面向用户更新说明。`.github/workflows/release.yml` 在发布时会自动提取对应版本小节写入应用内自动更新清单（`latest.json`）与 GitHub Release 正文。
 
+## v0.8.10 (2026-12-29)
+
+### 皮肤第 3 层沙箱正式版 CSP 拦截修复
+- **修复「珊瑚水族馆 3.0.0」在正式安装包下鱼群与水波完全不显示**：在 `tauri.conf.json` 中启用 `dangerousDisableAssetCspModification: ["script-src"]`，阻止 Tauri 2 在正式构建时自动向 `script-src` 追加全部 `.js` 分片的 `'sha256-...'` 哈希（按 CSP3 规范，哈希存在会使 `'unsafe-inline'` 失效并经由 `srcdoc` 继承链拦截沙箱内联脚本，同时也会影响内联脚本型 HTML 产物预览）；同步清理 `frame-src` 中无效的 `http://[::1]:*` 语法。
+- **全 4 层沙箱 `color-scheme` 显式对齐**：外层 `<iframe>`、外层 `srcdoc`、内层 `<iframe>` 与内层 `srcdoc` 统一显式声明 `color-scheme: light` 与透明背景，彻底消除不同 WebView 引擎在深浅主题切换时的透明底色偏差（更新客户端后自动生效，已安装皮肤包无需重装）。
+
 ## v0.8.9 (2026-12-29)
 
 ### 皮肤引擎兼容性修复（WP-152）

@@ -4,7 +4,11 @@
 > 状态：未开始 / 进行中 / 待合并 / 已合并 / 阻塞
 
 ## 当前阶段
-`v0.8.9` 已发布：在 `v0.8.8` 基础上合入皮肤解耦引擎兼容性精修（WP-152）与 SSH 远端原生 CLI 终端接续 PATH 引导修复（零契约变更、零数据库迁移）：
+`v0.8.10` 已发布：修复正式安装包中 Tauri 2 自动追加 `script-src` `.js` SHA-256 哈希导致第 3 层皮肤沙箱（珊瑚水族馆 3.0.0 鱼群/水母/波纹）与 HTML 产物 `srcdoc` 内联脚本被拦截的问题（零契约变更、零数据库迁移）：
+- **正式版 CSP 放行 `srcdoc` 沙箱内联脚本**：在 `apps/desktop/src-tauri/tauri.conf.json` 配置 `dangerousDisableAssetCspModification: ["script-src"]` 并移除 `frame-src` 中无效的 `http://[::1]:*` 源表达式，新增 Rust 单测与 Playwright CSP 回归；
+- **全 4 层沙箱显式 `color-scheme: light` 对齐**：外层/内层 `<iframe>` 与 `srcdoc` 统一声明 `color-scheme: light` 与透明背景（更新客户端后直接生效，已安装皮肤包无需重装）。
+
+`v0.8.9` 摘要：在 `v0.8.8` 基础上合入皮肤解耦引擎兼容性精修（WP-152）与 SSH 远端原生 CLI 终端接续 PATH 引导修复（零契约变更、零数据库迁移）：
 - **皮肤解耦引擎兼容性修复（WP-152）**：修复深色模式下第 3 层透明沙箱 `<iframe>` 被 Chromium 补白底（`color-scheme: normal`）、修复「减少动态」隐藏/恢复后沙箱二次加载守卫误伤，以及全局壁纸皮肤导航/侧栏混色可读性与窄窗抽屉不透明防穿透（修复随客户端生效，已安装皮肤包无需重装）；
 - **SSH 远端「在系统终端继续」PATH / NVM 引导修复**：为远端 SSH 恢复脚本补齐用户/工具 `PATH`、`~/.profile` 与 `nvm.sh` 回退并保持单行无双引号，兼容 Windows PowerShell 5.1 与剪贴板复制执行。
 

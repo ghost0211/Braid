@@ -1,3 +1,5 @@
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
 import { expect, type Page, test } from "@playwright/test";
 import { conversation, openTab, withMockSetup } from "./helpers";
 
@@ -186,4 +188,84 @@ test("仅水族馆运行中的会话显示游鱼，减少动态时停游", async
     await useSkinsStore.getState().restoreDefault();
   });
   await expect(fish).toHaveCSS("animation-name", "ui-spin");
+});
+
+test("正式版 Tauri CSP 头下双层沙箱场景可正常绘制且零 CSP 报错", async ({
+  page,
+}) => {
+  const tauriConf = JSON.parse(
+    readFileSync(
+      resolve(process.cwd(), "apps/desktop/src-tauri/tauri.conf.json"),
+      "utf8",
+    ),
+  ) as {
+    app?: {
+      security?: {
+        csp?: string;
+        dangerousDisableAssetCspModification?: boolean | string[];
+      };
+    };
+  };
+  const csp = tauriConf.app?.security?.csp ?? "";
+  const disabled = tauriConf.app?.security?.dangerousDisableAssetCspModification;
+  expect(
+    disabled === true ||
+      (Array.isArray(disabled) && disabled.includes("script-src")),
+  ).toBe(true);
+  expect(csp).not.toContain("http://[::1]:*");
+
+  const cspErrors: string[] = [];
+  page.on("console", (msg) => {
+    if (msg.type() === "error" && /Content Security Policy/i.test(msg.text())) {
+      cspErrors.push(msg.text());
+    }
+  });
+
+  await page.route(
+    /\/$/,
+    async (route) => {
+      if (route.request().resourceType() !== "document") {
+        await route.continue();
+        return;
+      }
+      const response = await route.fetch();
+      await route.fulfill({
+        response,
+        headers: {
+          ...response.headers(),
+          "content-security-policy": csp,
+        },
+      });
+    },
+    { times: 1 },
+  );
+
+  await withMockSetup(
+    page,
+    `
+    await api.skinRegistryInstall("official", "coral-aquarium");
+    await api.skinSettingsSet({ ...(await api.skinSettingsGet()), activeSkinId: "coral-aquarium" });
+  `,
+  );
+  await expect(conversation(page)).toBeVisible();
+  const canvas = page
+    .getByTestId("skin-scene-sandbox")
+    .contentFrame()
+    .frameLocator("iframe")
+    .locator("canvas");
+  await expect(canvas).toBeVisible();
+  await expect
+    .poll(async () =>
+      canvas.evaluate((el) => {
+        const c = el as HTMLCanvasElement;
+        const data = c.getContext("2d")!.getImageData(0, 0, c.width, c.height);
+        let nonZero = 0;
+        for (let i = 3; i < data.data.length; i += 64) {
+          if (data.data[i] > 32) nonZero += 1;
+        }
+        return nonZero;
+      }),
+    )
+    .toBeGreaterThan(200);
+  expect(cspErrors).toEqual([]);
 });

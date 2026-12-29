@@ -2066,9 +2066,10 @@
 }
 
 .skin-scene-sandbox {
-  /* Match the transparent srcdoc's default scheme. A dark embedding frame
-     otherwise gives the sandbox an opaque white canvas in Chromium. */
-  color-scheme: normal;
+  /* Explicitly match the transparent outer and inner srcdoc documents' `light`
+     color-scheme across Chromium/WebView2/WebKit so dark-mode host frames never
+     paint an opaque white backing canvas behind the sandbox. */
+  color-scheme: light;
   position: absolute;
   inset: 0;
   width: 100%;

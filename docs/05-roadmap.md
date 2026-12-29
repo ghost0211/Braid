@@ -1,4 +1,4 @@
-# Braid 后续迭代路线图（v0.2.1 – v0.8.9）
+# Braid 后续迭代路线图（v0.2.1 – v0.8.10）
 
 > 本文档记录 `v0.2.0` 完成原 PRD Windows 端全部需求后，经确认的下一阶段产品演进规划与技术选型基线。具体工作包按波次拆卡至 `docs/tasks/WP-xx-*.md`。
 
@@ -25,6 +25,7 @@
 | **v0.8.7** | 海风磨坊高刷合成器实时叶片与珊瑚水族馆景深/生物细节升级 | WP-149 为珊瑚水族馆新增实时水面波纹与光线亮度联动、水平椭圆截面立体鱼体转向、带划水/滑行/回桨动力的重绘海龟及侧栏运行中会话摆尾游鱼状态；WP-150 契约 `v1.60` 零迁移追加 `SkinBackgroundMotionKind::Windmill`，将海风磨坊四叶风车与塔身投影改由 GPU 合成器按屏幕原生刷新率旋转并同步微调透明度/模糊/遮罩，重编无叶片循环底片使 `windmill-coast 2.0.0` 体积由 9.9 MB 降至 3.8 MB（市场最低版本 `0.8.7`）；顺手修复 Windows 进程树单测 PID 复用误报 | 已发布（2026-12-28） |
 | **v0.8.8** | 内置 Agent `/login` 与第三方网关、三层皮肤动效解耦（全量 34 套皮肤升级）与超长会话 3 级时间轴 | 契约 `v1.61–v1.65`：内置 Agent 本机/SSH 统一 `/login` & `/logout` 认证流与认证来源；Claude Code & Codex 第三方模型与兼容网关（OS Keychain + 环境变量隔离、`/models` 探活与别名映射）；三层皮肤解耦架构（白名单 `effects.css` + 作用域化动画 SVG + 6 态状态图标槽、声明式 GPU `sceneLayers`、双层零权限沙箱 `sceneSandbox`）及全量 34 套官方皮肤适配升级（`coral-aquarium 3.0.0`、`windmill-coast 3.0.0`、`steampunk-brass 2.1.0` 等，`minAppVersion: 0.8.8`）；超长会话左侧时间轴每 10 组合并大长条与双栏 2 级菜单；修复 Antigravity/Codex 多额度池转交误报与全量安全加固 | 已发布（2026-12-29） |
 | **v0.8.9** | 皮肤解耦引擎兼容性精修与 SSH 远端系统终端 PATH 引导修复 | WP-152 修复深色模式下第 3 层透明沙箱 iframe 补白底、修复「减少动态」恢复误拦截与全局壁纸皮肤导航/侧栏/窄窗抽屉可读性（已安装皮肤包无需重装）；修复 SSH 远端会话「在系统终端继续」非登录 shell 找不到 `agy` 等 CLI 的 PATH/NVM 引导并保持 Windows PowerShell 5.1 单行无双引号安全传参 | 已发布（2026-12-29） |
+| **v0.8.10** | 正式版 Tauri CSP 沙箱脚本拦截修复与全 4 层 `color-scheme` 对齐 | 在 `tauri.conf.json` 配置 `dangerousDisableAssetCspModification: ["script-src"]` 并移除无效 `http://[::1]:*`，根治 Tauri 2 正式构建追加 435 个 `.js` SHA-256 哈希使 `'unsafe-inline'` 失效、导致「珊瑚水族馆 3.0.0」第 3 层沙箱鱼群/水母/波纹与 HTML 产物 `srcdoc` 内联脚本在正式版被拦截的问题；全 4 层沙箱显式对齐 `color-scheme: light` | 已发布（2026-12-29） |
 | 独立支线 | **WP-52** macOS 适配 | macOS 窗口/标题栏/子进程回收/打包签名实机适配 | 已合入 `main` |
 
 ---
