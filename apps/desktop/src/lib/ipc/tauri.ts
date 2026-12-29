@@ -379,6 +379,7 @@ export const tauriApi: BraidApi = {
   botRunCancel: (runId) => invoke("bot_run_cancel", { runId }),
   botStopAll: () => invoke("bot_stop_all"),
   botRunAccept: (input) => invoke("bot_run_accept", { input }),
+  botRunReconcile: (input) => invoke("bot_run_reconcile", { input }),
 };
 
 interface TauriDebugWindow extends Window {

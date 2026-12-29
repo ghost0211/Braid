@@ -7,9 +7,14 @@ import {
   type BotSaveInput,
   type SshHostConfig,
 } from "@braid/protocol-ts";
-import { describe, expect, test } from "vitest";
+import { describe, expect, test, vi } from "vitest";
 import { createMockApi } from "../mock";
-import { createMockBotsModule, sha256Hex, utf8ByteLength } from "./bots";
+import {
+  createMockBotsModule,
+  DEFAULT_BOT_ASYNC_TRANSITION_DELAY_MS,
+  sha256Hex,
+  utf8ByteLength,
+} from "./bots";
 import { createSeedState } from "./seed";
 
 const rawBotFixtures = import.meta.glob<string>(
@@ -1018,5 +1023,543 @@ describe("WP-154 resettable in-memory Bot mock", () => {
     await expect(mod.api.botGet(extra.id)).rejects.toMatchObject({
       code: "not_found",
     });
+  });
+});
+
+describe("WP-162A v1.67 botRunReconcile & realistic async transition mock", () => {
+  test("botRunReconcile validates not_found, non-reconciling state, stale revision, reprobe hold, confirmStopped settlement, and slot release", async () => {
+    let clock = 1_800_000_000_000;
+    const api = createMockApi({
+      bots: { now: () => clock, seedDefault: false },
+    });
+    const bot = await api.botSave(makeBotSaveInput());
+
+    // Unknown runId -> not_found
+    await expect(
+      api.botRunReconcile({
+        runId: "run-does-not-exist",
+        expectedRevision: 1,
+        action: "reprobe",
+      }),
+    ).rejects.toMatchObject({ code: "not_found" });
+
+    // Non-reconciling run -> conflict + [invalidStateTransition]
+    const answerRun = await api.botRunStart({
+      botId: bot.id,
+      requestId: "req-reconcile-non-reconciling",
+      mode: "answer",
+      goal: "普通直接答复",
+      expectedProfileRevision: bot.revision,
+      expectedMemoryRevision: bot.memoryRevision,
+    });
+    expect(answerRun.status).toBe("review");
+    await expect(
+      api.botRunReconcile({
+        runId: answerRun.id,
+        expectedRevision: answerRun.revision,
+        action: "confirmStopped",
+      }),
+    ).rejects.toMatchObject({
+      code: "conflict",
+      message: expect.stringContaining("[invalidStateTransition]"),
+    });
+
+    // Enter reconciling via [mock:unverified-stop]
+    clock += 1_000;
+    const started = await api.botRunStart({
+      botId: bot.id,
+      requestId: "req-reconcile-stuck",
+      mode: "answer",
+      goal: "[mock:planning] [mock:unverified-stop] 无法证实远端停止",
+      expectedProfileRevision: bot.revision,
+      expectedMemoryRevision: bot.memoryRevision,
+    });
+    expect(started.status).toBe("planning");
+
+    clock += 1_000;
+    const reconciling = await api.botRunCancel(started.id);
+    expect(reconciling.status).toBe("reconciling");
+    expect(reconciling.reasonCode).toBe("stopUnverified");
+
+    // Repeated cancel & botStopAll cannot escape reconciling (BUG-04 invariant)
+    const cancelAgain = await api.botRunCancel(started.id);
+    expect(cancelAgain.status).toBe("reconciling");
+    const stopAllAgain = await api.botStopAll();
+    expect(stopAllAgain.unverifiedCount).toBe(1);
+    expect((await api.botRunGet(started.id)).status).toBe("reconciling");
+
+    // Execution slot remains occupied while reconciling
+    await expect(
+      api.botRunStart({
+        botId: bot.id,
+        requestId: "req-blocked-by-reconciling",
+        mode: "answer",
+        goal: "尝试在占槽时启动",
+        expectedProfileRevision: bot.revision,
+        expectedMemoryRevision: bot.memoryRevision,
+      }),
+    ).rejects.toMatchObject({
+      code: "conflict",
+      message: expect.stringContaining("[activeRunExists]"),
+    });
+
+    // Stale expectedRevision -> conflict + [revisionMismatch]
+    await expect(
+      api.botRunReconcile({
+        runId: started.id,
+        expectedRevision: reconciling.revision - 1,
+        action: "confirmStopped",
+      }),
+    ).rejects.toMatchObject({
+      code: "conflict",
+      message: expect.stringContaining("[revisionMismatch]"),
+    });
+
+    // reprobe without recovery signal keeps reconciling, clarifies still pending, keeps slot occupied
+    clock += 1_000;
+    const reprobed = await api.botRunReconcile({
+      runId: started.id,
+      expectedRevision: reconciling.revision,
+      action: "reprobe",
+    });
+    expect(reprobed.status).toBe("reconciling");
+    expect(reprobed.revision).toBe(reconciling.revision + 1);
+    expect(reprobed.error).toContain("仍无法证实");
+
+    // confirmStopped settles reconciling steps to interrupted, synthesizes unverified BotResult, and releases slot
+    clock += 1_000;
+    const settled = await api.botRunReconcile({
+      runId: started.id,
+      expectedRevision: reprobed.revision,
+      action: "confirmStopped",
+    });
+    expect(settled.status).toBe("interrupted");
+    expect(settled.revision).toBe(reprobed.revision + 1);
+    expect(settled.steps[0].status).toBe("interrupted");
+    expect(settled.result?.outcome).toBe("interrupted");
+    expect(settled.result?.verificationStatus).toBe("unverified");
+    expect(settled.result?.hasVerificationEvidence).toBe(false);
+
+    // Linked task is no longer running and summary no longer surfaces reconcile pending
+    const linkedTask = await api.taskGet(settled.steps[0].taskId as string);
+    expect(linkedTask.status).toBe("cancelled");
+    const [summaryAfter] = await api.botList();
+    expect(
+      summaryAfter.pendingActions.some((a) => a.kind === "reconcile"),
+    ).toBe(false);
+    expect(summaryAfter.currentRun?.id).toBe(started.id);
+    expect(summaryAfter.currentRun?.status).toBe("interrupted");
+    expect(summaryAfter.currentRun?.pendingKind).toBeUndefined();
+    expect(summaryAfter.activeTaskIds).toHaveLength(0);
+
+    // Execution slot is released: Bot can immediately start a new delegation Run
+    clock += 1_000;
+    const nextRun = await api.botRunStart({
+      botId: bot.id,
+      requestId: "req-after-reconcile-release",
+      mode: "answer",
+      goal: "解除占槽后的新委托",
+      expectedProfileRevision: bot.revision,
+      expectedMemoryRevision: bot.memoryRevision,
+    });
+    expect(nextRun.status).toBe("review");
+  });
+
+  test("botRunReconcile preserves completed worker evidence as partial on confirmStopped and auto-settles [mock:reprobe-settled]", async () => {
+    let clock = 1_800_000_000_000;
+    const api = createMockApi({
+      bots: { now: () => clock, seedDefault: false },
+    });
+    const bot = await api.botSave(makeBotSaveInput());
+
+    // Part A: mixed completed worker + reconciling worker -> confirmStopped yields partial with preserved evidence
+    const planA = await api.botRunStart({
+      botId: bot.id,
+      requestId: "req-mixed-confirm",
+      mode: "plan",
+      goal: "[mock:approval] [mock:unverified-stop] 混合已完成与待核实步骤",
+      expectedProfileRevision: bot.revision,
+      expectedMemoryRevision: bot.memoryRevision,
+    });
+    const execA = await api.botPlanConfirm({
+      runId: planA.id,
+      expectedRevision: planA.revision,
+      items: (planA.plan?.items ?? []).map((item) => ({
+        id: item.id,
+        title: item.title,
+        targetKey: item.targetKey,
+        prompt: item.prompt,
+      })),
+    });
+    expect(execA.status).toBe("executing");
+    expect(execA.steps[1].status).toBe("waitingApproval");
+    expect(execA.steps[2].status).toBe("running");
+
+    // Approve worker 1 -> completed with summary & usage while worker 2 stays running
+    clock += 1_000;
+    await api.approvalRespond(
+      execA.steps[1].taskId as string,
+      execA.steps[1].waitingRequestId as string,
+      "allow",
+    );
+    const midA = await api.botRunGet(execA.id);
+    expect(midA.steps[1].status).toBe("completed");
+    const w1Summary = midA.steps[1].summary;
+    const w1Usage = midA.steps[1].usage;
+    expect(w1Summary).toBeTruthy();
+
+    // Cancel -> worker 1 stays completed, worker 2 enters reconciling
+    clock += 1_000;
+    const reconcilingA = await api.botRunCancel(execA.id);
+    expect(reconcilingA.status).toBe("reconciling");
+    expect(reconcilingA.steps[1].status).toBe("completed");
+    expect(reconcilingA.steps[2].status).toBe("reconciling");
+
+    // confirmStopped -> partial, worker 1 evidence intact, worker 2 interrupted, slot released
+    clock += 1_000;
+    const partialA = await api.botRunReconcile({
+      runId: execA.id,
+      expectedRevision: reconcilingA.revision,
+      action: "confirmStopped",
+    });
+    expect(partialA.status).toBe("partial");
+    expect(partialA.steps[1].status).toBe("completed");
+    expect(partialA.steps[1].summary).toBe(w1Summary);
+    expect(partialA.steps[1].usage).toEqual(w1Usage);
+    expect(partialA.steps[2].status).toBe("interrupted");
+    expect(partialA.result?.outcome).toBe("partial");
+    expect(partialA.result?.verificationStatus).toBe("unverified");
+
+    // Part B: [mock:reprobe-settled] auto-settles via reprobe (interrupted when 0 workers completed)
+    clock += 1_000;
+    const planB = await api.botRunStart({
+      botId: bot.id,
+      requestId: "req-reprobe-settled-interrupted",
+      mode: "plan",
+      goal: "[mock:unverified-stop] [mock:reprobe-settled] 探测确认已停",
+      expectedProfileRevision: bot.revision,
+      expectedMemoryRevision: bot.memoryRevision,
+    });
+    const execB = await api.botPlanConfirm({
+      runId: planB.id,
+      expectedRevision: planB.revision,
+      items: (planB.plan?.items ?? []).map((item) => ({
+        id: item.id,
+        title: item.title,
+        targetKey: item.targetKey,
+        prompt: item.prompt,
+      })),
+    });
+    const reconcilingB = await api.botRunCancel(execB.id);
+    expect(reconcilingB.status).toBe("reconciling");
+
+    clock += 1_000;
+    const settledB = await api.botRunReconcile({
+      runId: execB.id,
+      expectedRevision: reconcilingB.revision,
+      action: "reprobe",
+    });
+    expect(settledB.status).toBe("interrupted");
+    expect(settledB.steps[1].status).toBe("interrupted");
+    expect(settledB.steps[2].status).toBe("interrupted");
+    expect(settledB.result?.outcome).toBe("interrupted");
+    expect(settledB.result?.verificationStatus).toBe("unverified");
+
+    // Part C: [mock:approval] [mock:unverified-stop] [mock:reprobe-settled] -> reprobe yields partial
+    clock += 1_000;
+    const planC = await api.botRunStart({
+      botId: bot.id,
+      requestId: "req-reprobe-settled-partial",
+      mode: "plan",
+      goal: "[mock:approval] [mock:unverified-stop] [mock:reprobe-settled] 部分完成自动探测结算",
+      expectedProfileRevision: bot.revision,
+      expectedMemoryRevision: bot.memoryRevision,
+    });
+    const execC = await api.botPlanConfirm({
+      runId: planC.id,
+      expectedRevision: planC.revision,
+      items: (planC.plan?.items ?? []).map((item) => ({
+        id: item.id,
+        title: item.title,
+        targetKey: item.targetKey,
+        prompt: item.prompt,
+      })),
+    });
+    await api.approvalRespond(
+      execC.steps[1].taskId as string,
+      execC.steps[1].waitingRequestId as string,
+      "allow",
+    );
+    const reconcilingC = await api.botRunCancel(execC.id);
+    const settledC = await api.botRunReconcile({
+      runId: execC.id,
+      expectedRevision: reconcilingC.revision,
+      action: "reprobe",
+    });
+    expect(settledC.status).toBe("partial");
+    expect(settledC.steps[1].status).toBe("completed");
+    expect(settledC.steps[2].status).toBe("interrupted");
+    expect(settledC.result?.outcome).toBe("partial");
+
+    // Slot is released after reprobe settlement
+    const followup = await api.botRunStart({
+      botId: bot.id,
+      requestId: "req-after-reprobe-settled",
+      mode: "answer",
+      goal: "探测释放后的新委托",
+      expectedProfileRevision: bot.revision,
+      expectedMemoryRevision: bot.memoryRevision,
+    });
+    expect(followup.status).toBe("review");
+  });
+
+  test("supports deterministic zero-timer async state transitions ([mock:async-plan], [mock:async-answer], [mock:async-exec]) with event and silent-polling modes", async () => {
+    let clock = 1_800_000_000_000;
+    const api = createMockApi({
+      bots: {
+        now: () => clock,
+        seedDefault: false,
+        asyncTransitionDelayMs: null,
+      },
+    });
+    const bot = await api.botSave(makeBotSaveInput());
+
+    const taskEvents: string[] = [];
+    const taskUpdates: string[] = [];
+    const unsubEvent = api.onTaskEvent((env) =>
+      taskEvents.push(`${env.taskId}:${env.event.type}`),
+    );
+    const unsubUpdate = api.onTaskUpdated((task) =>
+      taskUpdates.push(`${task.id}:${task.status}`),
+    );
+
+    try {
+      // 1. [mock:async-plan] + [mock:async-exec] full real-backend-like lifecycle
+      const startedPlan = await api.botRunStart({
+        botId: bot.id,
+        requestId: "req-async-plan-exec",
+        mode: "plan",
+        goal: "[mock:async-plan] [mock:async-exec] 模拟真实异步规划与执行",
+        expectedProfileRevision: bot.revision,
+        expectedMemoryRevision: bot.memoryRevision,
+      });
+      expect(startedPlan.status).toBe("planning");
+      expect(startedPlan.revision).toBe(1);
+      expect(startedPlan.plan ?? null).toBeNull();
+      expect(startedPlan.steps).toHaveLength(1);
+      expect(startedPlan.steps[0].status).toBe("running");
+      expect(api.pendingAsyncTransitionCount()).toBe(1);
+
+      // Idempotent replay while still planning does not double-queue
+      const replayPlanning = await api.botRunStart({
+        botId: bot.id,
+        requestId: "req-async-plan-exec",
+        mode: "plan",
+        goal: "[mock:async-plan] [mock:async-exec] 模拟真实异步规划与执行",
+        expectedProfileRevision: bot.revision,
+        expectedMemoryRevision: bot.memoryRevision,
+      });
+      expect(replayPlanning.id).toBe(startedPlan.id);
+      expect(api.pendingAsyncTransitionCount()).toBe(1);
+
+      taskEvents.length = 0;
+      taskUpdates.length = 0;
+      clock += 1_000;
+      expect(api.advanceAsyncTransitions()).toBe(1);
+      expect(api.pendingAsyncTransitionCount()).toBe(0);
+
+      const awaitingPlan = await api.botRunGet(startedPlan.id);
+      expect(awaitingPlan.status).toBe("awaitingPlan");
+      expect(awaitingPlan.revision).toBe(2);
+      expect(awaitingPlan.plan?.items).toHaveLength(2);
+      expect(awaitingPlan.steps).toHaveLength(1);
+      expect(awaitingPlan.steps[0].status).toBe("completed");
+      expect(taskEvents.some((e) => e.endsWith(":turnCompleted"))).toBe(true);
+      expect(taskUpdates.some((u) => u.endsWith(":idle"))).toBe(true);
+
+      // Confirm plan -> immediately returns executing with running workers
+      clock += 1_000;
+      const executing = await api.botPlanConfirm({
+        runId: awaitingPlan.id,
+        expectedRevision: awaitingPlan.revision,
+        items: (awaitingPlan.plan?.items ?? []).map((item) => ({
+          id: item.id,
+          title: item.title,
+          targetKey: item.targetKey,
+          prompt: item.prompt,
+        })),
+      });
+      expect(executing.status).toBe("executing");
+      expect(executing.revision).toBe(3);
+      expect(executing.steps).toHaveLength(3);
+      expect(executing.steps[1].status).toBe("running");
+      expect(executing.steps[2].status).toBe("running");
+      expect(api.pendingAsyncTransitionCount()).toBe(1);
+
+      taskEvents.length = 0;
+      taskUpdates.length = 0;
+      clock += 1_000;
+      expect(api.advanceAsyncTransitions(executing.id)).toBe(1);
+      expect(api.pendingAsyncTransitionCount()).toBe(0);
+
+      const reviewRun = await api.botRunGet(executing.id);
+      expect(reviewRun.status).toBe("review");
+      expect(reviewRun.revision).toBe(4);
+      expect(reviewRun.steps[1].status).toBe("completed");
+      expect(reviewRun.steps[2].status).toBe("completed");
+      expect(reviewRun.result?.outcome).toBe("succeeded");
+      expect(reviewRun.result?.verificationStatus).toBe("unverified");
+      expect(taskEvents.some((e) => e.endsWith(":turnCompleted"))).toBe(true);
+      expect(taskUpdates.some((u) => u.endsWith(":idle"))).toBe(true);
+
+      // 2. [mock:async-answer]: planning -> review
+      clock += 1_000;
+      const asyncAnswer = await api.botRunStart({
+        botId: bot.id,
+        requestId: "req-async-answer",
+        mode: "answer",
+        goal: "[mock:async-answer] 异步直接答复",
+        expectedProfileRevision: bot.revision,
+        expectedMemoryRevision: bot.memoryRevision,
+      });
+      expect(asyncAnswer.status).toBe("planning");
+      expect(asyncAnswer.steps[0].status).toBe("running");
+      expect(api.pendingAsyncTransitionCount()).toBe(1);
+
+      clock += 1_000;
+      expect(api.advanceAsyncTransitions()).toBe(1);
+      const answered = await api.botRunGet(asyncAnswer.id);
+      expect(answered.status).toBe("review");
+      expect(answered.revision).toBe(2);
+      expect(answered.steps[0].status).toBe("completed");
+      expect(answered.result?.outcome).toBe("succeeded");
+      expect(answered.result?.items[0].summary).toContain("异步直接答复");
+
+      // 3. [mock:silent-async] suppresses push notifications so polling-only sync can be tested (BUG-01)
+      clock += 1_000;
+      const silentPlan = await api.botRunStart({
+        botId: bot.id,
+        requestId: "req-async-silent",
+        mode: "plan",
+        goal: "[mock:async-plan] [mock:async-exec] [mock:silent-async] 纯轮询同步测试",
+        expectedProfileRevision: bot.revision,
+        expectedMemoryRevision: bot.memoryRevision,
+      });
+      expect(silentPlan.status).toBe("planning");
+
+      taskEvents.length = 0;
+      taskUpdates.length = 0;
+      expect(api.advanceAsyncTransitions(silentPlan.id)).toBe(1);
+      expect(taskEvents).toHaveLength(0);
+      expect(taskUpdates).toHaveLength(0);
+      const silentAwaiting = await api.botRunGet(silentPlan.id);
+      expect(silentAwaiting.status).toBe("awaitingPlan");
+
+      const silentExec = await api.botPlanConfirm({
+        runId: silentAwaiting.id,
+        expectedRevision: silentAwaiting.revision,
+        items: (silentAwaiting.plan?.items ?? []).map((item) => ({
+          id: item.id,
+          title: item.title,
+          targetKey: item.targetKey,
+          prompt: item.prompt,
+        })),
+      });
+      expect(silentExec.status).toBe("executing");
+
+      taskEvents.length = 0;
+      taskUpdates.length = 0;
+      expect(api.advanceAsyncTransitions(silentExec.id)).toBe(1);
+      expect(taskEvents).toHaveLength(0);
+      expect(taskUpdates).toHaveLength(0);
+      expect((await api.botRunGet(silentExec.id)).status).toBe("review");
+
+      // 4. Cancelling while an async transition is queued clears it cleanly and never overwrites cancelled
+      clock += 1_000;
+      const toCancel = await api.botRunStart({
+        botId: bot.id,
+        requestId: "req-async-cancel",
+        mode: "plan",
+        goal: "[mock:async-plan] 规划中途取消",
+        expectedProfileRevision: bot.revision,
+        expectedMemoryRevision: bot.memoryRevision,
+      });
+      expect(toCancel.status).toBe("planning");
+      expect(api.pendingAsyncTransitionCount()).toBe(1);
+
+      const cancelled = await api.botRunCancel(toCancel.id);
+      expect(cancelled.status).toBe("cancelled");
+      expect(api.pendingAsyncTransitionCount()).toBe(0);
+      expect(api.advanceAsyncTransitions()).toBe(0);
+      expect((await api.botRunGet(toCancel.id)).status).toBe("cancelled");
+    } finally {
+      unsubEvent();
+      unsubUpdate();
+    }
+  });
+
+  test("auto-fires async transitions on configured asyncTransitionDelayMs timer and cancels timers on resetBots", async () => {
+    vi.useFakeTimers();
+    try {
+      expect(DEFAULT_BOT_ASYNC_TRANSITION_DELAY_MS).toBe(300);
+
+      // Default 300ms delay + emitAsyncTaskEvents: false
+      const api = createMockApi({
+        bots: { seedDefault: false, emitAsyncTaskEvents: false },
+      });
+      const bot = await api.botSave(makeBotSaveInput());
+
+      const pushedEvents: string[] = [];
+      const unsub = api.onTaskEvent((env) => pushedEvents.push(env.event.type));
+      try {
+        const started = await api.botRunStart({
+          botId: bot.id,
+          requestId: "req-timer-default",
+          mode: "plan",
+          goal: "[mock:async-plan] 默认 300ms 自动流转",
+          expectedProfileRevision: bot.revision,
+          expectedMemoryRevision: bot.memoryRevision,
+        });
+        expect(started.status).toBe("planning");
+        pushedEvents.length = 0;
+
+        vi.advanceTimersByTime(299);
+        expect((await api.botRunGet(started.id)).status).toBe("planning");
+
+        vi.advanceTimersByTime(1);
+        const afterTimer = await api.botRunGet(started.id);
+        expect(afterTimer.status).toBe("awaitingPlan");
+        expect(afterTimer.plan?.items).toHaveLength(2);
+        // emitAsyncTaskEvents: false suppressed push notifications
+        expect(pushedEvents).toHaveLength(0);
+      } finally {
+        unsub();
+      }
+
+      // Custom 50ms delay + resetBots cancels pending timer cleanly
+      const fastApi = createMockApi({
+        bots: { seedDefault: false, asyncTransitionDelayMs: 50 },
+      });
+      const fastBot = await fastApi.botSave(makeBotSaveInput());
+      const pendingRun = await fastApi.botRunStart({
+        botId: fastBot.id,
+        requestId: "req-timer-reset",
+        mode: "answer",
+        goal: "[mock:async-answer] 重置前待触发",
+        expectedProfileRevision: fastBot.revision,
+        expectedMemoryRevision: fastBot.memoryRevision,
+      });
+      expect(pendingRun.status).toBe("planning");
+      expect(fastApi.pendingAsyncTransitionCount()).toBe(1);
+
+      fastApi.resetBots();
+      expect(fastApi.pendingAsyncTransitionCount()).toBe(0);
+      vi.advanceTimersByTime(100);
+      await expect(fastApi.botRunGet(pendingRun.id)).rejects.toMatchObject({
+        code: "not_found",
+      });
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

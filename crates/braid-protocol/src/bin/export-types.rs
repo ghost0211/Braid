@@ -339,6 +339,8 @@ fn generate(out_dir: &Path) -> Result<(), Box<dyn Error>> {
         braid_protocol::BotRunCursor,
         braid_protocol::BotRunPage,
         braid_protocol::BotRunAcceptInput,
+        braid_protocol::BotReconcileAction,
+        braid_protocol::BotRunReconcileInput,
         braid_protocol::BotStopItem,
         braid_protocol::BotStopReport,
     );

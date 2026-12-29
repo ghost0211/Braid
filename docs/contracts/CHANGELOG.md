@@ -851,3 +851,16 @@
   - `bot_stop_all() -> BotStopReport`（TS：`botStopAll`）
   - `bot_run_accept(input: BotRunAcceptInput) -> BotRun`（TS：`botRunAccept`）
 - **影响的工作包**：WP-154（协议、生成物、Fixtures、IPC 客户端与 Mock）、WP-155（存储与迁移）、WP-156（记忆与计划校验）、WP-157（工作区 UI）、WP-158（托管执行）、WP-159（核心调度与 Tauri 命令注册）、WP-160（导航与统一待办）、WP-161（联调验收）。均为向后兼容追加。
+
+## v1.67 · 2026-12-29 · WP-162A Braid Bots `reconciling` 人工核实解除占槽契约 `bot_run_reconcile`（兼容追加）
+
+依据 `02-architecture.md` 第 10 节流程，向 Braid Bots 协议模块（`crates/braid-protocol/src/bots.rs`）兼容追加第 13 个桌面 IPC 命令 `bot_run_reconcile` 与配套输入 DTO，不修改或删除任何既有 `BotReasonCode`、`BotAuditAction`、`BotRun` 字段或 SQLite 表结构（直接复用既有 `BotAuditAction::RunReconciled` / `RunInterrupted` 与 `BotReasonCode::StopUnverified` / `InterruptedOnRestart` / `UserCancelled`）。
+
+- **动机**：修复 v0.9.0 审核缺陷 BUG-04——当 SSH 断线或取消超时导致 Run 进入 `reconciling`（待核实占槽）后，重复取消与重启均无法退出 `reconciling` 解除占槽，需提供显式的「重新核实（`reprobe`）」与「人工确认已停止（`confirmStopped`）」受控退出通道。
+- **新增 DTO 与状态机辅助（`crates/braid-protocol/src/bots.rs` → `@braid/protocol-ts`）**：
+  - `BotReconcileAction`（`#[serde(rename_all = "camelCase")]`）：`"reprobe"`（重新探测实时会话/持久化事件，若已停则自动结算释放执行槽）| `"confirmStopped"`（用户人工确认远端/子进程已停止，强制结算 `reconciling` 步骤并转入 `interrupted` / `partial` / `review` 释放执行槽，记录脱敏审计）。
+  - `BotRunReconcileInput`（`#[serde(rename_all = "camelCase")]`）：`{ runId: BotRunId, expectedRevision: number, action: BotReconcileAction }`。
+  - `BotRunStatus::can_reconcile(self) -> bool`：仅当状态为 `BotRunStatus::Reconciling` 时返回 `true`。
+- **新增桌面 IPC Command（第 13 个 Bot 命令；真实 Rust/Tauri 命令实现由 WP-163 完成，本包冻结协议、TS 绑定、前端 IPC 客户端与内存 Mock）**：
+  - `bot_run_reconcile(input: BotRunReconcileInput) -> BotRun`（TS：`botRunReconcile`）
+- **影响的工作包**：WP-162A（契约 `v1.67`、TS 生成物、IPC 客户端与异步状态流转 Mock）、WP-162（前端 Store / 核实操作 UI 与异步状态同步修复）、WP-163（Rust 后端 `bot_run_reconcile` 实现与 Tauri 注册）、WP-165（E2E 与联调回归测试）。均为向后兼容追加。
