@@ -2,6 +2,16 @@
 
 本文件记录每个正式版本的面向用户更新说明。`.github/workflows/release.yml` 在发布时会自动提取对应版本小节写入应用内自动更新清单（`latest.json`）与 GitHub Release 正文。
 
+## v0.8.9 (2026-12-29)
+
+### 皮肤引擎兼容性修复（WP-152）
+- **修复深色模式下透明沙箱场景变白底**：将 `.skin-scene-sandbox` 外层 `<iframe>` 的 `color-scheme` 设为 `normal`，解决「珊瑚水族馆 3.0.0」等第 3 层程序化场景在深色模式下被 Chromium 补白底、冲淡背景壁纸的问题（更新客户端后自动生效，已安装皮肤包无需重装）。
+- **修复「减少动态」隐藏并恢复场景时误拦截**：将沙箱 `load` 次数守卫与消息监听器绑定到实际挂载周期，关闭再恢复系统/应用「减少动态」时可正常重建场景而不被误判为二次导航。
+- **改善全局壁纸皮肤导航与侧栏可读性**：未提供独立侧栏壁纸的皮肤，顶部标题栏、左侧应用栏与侧栏现按面板不透明度混入主题底色；窄窗抽屉改为不透明面板底色，避免下层会话文字穿透。
+
+### SSH 远端原生 CLI 接续修复
+- **修复远端 SSH 会话「在系统终端继续」找不到 Agent 命令**：远端恢复命令现自动补齐常见用户与工具目录（`$HOME/.local/bin`、`$HOME/.gemini/antigravity-cli/bin`、`$HOME/.opencode/bin`、`$HOME/.npm-global/bin`、`$HOME/.bun/bin`、`$HOME/.volta/bin`、`$HOME/.cargo/bin`、`$HOME/bin`、`/opt/homebrew/bin`、`/usr/local/bin` 及绝对路径父目录），缺失时回退加载 `~/.profile` 与 `nvm`，彻底解决非登录 SSH shell 报 `agy: 未找到命令` 等问题；同时保持单行且不含双引号，完美兼容 Windows PowerShell 5.1 与复制粘贴执行。
+
 ## v0.8.8 (2026-12-29)
 
 ### 内置 Agent 认证闭环与第三方模型 / 兼容网关（契约 v1.61–v1.62）
