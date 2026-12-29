@@ -1965,4 +1965,410 @@ describe("WP-157 BotsView workspace, workflows, edge states, i18n, and accessibi
       "直接保存碰撞本地草稿",
     );
   });
+
+  test("WP-170 P2-04: BotReconcileBanner shows accurate status-driven toasts when reprobe or confirmStopped recovers awaitingPlan, remains reconciling/active, or settles (zh-CN & en)", async () => {
+    const { BotReconcileBanner } = await import("./BotReconcileBanner");
+
+    async function dismissAllToasts() {
+      for (let i = 0; i < 50; i += 1) {
+        const toastButtons = Array.from(
+          document.querySelectorAll<HTMLButtonElement>(".ui-toast button"),
+        );
+        if (toastButtons.length === 0) break;
+        await act(async () => {
+          for (const btn of toastButtons) {
+            fireEvent.click(btn);
+          }
+        });
+      }
+    }
+
+    async function runReconcileToastCase({
+      action,
+      returnedStatus,
+      locale,
+    }: {
+      action: "reprobe" | "confirmStopped";
+      returnedStatus:
+        | "awaitingPlan"
+        | "reconciling"
+        | "executing"
+        | "interrupted"
+        | "review";
+      locale: "zh-CN" | "en";
+    }) {
+      cleanup();
+      useBotsStore.getState().reset();
+      await act(async () => {
+        await useSettingsStore.getState().setLocale(locale);
+      });
+
+      const mock = createMockApi({ bots: { seedDefault: true } });
+      const [bot] = await mock.botList();
+      const basePlanRun = await mock.botRunStart({
+        botId: bot.id,
+        requestId: `wp170-${action}-${returnedStatus}-${locale}`,
+        mode: "plan",
+        goal: "Plan recovery notification verification",
+        expectedProfileRevision: bot.revision,
+        expectedMemoryRevision: bot.memoryRevision,
+      });
+      expect(basePlanRun.status).toBe("awaitingPlan");
+      expect(basePlanRun.plan?.items.length).toBeGreaterThanOrEqual(2);
+
+      const resolvedRun = {
+        ...basePlanRun,
+        status: returnedStatus,
+        revision: basePlanRun.revision + 1,
+      };
+      vi.spyOn(mock, "botRunReconcile").mockResolvedValue(resolvedRun);
+      useBotsStore.getState().setApi(mock);
+
+      const { unmount } = render(
+        <TooltipProvider>
+          <BotReconcileBanner
+            run={{
+              ...basePlanRun,
+              plan: undefined,
+              status: "reconciling",
+            }}
+            onOpenTask={() => undefined}
+          />
+          <ToastViewport />
+        </TooltipProvider>,
+      );
+      await dismissAllToasts();
+
+      const triggerLabel =
+        locale === "zh-CN"
+          ? action === "reprobe"
+            ? "重新核实状态"
+            : "确认已停止并释放槽位"
+          : action === "reprobe"
+            ? "Re-check Status"
+            : "Confirm Stopped & Release Slot";
+
+      await act(async () => {
+        fireEvent.click(screen.getByRole("button", { name: triggerLabel }));
+      });
+      if (action === "confirmStopped") {
+        const confirmLabel =
+          locale === "zh-CN" ? "确认释放槽位" : "Confirm & Release Slot";
+        await act(async () => {
+          fireEvent.click(screen.getByRole("button", { name: confirmLabel }));
+        });
+      }
+
+      expect(useBotsStore.getState().runsById[resolvedRun.id]?.status).toBe(
+        returnedStatus,
+      );
+      const toastText = Array.from(document.querySelectorAll(".ui-toast"))
+        .map((el) => el.textContent ?? "")
+        .join(" ");
+      const fullText = document.body.textContent ?? "";
+      await dismissAllToasts();
+      unmount();
+      return { toastText, fullText };
+    }
+
+    // 1. awaitingPlan recovery (both reprobe and confirmStopped, zh-CN & en):
+    // MUST announce recovered plan with slot still held and NEVER claim slot release!
+    for (const action of ["reprobe", "confirmStopped"] as const) {
+      const zh = await runReconcileToastCase({
+        action,
+        returnedStatus: "awaitingPlan",
+        locale: "zh-CN",
+      });
+      expect(zh.toastText).toContain(
+        "计划已恢复，等待你审阅并确认（执行槽仍占用）。",
+      );
+      expect(zh.toastText).not.toContain("并已结算释放执行槽");
+      expect(zh.toastText).not.toContain("释放执行槽");
+      expect(zh.toastText).not.toContain("现在可发起新委托");
+      expect(zh.fullText).not.toContain("并已结算释放执行槽");
+      expect(zh.fullText).not.toContain("现在可发起新委托");
+
+      const en = await runReconcileToastCase({
+        action,
+        returnedStatus: "awaitingPlan",
+        locale: "en",
+      });
+      expect(en.toastText).toContain(
+        "Plan recovered and awaiting your review and confirmation (execution slot remains held).",
+      );
+      expect(en.toastText).not.toContain("released the execution slot");
+      expect(en.toastText).not.toContain("start a new delegation");
+    }
+
+    // 2. reconciling (still pending, slot held):
+    const zhStillPending = await runReconcileToastCase({
+      action: "reprobe",
+      returnedStatus: "reconciling",
+      locale: "zh-CN",
+    });
+    expect(zhStillPending.toastText).toContain(
+      "重新核实后仍处于待核实状态，执行槽保持占用。",
+    );
+    const enStillPending = await runReconcileToastCase({
+      action: "confirmStopped",
+      returnedStatus: "reconciling",
+      locale: "en",
+    });
+    expect(enStillPending.toastText).toContain(
+      "Still unverified after re-check; execution slot remains held.",
+    );
+
+    // 3. Other active slot-holding status (e.g. executing):
+    const zhStillActive = await runReconcileToastCase({
+      action: "reprobe",
+      returnedStatus: "executing",
+      locale: "zh-CN",
+    });
+    expect(zhStillActive.toastText).toContain(
+      "委托仍处于活动状态，执行槽尚未释放。",
+    );
+    expect(zhStillActive.toastText).not.toContain("并已结算释放执行槽");
+
+    const enStillActive = await runReconcileToastCase({
+      action: "confirmStopped",
+      returnedStatus: "executing",
+      locale: "en",
+    });
+    expect(enStillActive.toastText).toContain(
+      "Delegation is still active; execution slot has not been released.",
+    );
+    expect(enStillActive.toastText).not.toContain(
+      "released the execution slot",
+    );
+
+    // 4. Terminal slot-released statuses (interrupted & review across both actions and locales):
+    const zhReprobeSettled = await runReconcileToastCase({
+      action: "reprobe",
+      returnedStatus: "interrupted",
+      locale: "zh-CN",
+    });
+    expect(zhReprobeSettled.toastText).toContain(
+      "重新核实已确认进程停止，并已结算释放执行槽。",
+    );
+
+    const enReprobeSettled = await runReconcileToastCase({
+      action: "reprobe",
+      returnedStatus: "review",
+      locale: "en",
+    });
+    expect(enReprobeSettled.toastText).toContain(
+      "Re-check verified stop and released the execution slot.",
+    );
+
+    const zhConfirmedStopped = await runReconcileToastCase({
+      action: "confirmStopped",
+      returnedStatus: "interrupted",
+      locale: "zh-CN",
+    });
+    expect(zhConfirmedStopped.toastText).toContain(
+      "已人工确认停止并释放执行槽，现在可发起新委托。",
+    );
+
+    const enConfirmedStopped = await runReconcileToastCase({
+      action: "confirmStopped",
+      returnedStatus: "interrupted",
+      locale: "en",
+    });
+    expect(enConfirmedStopped.toastText).toContain(
+      "Confirmed stopped and released the execution slot. You can start a new delegation now.",
+    );
+
+    const zhConfirmedReview = await runReconcileToastCase({
+      action: "confirmStopped",
+      returnedStatus: "review",
+      locale: "zh-CN",
+    });
+    expect(zhConfirmedReview.toastText).toContain(
+      "已按持久化结果完成结算并释放执行槽，现在可发起新委托。",
+    );
+
+    const enConfirmedReview = await runReconcileToastCase({
+      action: "confirmStopped",
+      returnedStatus: "review",
+      locale: "en",
+    });
+    expect(enConfirmedReview.toastText).toContain(
+      "Settled from persisted results and released the execution slot. You can start a new delegation now.",
+    );
+  });
+
+  test("WP-170 P2-03 UI: keeps Bot A stale-detail banner and manual Retry button visible while active Bot B polls with 0 extra botRunGet calls for Bot A", async () => {
+    const mock = createMockApi({
+      bots: {
+        seedDefault: false,
+        asyncTransitionDelayMs: null,
+        emitAsyncTaskEvents: false,
+      },
+    });
+    const workspaces = await mock.workspaceList();
+    const providers = await mock.providerList();
+    const botA = await mock.botSave({
+      id: null,
+      expectedRevision: null,
+      name: "Stale Banner Bot A",
+      avatar: "bot",
+      purpose: "Keep stale detail banner visible when exhausted",
+      rules: "",
+      workspaceId: "ws-braid",
+      coordinator: { key: "coordinator", provider: "agy" },
+      workers: [{ key: "reviewer", provider: "codex" }],
+      limits: {
+        maxWorkers: 2,
+        maxParallel: 1,
+        timeoutMinutes: 15,
+        dailySteps: 20,
+        dailyTokens: null,
+      },
+      enabled: true,
+      archived: false,
+    });
+    const botB = await mock.botSave({
+      id: null,
+      expectedRevision: null,
+      name: "Polling Companion Bot B",
+      avatar: "bot",
+      purpose: "Stay active in planning while Bot A is exhausted",
+      rules: "",
+      workspaceId: "ws-braid",
+      coordinator: { key: "coordinator", provider: "agy" },
+      workers: [{ key: "reviewer", provider: "codex" }],
+      limits: {
+        maxWorkers: 2,
+        maxParallel: 1,
+        timeoutMinutes: 15,
+        dailySteps: 20,
+        dailyTokens: null,
+      },
+      enabled: true,
+      archived: false,
+    });
+
+    useWorkspacesStore.setState({ workspaces });
+    useProvidersStore.setState({ providers });
+    useBotsStore.getState().setApi(mock);
+    useUiStore.setState({
+      view: "bots",
+      selectedBotId: botA.id,
+      selectedBotRunId: null,
+    });
+
+    const sync = createBotShellSyncController({
+      client: mock,
+      pollIntervalMs: 25,
+      detailRetryBaseDelayMs: 15,
+      maxDetailRetries: 2,
+    });
+    sync.start();
+
+    render(
+      <MountedBotsWorkspace
+        initialBotId={botA.id}
+        workspaces={workspaces}
+        providers={providers}
+        onOpenTask={() => undefined}
+      />,
+    );
+
+    await screen.findByRole("heading", {
+      level: 1,
+      name: "Stale Banner Bot A",
+    });
+
+    // Move Bot A to executing, start Bot B in planning (keeps polling active).
+    const runA = await useBotsStore
+      .getState()
+      .startRun(
+        botA.id,
+        "plan",
+        "[mock:async-plan] [mock:async-exec] [mock:silent-async] UI multi-bot stale banner",
+      );
+    act(() => {
+      expect(mock.advanceAsyncTransitions(runA.id)).toBe(1);
+    });
+    await waitFor(() => {
+      expect(useBotsStore.getState().runsById[runA.id]?.status).toBe(
+        "awaitingPlan",
+      );
+    });
+    const awaitingA = useBotsStore.getState().runsById[runA.id];
+    await useBotsStore.getState().confirmPlan(
+      runA.id,
+      awaitingA?.revision as number,
+      (awaitingA?.plan?.items ?? []).map((i) => ({
+        id: i.id,
+        title: i.title,
+        targetKey: i.targetKey,
+        prompt: i.prompt,
+      })),
+    );
+    await useBotsStore
+      .getState()
+      .startRun(
+        botB.id,
+        "plan",
+        "[mock:async-plan] [mock:silent-async] Active polling companion",
+      );
+
+    // Inject persistent botRunGet failure for runA and settle runA to review on backend.
+    const origRunGet = mock.botRunGet.bind(mock);
+    const botListSpy = vi.spyOn(mock, "botList");
+    const runGetSpy = vi
+      .spyOn(mock, "botRunGet")
+      .mockImplementation(async (runId) => {
+        if (runId === runA.id) {
+          throw new Error("persistent ipc outage");
+        }
+        return origRunGet(runId);
+      });
+
+    act(() => {
+      expect(mock.advanceAsyncTransitions(runA.id)).toBe(1);
+    });
+
+    await waitFor(() => {
+      expect(useBotsStore.getState().runDetailRetryExhaustedById[runA.id]).toBe(
+        true,
+      );
+      expect(sync.getDebugState().hasPollTimer).toBe(true);
+      expect(sync.getDebugState().hasDetailRetryTimer).toBe(false);
+    });
+
+    // Stale detail banner & Retry button MUST be visible for Bot A!
+    const banner = await screen.findByTestId("bot-run-stale-detail-banner");
+    const retryBtn = within(banner).getByRole("button", {
+      name: "重试刷新详情",
+    });
+    expect(retryBtn).toBeTruthy();
+
+    const callsAtExhaust = runGetSpy.mock.calls.filter(
+      (c) => c[0] === runA.id,
+    ).length;
+    const pollsBefore = botListSpy.mock.calls.length;
+
+    // Wait for several more active polls driven by Bot B -> 0 extra botRunGet calls for Bot A!
+    await waitFor(() => {
+      expect(botListSpy.mock.calls.length).toBeGreaterThanOrEqual(
+        pollsBefore + 4,
+      );
+    });
+    expect(runGetSpy.mock.calls.filter((c) => c[0] === runA.id).length).toBe(
+      callsAtExhaust,
+    );
+    expect(screen.getByTestId("bot-run-stale-detail-banner")).toBeTruthy();
+
+    // Restore botRunGet and click manual Retry -> recovers cleanly to review!
+    runGetSpy.mockRestore();
+    fireEvent.click(retryBtn);
+    await waitFor(() => {
+      expect(screen.queryByTestId("bot-run-stale-detail-banner")).toBeNull();
+      expect(useBotsStore.getState().runsById[runA.id]?.status).toBe("review");
+    });
+
+    sync.dispose();
+  });
 });

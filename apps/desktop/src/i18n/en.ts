@@ -5050,8 +5050,14 @@ export const en: Record<MessageKey, string> = {
     "Re-check completed, but process exit is still unverified (slot remains held). Open the linked session or inspect the host before confirming stopped.",
   "bots.reconcile.reprobeStillPendingToast":
     "Still unverified after re-check; execution slot remains held.",
+  "bots.reconcile.planRecoveredToast":
+    "Plan recovered and awaiting your review and confirmation (execution slot remains held).",
+  "bots.reconcile.stillActiveToast":
+    "Delegation is still active; execution slot has not been released.",
   "bots.reconcile.reprobeSettledToast":
     "Re-check verified stop and released the execution slot.",
+  "bots.reconcile.confirmedSettledToast":
+    "Settled from persisted results and released the execution slot. You can start a new delegation now.",
   "bots.reconcile.confirmedStoppedToast":
     "Confirmed stopped and released the execution slot. You can start a new delegation now.",
   "bots.reconcile.confirmDialogTitle": "Confirm Stopped & Release Slot?",

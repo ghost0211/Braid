@@ -9,7 +9,11 @@ import {
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Button, Dialog, DialogFooter, toast } from "../../components/ui";
 import { useT } from "../../i18n";
-import { isBotStepActiveStatus, useBotsStore } from "../../stores/bots";
+import {
+  isBotRunActiveStatus,
+  isBotStepActiveStatus,
+  useBotsStore,
+} from "../../stores/bots";
 
 export interface BotReconcileBannerProps {
   run: BotRun;
@@ -96,18 +100,48 @@ export function BotReconcileBanner({
 
   const primaryTask = linkedTasks[0] ?? null;
 
+  function notifyReconcileResult(action: BotReconcileAction, updated: BotRun) {
+    if (updated.status === "reconciling") {
+      setReprobeStillPending(true);
+      toast(t("bots.reconcile.reprobeStillPendingToast"), "info");
+      return;
+    }
+
+    setReprobeStillPending(false);
+
+    if (updated.status === "awaitingPlan") {
+      toast(t("bots.reconcile.planRecoveredToast"), "info");
+      return;
+    }
+
+    if (isBotRunActiveStatus(updated.status)) {
+      toast(t("bots.reconcile.stillActiveToast"), "info");
+      return;
+    }
+
+    if (action === "reprobe") {
+      toast(t("bots.reconcile.reprobeSettledToast"));
+      return;
+    }
+
+    if (
+      updated.status === "review" ||
+      updated.status === "accepted" ||
+      updated.status === "failed"
+    ) {
+      toast(t("bots.reconcile.confirmedSettledToast"));
+      return;
+    }
+
+    toast(t("bots.reconcile.confirmedStoppedToast"));
+  }
+
   async function handleReprobe() {
     if (reconciling) return;
     setActiveAction("reprobe");
     try {
       const updated = await reconcileRun(run.id, run.revision, "reprobe");
-      if (updated.status === "reconciling") {
-        setReprobeStillPending(true);
-        toast(t("bots.reconcile.reprobeStillPendingToast"), "info");
-      } else {
-        setReprobeStillPending(false);
-        toast(t("bots.reconcile.reprobeSettledToast"));
-      }
+      notifyReconcileResult("reprobe", updated);
     } catch {
       // Displayed inline via runActionErrorById
     } finally {
@@ -119,10 +153,13 @@ export function BotReconcileBanner({
     if (reconciling) return;
     setActiveAction("confirmStopped");
     try {
-      await reconcileRun(run.id, run.revision, "confirmStopped");
+      const updated = await reconcileRun(
+        run.id,
+        run.revision,
+        "confirmStopped",
+      );
       setConfirmDialogOpen(false);
-      setReprobeStillPending(false);
-      toast(t("bots.reconcile.confirmedStoppedToast"));
+      notifyReconcileResult("confirmStopped", updated);
     } catch {
       setConfirmDialogOpen(false);
       // Displayed inline via runActionErrorById

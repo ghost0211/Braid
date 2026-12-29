@@ -8,7 +8,9 @@ import {
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { createMockApi } from "../lib/ipc/mock";
 import {
+  computeRunSummaryFingerprint,
   EMPTY_COMPOSER_DRAFT,
+  EXITED_RUN_SUMMARY_FINGERPRINT,
   isCachedRunStale,
   parseBotError,
   selectActiveBotCount,
@@ -19,6 +21,8 @@ import {
   selectHasActiveBotRuns,
   selectIsRunDetailStale,
   selectPendingActions,
+  selectRetryableStaleRunDetailIds,
+  selectRunSummaryFingerprint,
   selectStaleRunDetailIds,
   selectTotalPendingCount,
   useBotsStore,
@@ -1202,5 +1206,153 @@ describe("useBotsStore", () => {
     ).length;
     expect(callsForUnopenedBefore).toBe(0);
     expect(callsForUnopenedAfter).toBe(0);
+  });
+
+  test("WP-170 P2-03: tracks per-run exhaustion fingerprints, skips exhausted runs in background sync while preserving UI staleness, and auto-clears on fingerprint change or manual load", async () => {
+    const mock = createMockApi({
+      bots: {
+        seedDefault: false,
+        asyncTransitionDelayMs: null,
+        emitAsyncTaskEvents: false,
+      },
+    });
+    const botA = await mock.botSave(makeBotInput({ name: "Bot Exhaust A" }));
+    const botB = await mock.botSave(makeBotInput({ name: "Bot Healthy B" }));
+
+    useBotsStore.getState().setApi(mock);
+    await useBotsStore.getState().loadSummaries();
+
+    // Advance Bot A into executing, Bot B into planning.
+    const runA = await useBotsStore
+      .getState()
+      .startRun(
+        botA.id,
+        "plan",
+        "[mock:async-plan] [mock:async-exec] [mock:silent-async] Run A",
+      );
+    expect(mock.advanceAsyncTransitions(runA.id)).toBe(1);
+    await useBotsStore.getState().refreshSummaries();
+    await useBotsStore.getState().syncActiveAndStaleRunDetails();
+    const awaitingA = useBotsStore.getState().runsById[runA.id] as BotRun;
+    await useBotsStore.getState().confirmPlan(
+      awaitingA.id,
+      awaitingA.revision,
+      (awaitingA.plan?.items ?? []).map((item) => ({
+        id: item.id,
+        title: item.title,
+        targetKey: item.targetKey,
+        prompt: item.prompt,
+      })),
+    );
+
+    const runB = await useBotsStore
+      .getState()
+      .startRun(botB.id, "plan", "[mock:async-plan] [mock:silent-async] Run B");
+
+    // Move Run A to review and Run B to awaitingPlan on backend; pull summaries only.
+    expect(mock.advanceAsyncTransitions(runA.id)).toBe(1);
+    expect(mock.advanceAsyncTransitions(runB.id)).toBe(1);
+    await useBotsStore
+      .getState()
+      .refreshSummaries(undefined, { skipDetailSync: true });
+
+    const summaryRunA = useBotsStore
+      .getState()
+      .summaries.find((s) => s.id === botA.id)?.currentRun;
+    expect(summaryRunA?.status).toBe("review");
+    const fpA = computeRunSummaryFingerprint(summaryRunA);
+    expect(selectRunSummaryFingerprint(useBotsStore.getState(), runA.id)).toBe(
+      fpA,
+    );
+    expect(computeRunSummaryFingerprint(null)).toBe(
+      EXITED_RUN_SUMMARY_FINGERPRINT,
+    );
+    expect(
+      selectRunSummaryFingerprint(useBotsStore.getState(), "run-nonexistent"),
+    ).toBe(EXITED_RUN_SUMMARY_FINGERPRINT);
+
+    // Mark ONLY Run A as exhausted -> UI stale selector keeps both, retryable selector excludes Run A!
+    useBotsStore.getState().setStaleDetailRetryExhausted([runA.id], true);
+    expect(useBotsStore.getState().runDetailRetryExhaustedById[runA.id]).toBe(
+      true,
+    );
+    expect(
+      useBotsStore.getState().runDetailExhaustedFingerprintById[runA.id],
+    ).toBe(fpA);
+    expect(
+      useBotsStore.getState().runDetailRetryExhaustedById[runB.id],
+    ).toBeUndefined();
+
+    expect(selectStaleRunDetailIds(useBotsStore.getState())).toContain(runA.id);
+    expect(selectStaleRunDetailIds(useBotsStore.getState())).toContain(runB.id);
+    expect(selectRetryableStaleRunDetailIds(useBotsStore.getState())).toEqual([
+      runB.id,
+    ]);
+
+    // Default background syncActiveAndStaleRunDetails skips exhausted Run A and fetches ONLY Run B!
+    const runGetSpy = vi.spyOn(mock, "botRunGet");
+    await useBotsStore.getState().syncActiveAndStaleRunDetails();
+    expect(runGetSpy.mock.calls.map((c) => c[0])).toEqual([runB.id]);
+    expect(useBotsStore.getState().runsById[runB.id]?.status).toBe(
+      "awaitingPlan",
+    );
+    expect(useBotsStore.getState().runsById[runA.id]?.status).toBe("executing");
+
+    // Repeated summary refresh with unchanged fingerprint still makes 0 botRunGet calls for Run A!
+    runGetSpy.mockClear();
+    await useBotsStore.getState().refreshSummaries();
+    expect(runGetSpy).toHaveBeenCalledTimes(0);
+    expect(useBotsStore.getState().runDetailRetryExhaustedById[runA.id]).toBe(
+      true,
+    );
+
+    // Explicit skipExhausted: false overrides and fetches Run A when requested.
+    const failRunASpy = vi
+      .spyOn(mock, "botRunGet")
+      .mockRejectedValueOnce(new Error("still failing"));
+    await useBotsStore
+      .getState()
+      .syncActiveAndStaleRunDetails({ skipExhausted: false });
+    expect(failRunASpy).toHaveBeenCalledWith(runA.id);
+
+    // When backend advances Run A's summary (acceptRun -> revision & status change),
+    // refreshSummaries automatically clears exhaustion and allows Run A to sync!
+    const backendRunA = await mock.botRunGet(runA.id);
+    await mock.botRunAccept({
+      runId: runA.id,
+      expectedRevision: backendRunA.revision,
+    });
+    runGetSpy.mockClear();
+    await useBotsStore
+      .getState()
+      .refreshSummaries(undefined, { skipDetailSync: true });
+    expect(
+      useBotsStore.getState().runDetailRetryExhaustedById[runA.id],
+    ).toBeUndefined();
+    expect(
+      useBotsStore.getState().runDetailExhaustedFingerprintById[runA.id],
+    ).toBeUndefined();
+    expect(selectRetryableStaleRunDetailIds(useBotsStore.getState())).toEqual([
+      runA.id,
+    ]);
+
+    await useBotsStore.getState().syncActiveAndStaleRunDetails();
+    expect(runGetSpy.mock.calls.map((c) => c[0])).toEqual([runA.id]);
+    expect(useBotsStore.getState().runsById[runA.id]?.status).toBe("accepted");
+
+    // Manual loadRunDetail clears ONLY target run's exhaustion and records manualDetailRefreshRunId.
+    useBotsStore
+      .getState()
+      .setStaleDetailRetryExhausted([runA.id, runB.id], true);
+    const seqBefore = useBotsStore.getState().manualDetailRefreshSeq;
+    await useBotsStore.getState().loadRunDetail(runB.id);
+    expect(useBotsStore.getState().manualDetailRefreshSeq).toBe(seqBefore + 1);
+    expect(useBotsStore.getState().manualDetailRefreshRunId).toBe(runB.id);
+    expect(
+      useBotsStore.getState().runDetailRetryExhaustedById[runB.id],
+    ).toBeUndefined();
+    expect(useBotsStore.getState().runDetailRetryExhaustedById[runA.id]).toBe(
+      true,
+    );
   });
 });

@@ -316,10 +316,44 @@ function isRunSummaryFresher(
   );
 }
 
+/** Fingerprint marker used when a cached Run has exited `summary.currentRun`. */
+export const EXITED_RUN_SUMMARY_FINGERPRINT = "exited";
+
+/**
+ * Computes a deterministic fingerprint for an authoritative `BotRunSummary`
+ * covering revision, status, updated timestamp, and step/pending counts.
+ * Returns `"exited"` when the run is no longer present as `summary.currentRun`.
+ */
+export function computeRunSummaryFingerprint(
+  summaryRun: BotRunSummary | null | undefined,
+): string {
+  if (!summaryRun) return EXITED_RUN_SUMMARY_FINGERPRINT;
+  return `${summaryRun.revision}:${summaryRun.status}:${summaryRun.updatedAt}:${summaryRun.completedStepCount}/${summaryRun.stepCount}:${summaryRun.pendingCount}`;
+}
+
 /** Optional UI selection context used to evaluate stale or missing Run details. */
 export interface StaleRunDetailContext {
   selectedBotId?: BotId | null;
   selectedRunId?: BotRunId | null;
+}
+
+/** Options controlling background stale Run detail synchronization. */
+export interface SyncRunDetailsOptions extends StaleRunDetailContext {
+  /**
+   * Skip runs that have already exhausted automatic retries for their current
+   * authoritative summary fingerprint. Defaults to `true`.
+   */
+  skipExhausted?: boolean;
+  /**
+   * Optional allow-list of Run IDs to sync (used by per-run backoff timers so
+   * one run's timer never fetches unrelated runs).
+   */
+  runIds?: readonly BotRunId[];
+  /**
+   * Optional exclude-list of Run IDs (e.g. runs currently waiting in their own
+   * per-run backoff window under an unchanged summary fingerprint).
+   */
+  excludeRunIds?: ReadonlySet<BotRunId>;
 }
 
 /** Returns whether a locally cached BotRun lags behind an authoritative BotRunSummary. */
@@ -462,7 +496,10 @@ export interface BotsState {
   runLoadingById: Record<BotRunId, boolean>;
   runErrorById: Record<BotRunId, BotActionError | null>;
   runDetailRetryExhaustedById: Record<BotRunId, boolean>;
+  /** Summary fingerprint recorded when each Run exhausted automatic detail retries. */
+  runDetailExhaustedFingerprintById: Record<BotRunId, string | undefined>;
   manualDetailRefreshSeq: number;
+  manualDetailRefreshRunId: BotRunId | null;
 
   memoryByBot: Record<BotId, BotMemory | undefined>;
   memoryLoadingByBot: Record<BotId, boolean>;
@@ -504,12 +541,24 @@ export interface BotsState {
    * Synchronizes cached Run details against authoritative Bot summaries:
    * - Fetches details for stale cached runs or the currently selected Bot's currentRun.
    * - Pulls terminal details for any locally cached active Run that exited `summary.currentRun`.
+   * - Skips runs that already exhausted automatic retries under their current unchanged
+   *   summary fingerprint unless `options.skipExhausted === false`.
    */
   syncActiveAndStaleRunDetails: (
-    context?: StaleRunDetailContext,
+    options?: SyncRunDetailsOptions,
   ) => Promise<void>;
-  /** Records which stale Run IDs have exhausted automatic background detail retries. */
-  setStaleDetailRetryExhausted: (runIds: readonly BotRunId[]) => void;
+  /**
+   * Updates automatic stale-detail retry exhaustion flags and their associated summary
+   * fingerprints:
+   * - When `exhausted` is omitted: replaces the exhausted set with `runIds`.
+   * - When `exhausted` is `true`: marks `runIds` as exhausted without affecting other runs.
+   * - When `exhausted` is `false`: clears `runIds` without affecting other runs.
+   */
+  setStaleDetailRetryExhausted: (
+    runIds: readonly BotRunId[],
+    exhausted?: boolean,
+    fingerprintsById?: Readonly<Record<BotRunId, string>>,
+  ) => void;
 
   selectBot: (botId: BotId | null) => void;
   selectRun: (runId: BotRunId | null) => void;
@@ -580,7 +629,9 @@ const initialStateData = () => ({
   runLoadingById: {} as Record<BotRunId, boolean>,
   runErrorById: {} as Record<BotRunId, BotActionError | null>,
   runDetailRetryExhaustedById: {} as Record<BotRunId, boolean>,
+  runDetailExhaustedFingerprintById: {} as Record<BotRunId, string | undefined>,
   manualDetailRefreshSeq: 0,
+  manualDetailRefreshRunId: null as BotRunId | null,
   memoryByBot: {} as Record<BotId, BotMemory | undefined>,
   memoryLoadingByBot: {} as Record<BotId, boolean>,
   memorySavingByBot: {} as Record<BotId, boolean>,
@@ -699,6 +750,15 @@ export const useBotsStore = create<BotsState>((set, get) => {
       const shouldSelect =
         selectIfCurrentBot && state.selectedBotId === run.botId;
 
+      let nextExhausted = state.runDetailRetryExhaustedById;
+      let nextExhaustedFp = state.runDetailExhaustedFingerprintById;
+      if (nextExhausted[run.id] || nextExhaustedFp[run.id] !== undefined) {
+        const { [run.id]: _clearedExhausted, ...restExhausted } = nextExhausted;
+        const { [run.id]: _clearedFp, ...restFp } = nextExhaustedFp;
+        nextExhausted = restExhausted;
+        nextExhaustedFp = restFp;
+      }
+
       return {
         summaries: nextSummaries,
         runsById: {
@@ -709,6 +769,8 @@ export const useBotsStore = create<BotsState>((set, get) => {
           ...state.runsPagesByBot,
           [run.botId]: nextPage,
         },
+        runDetailRetryExhaustedById: nextExhausted,
+        runDetailExhaustedFingerprintById: nextExhaustedFp,
         ...(shouldSelect ? { selectedRunId: run.id } : {}),
       };
     });
@@ -793,6 +855,48 @@ export const useBotsStore = create<BotsState>((set, get) => {
           let nextMemoryConflictByBot = state.memoryConflictByBot;
           let nextMemoryConflictServerLoadedByBot =
             state.memoryConflictServerLoadedByBot;
+          let nextRunDetailRetryExhaustedById =
+            state.runDetailRetryExhaustedById;
+          let nextRunDetailExhaustedFingerprintById =
+            state.runDetailExhaustedFingerprintById;
+
+          const reconciledCurrentRunById = new Map<BotRunId, BotRunSummary>();
+          for (const summary of reconciled) {
+            if (summary.currentRun) {
+              reconciledCurrentRunById.set(
+                summary.currentRun.id,
+                summary.currentRun,
+              );
+            }
+          }
+          for (const runId of Object.keys(state.runDetailRetryExhaustedById)) {
+            if (!state.runDetailRetryExhaustedById[runId]) continue;
+            const recordedFp = state.runDetailExhaustedFingerprintById[runId];
+            if (recordedFp === undefined) continue;
+            const nextFp = computeRunSummaryFingerprint(
+              reconciledCurrentRunById.get(runId),
+            );
+            if (nextFp !== recordedFp) {
+              if (
+                nextRunDetailRetryExhaustedById ===
+                state.runDetailRetryExhaustedById
+              ) {
+                nextRunDetailRetryExhaustedById = {
+                  ...state.runDetailRetryExhaustedById,
+                };
+              }
+              if (
+                nextRunDetailExhaustedFingerprintById ===
+                state.runDetailExhaustedFingerprintById
+              ) {
+                nextRunDetailExhaustedFingerprintById = {
+                  ...state.runDetailExhaustedFingerprintById,
+                };
+              }
+              delete nextRunDetailRetryExhaustedById[runId];
+              delete nextRunDetailExhaustedFingerprintById[runId];
+            }
+          }
 
           for (const summary of reconciled) {
             const cachedProfile = nextProfilesById[summary.id];
@@ -869,6 +973,9 @@ export const useBotsStore = create<BotsState>((set, get) => {
             memoryConflictServerLoadedByBot:
               nextMemoryConflictServerLoadedByBot,
             runsPagesByBot: nextRunsPagesByBot,
+            runDetailRetryExhaustedById: nextRunDetailRetryExhaustedById,
+            runDetailExhaustedFingerprintById:
+              nextRunDetailExhaustedFingerprintById,
             summariesReady: true,
             summariesLoading: false,
             summariesError: null,
@@ -942,14 +1049,27 @@ export const useBotsStore = create<BotsState>((set, get) => {
       );
     },
 
-    syncActiveAndStaleRunDetails: async (context) => {
+    syncActiveAndStaleRunDetails: async (options) => {
       const epoch = storeEpoch;
-      const targets = collectStaleRunDetailTargets(get(), context);
+      const state = get();
+      const targets = collectStaleRunDetailTargets(state, options);
 
       if (targets.size === 0) return;
 
+      const skipExhausted = options?.skipExhausted !== false;
+      const allowSet = options?.runIds ? new Set(options.runIds) : null;
+      const excludeSet = options?.excludeRunIds ?? null;
+
       const promises: Promise<unknown>[] = [];
       for (const [runId, targetRevision] of targets) {
+        if (allowSet && !allowSet.has(runId)) continue;
+        if (excludeSet?.has(runId)) continue;
+        if (
+          skipExhausted &&
+          isRunDetailExhaustedForCurrentSummary(state, runId)
+        ) {
+          continue;
+        }
         const inflight = inflightSyncDetails.get(runId);
         if (inflight && inflight.targetRevision >= targetRevision) {
           promises.push(inflight.promise);
@@ -970,27 +1090,65 @@ export const useBotsStore = create<BotsState>((set, get) => {
         promises.push(fetchPromise);
       }
 
+      if (promises.length === 0) return;
       await Promise.allSettled(promises);
       if (epoch !== storeEpoch) return;
     },
 
-    setStaleDetailRetryExhausted: (runIds) => {
+    setStaleDetailRetryExhausted: (runIds, exhausted, fingerprintsById) => {
       set((state) => {
-        const next: Record<BotRunId, boolean> = {};
-        for (const id of runIds) {
-          next[id] = true;
+        let nextExhausted: Record<BotRunId, boolean>;
+        let nextFingerprints: Record<BotRunId, string | undefined>;
+
+        if (exhausted === undefined) {
+          // Legacy replace mode: set the exact exhausted set and record current fingerprints.
+          nextExhausted = {};
+          nextFingerprints = {};
+          for (const id of runIds) {
+            nextExhausted[id] = true;
+            nextFingerprints[id] =
+              fingerprintsById?.[id] ?? selectRunSummaryFingerprint(state, id);
+          }
+        } else if (exhausted) {
+          if (runIds.length === 0) return {};
+          nextExhausted = { ...state.runDetailRetryExhaustedById };
+          nextFingerprints = { ...state.runDetailExhaustedFingerprintById };
+          for (const id of runIds) {
+            nextExhausted[id] = true;
+            nextFingerprints[id] =
+              fingerprintsById?.[id] ?? selectRunSummaryFingerprint(state, id);
+          }
+        } else {
+          if (runIds.length === 0) return {};
+          nextExhausted = { ...state.runDetailRetryExhaustedById };
+          nextFingerprints = { ...state.runDetailExhaustedFingerprintById };
+          for (const id of runIds) {
+            delete nextExhausted[id];
+            delete nextFingerprints[id];
+          }
         }
+
         const prevKeys = Object.keys(state.runDetailRetryExhaustedById).filter(
           (id) => state.runDetailRetryExhaustedById[id],
         );
-        const nextKeys = Object.keys(next);
-        if (
+        const nextKeys = Object.keys(nextExhausted).filter(
+          (id) => nextExhausted[id],
+        );
+        const unchanged =
           prevKeys.length === nextKeys.length &&
-          prevKeys.every((id) => next[id])
-        ) {
+          prevKeys.every(
+            (id) =>
+              nextExhausted[id] &&
+              state.runDetailExhaustedFingerprintById[id] ===
+                nextFingerprints[id],
+          );
+        if (unchanged) {
           return {};
         }
-        return { runDetailRetryExhaustedById: next };
+        return {
+          runDetailRetryExhaustedById: nextExhausted,
+          runDetailExhaustedFingerprintById: nextFingerprints,
+        };
       });
     },
 
@@ -1225,15 +1383,20 @@ export const useBotsStore = create<BotsState>((set, get) => {
           };
         }
         let nextExhausted = state.runDetailRetryExhaustedById;
-        if (nextExhausted[runId]) {
+        let nextExhaustedFp = state.runDetailExhaustedFingerprintById;
+        if (nextExhausted[runId] || nextExhaustedFp[runId] !== undefined) {
           const { [runId]: _cleared, ...rest } = nextExhausted;
+          const { [runId]: _clearedFp, ...restFp } = nextExhaustedFp;
           nextExhausted = rest;
+          nextExhaustedFp = restFp;
         }
         return {
           runLoadingById: { ...state.runLoadingById, [runId]: true },
           runErrorById: { ...state.runErrorById, [runId]: null },
           runDetailRetryExhaustedById: nextExhausted,
+          runDetailExhaustedFingerprintById: nextExhaustedFp,
           manualDetailRefreshSeq: state.manualDetailRefreshSeq + 1,
+          manualDetailRefreshRunId: runId,
         };
       });
 
@@ -1245,14 +1408,18 @@ export const useBotsStore = create<BotsState>((set, get) => {
         applyRunSnapshot(run, false);
         set((state) => {
           let nextExhausted = state.runDetailRetryExhaustedById;
-          if (nextExhausted[runId]) {
+          let nextExhaustedFp = state.runDetailExhaustedFingerprintById;
+          if (nextExhausted[runId] || nextExhaustedFp[runId] !== undefined) {
             const { [runId]: _cleared, ...rest } = nextExhausted;
+            const { [runId]: _clearedFp, ...restFp } = nextExhaustedFp;
             nextExhausted = rest;
+            nextExhaustedFp = restFp;
           }
           return {
             runLoadingById: { ...state.runLoadingById, [runId]: false },
             runErrorById: { ...state.runErrorById, [runId]: null },
             runDetailRetryExhaustedById: nextExhausted,
+            runDetailExhaustedFingerprintById: nextExhaustedFp,
           };
         });
         return get().runsById[runId] ?? run;
@@ -2214,14 +2381,60 @@ export function selectHasActiveBotRuns(state: BotsState): boolean {
 }
 
 /**
+ * Returns the current authoritative summary fingerprint for a specific Run ID,
+ * or `"exited"` if the Run is no longer `summary.currentRun` on any Bot.
+ */
+export function selectRunSummaryFingerprint(
+  state: BotsState,
+  runId: BotRunId,
+): string {
+  for (const summary of state.summaries) {
+    const cur = summary.currentRun;
+    if (cur && cur.id === runId) {
+      return computeRunSummaryFingerprint(cur);
+    }
+  }
+  return EXITED_RUN_SUMMARY_FINGERPRINT;
+}
+
+function isRunDetailExhaustedForCurrentSummary(
+  state: BotsState,
+  runId: BotRunId,
+): boolean {
+  if (!state.runDetailRetryExhaustedById[runId]) {
+    return false;
+  }
+  const recordedFingerprint = state.runDetailExhaustedFingerprintById[runId];
+  if (recordedFingerprint === undefined) {
+    return true;
+  }
+  return recordedFingerprint === selectRunSummaryFingerprint(state, runId);
+}
+
+/**
  * Pure selector returning Run IDs whose local detail cache lags behind or is missing
- * relative to authoritative Bot summaries (imperative/sync use; returns a fresh array).
+ * relative to authoritative Bot summaries (includes exhausted runs for UI banners and
+ * manual retry detection; returns a fresh array).
  */
 export function selectStaleRunDetailIds(
   state: BotsState,
   context?: StaleRunDetailContext,
 ): BotRunId[] {
   return [...collectStaleRunDetailTargets(state, context).keys()];
+}
+
+/**
+ * Pure selector returning stale Run IDs eligible for automatic background detail sync
+ * or retry — strictly excluding Runs that have already exhausted automatic retries
+ * under their current unchanged summary fingerprint.
+ */
+export function selectRetryableStaleRunDetailIds(
+  state: BotsState,
+  context?: StaleRunDetailContext,
+): BotRunId[] {
+  return selectStaleRunDetailIds(state, context).filter(
+    (runId) => !isRunDetailExhaustedForCurrentSummary(state, runId),
+  );
 }
 
 /**
