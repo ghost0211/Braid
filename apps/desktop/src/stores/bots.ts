@@ -814,8 +814,48 @@ export const useBotsStore = create<BotsState>((set, get) => {
   /** Unified monotonic logical clock ordering botList, botGet, loadMemory, and saveMemory observations per Bot. */
   let memoryRevClock = 0;
   const memoryRevAppliedAt = new Map<BotId, number>();
+  /** Monotonic per-Bot counter bumped whenever any path applies a memory revision observation. */
+  const memoryRevApplySeq = new Map<BotId, number>();
   /** At most one lightweight botGet re-verification in flight per Bot when overlapping metadata disagrees with an open conflict preview. */
-  const inflightMemoryReverifications = new Map<BotId, Promise<void>>();
+  const inflightMemoryReverifications = new Map<
+    BotId,
+    {
+      promise: Promise<void>;
+      revAtStart: string | undefined;
+      triggeredByRevs: Set<string>;
+      taintedByNewDisagreement: boolean;
+    }
+  >();
+
+  function recordMemoryRevApplied(
+    botId: BotId,
+    appliedClock: number,
+    appliedRev?: string,
+    fromReverify = false,
+  ) {
+    memoryRevAppliedAt.set(botId, appliedClock);
+    memoryRevApplySeq.set(botId, (memoryRevApplySeq.get(botId) ?? 0) + 1);
+    if (!fromReverify && appliedRev !== undefined) {
+      const active = inflightMemoryReverifications.get(botId);
+      if (
+        active &&
+        active.revAtStart !== undefined &&
+        appliedRev !== active.revAtStart
+      ) {
+        active.taintedByNewDisagreement = true;
+      }
+    }
+  }
+
+  function taintInflightMemoryReverification(
+    botId: BotId,
+    observedMemRev: string,
+  ) {
+    const active = inflightMemoryReverifications.get(botId);
+    if (active && !active.triggeredByRevs.has(observedMemRev)) {
+      active.taintedByNewDisagreement = true;
+    }
+  }
 
   function bumpMemoryDraftVersion(botId: BotId): number {
     const next = (memoryDraftVersion.get(botId) ?? 0) + 1;
@@ -861,6 +901,7 @@ export const useBotsStore = create<BotsState>((set, get) => {
     activeClearSessions.clear();
     memoryRevClock = 0;
     memoryRevAppliedAt.clear();
+    memoryRevApplySeq.clear();
     inflightMemoryReverifications.clear();
     startingBots.clear();
     inflightConfirms.clear();
@@ -1014,13 +1055,29 @@ export const useBotsStore = create<BotsState>((set, get) => {
   function reverifyMemoryRevisionOnDisagreement(
     botId: BotId,
     epochAtStart: number,
+    triggeredByRev?: string,
   ): Promise<void> {
     const existing = inflightMemoryReverifications.get(botId);
     if (existing) {
-      return existing;
+      if (
+        triggeredByRev !== undefined &&
+        !existing.triggeredByRevs.has(triggeredByRev)
+      ) {
+        existing.taintedByNewDisagreement = true;
+      }
+      return existing.promise;
     }
 
+    const stateAtStart = get();
+    const revAtStart =
+      stateAtStart.summaries.find((item) => item.id === botId)
+        ?.memoryRevision ??
+      stateAtStart.profilesById[botId]?.memoryRevision ??
+      stateAtStart.memoryByBot[botId]?.revision;
+    const cachedRevAtStart = stateAtStart.memoryByBot[botId]?.revision;
+    const applySeqAtStart = memoryRevApplySeq.get(botId) ?? 0;
     const verifyStartedAt = ++memoryRevClock;
+
     let request: Promise<BotProfile>;
     try {
       request = client.botGet(botId);
@@ -1028,17 +1085,96 @@ export const useBotsStore = create<BotsState>((set, get) => {
       return Promise.resolve();
     }
 
+    const triggeredByRevs = new Set<string>();
+    if (triggeredByRev !== undefined) {
+      triggeredByRevs.add(triggeredByRev);
+    }
+    const record = {
+      promise: Promise.resolve(),
+      revAtStart,
+      triggeredByRevs,
+      taintedByNewDisagreement: false,
+    };
+
     const promise = request
       .then((verifiedProfile) => {
         if (epochAtStart !== storeEpoch) return;
         set((state) => {
           const lastMemApplied = memoryRevAppliedAt.get(botId) ?? 0;
-          if (verifyStartedAt < lastMemApplied) {
-            // A newer loadMemory/saveMemory/metadata observation already
-            // superseded this verification — never trigger another one.
+          const currentKnownRev =
+            state.summaries.find((item) => item.id === botId)?.memoryRevision ??
+            state.profilesById[botId]?.memoryRevision ??
+            state.memoryByBot[botId]?.revision;
+          const cachedMem = state.memoryByBot[botId];
+          const cachedChangedDuringVerify =
+            cachedMem?.revision !== cachedRevAtStart;
+          const applySeqChangedDuringVerify =
+            (memoryRevApplySeq.get(botId) ?? 0) !== applySeqAtStart;
+          const summaryChangedDuringVerify =
+            currentKnownRev !== undefined &&
+            (revAtStart !== undefined
+              ? currentKnownRev !== revAtStart
+              : applySeqChangedDuringVerify);
+
+          // Case A: A causally newer loadMemory/saveMemory/metadata operation
+          // or a reloaded cached preview superseded this verification.
+          if (verifyStartedAt < lastMemApplied || cachedChangedDuringVerify) {
             return {};
           }
-          memoryRevAppliedAt.set(botId, verifyStartedAt);
+
+          // Case B: Another observation confirmed disk moved away from
+          // revAtStart while verification was in flight (e.g. an earlier
+          // botGet/botList read V3 after reverify read V2). Never roll
+          // summaries/profiles back, clear memoryStale, or unlock the stale
+          // preview.
+          if (summaryChangedDuringVerify) {
+            return {};
+          }
+
+          // Case C: While verification was in flight and returned the old
+          // baseline revision, an overlapping read reported a brand-new unseen
+          // revision (e.g. V3 while verification was triggered by V1 and held
+          // V2). Refuse to re-unlock Adopt/Overwrite and mark stale so the
+          // user explicitly reloads the latest disk content.
+          if (
+            record.taintedByNewDisagreement &&
+            (verifiedProfile.memoryRevision === revAtStart ||
+              (cachedMem !== undefined &&
+                verifiedProfile.memoryRevision === cachedMem.revision))
+          ) {
+            const nextMemoryStaleByBot =
+              cachedMem && !state.memoryStaleByBot[botId]
+                ? { ...state.memoryStaleByBot, [botId]: true }
+                : state.memoryStaleByBot;
+            const nextMemoryConflictServerLoadedByBot = state
+              .memoryConflictServerLoadedByBot[botId]
+              ? {
+                  ...state.memoryConflictServerLoadedByBot,
+                  [botId]: false,
+                }
+              : state.memoryConflictServerLoadedByBot;
+            if (
+              nextMemoryStaleByBot === state.memoryStaleByBot &&
+              nextMemoryConflictServerLoadedByBot ===
+                state.memoryConflictServerLoadedByBot
+            ) {
+              return {};
+            }
+            return {
+              memoryStaleByBot: nextMemoryStaleByBot,
+              memoryConflictServerLoadedByBot:
+                nextMemoryConflictServerLoadedByBot,
+            };
+          }
+
+          // Case D: No supersession, known revision matches baseline, and
+          // result is untainted (or confirms a disk move away from baseline).
+          recordMemoryRevApplied(
+            botId,
+            verifyStartedAt,
+            verifiedProfile.memoryRevision,
+            true,
+          );
 
           let nextSummaries = state.summaries;
           const summaryIdx = state.summaries.findIndex(
@@ -1071,7 +1207,6 @@ export const useBotsStore = create<BotsState>((set, get) => {
             };
           }
 
-          const cachedMem = state.memoryByBot[botId];
           if (!cachedMem) {
             return {
               summaries: nextSummaries,
@@ -1138,12 +1273,13 @@ export const useBotsStore = create<BotsState>((set, get) => {
       })
       .catch(() => undefined)
       .finally(() => {
-        if (inflightMemoryReverifications.get(botId) === promise) {
+        if (inflightMemoryReverifications.get(botId) === record) {
           inflightMemoryReverifications.delete(botId);
         }
       });
 
-    inflightMemoryReverifications.set(botId, promise);
+    record.promise = promise;
+    inflightMemoryReverifications.set(botId, record);
     return promise;
   }
 
@@ -1187,12 +1323,14 @@ export const useBotsStore = create<BotsState>((set, get) => {
         }
         latestAppliedSummariesSeq = seq;
 
-        const botsToReverify = new Set<BotId>();
+        const botsToReverify = new Map<BotId, string>();
+        const staleDisagreementRevs = new Map<BotId, string>();
         set((state) => {
           botsToReverify.clear();
+          staleDisagreementRevs.clear();
           // Guard against reverting any single summary to a lower revision than locally cached mutations.
           const staleMemBotIds = new Set<BotId>();
-          const disagreedConflictBotIds = new Set<BotId>();
+          const disagreedConflictBotRevs = new Map<BotId, string>();
           const reconciled = list.map((summary) => {
             const cachedProfile = state.profilesById[summary.id];
             const cachedRun = summary.currentRun
@@ -1223,11 +1361,12 @@ export const useBotsStore = create<BotsState>((set, get) => {
                 cachedProfile?.memoryRevision ??
                 state.memoryByBot[summary.id]?.revision ??
                 nextSummary.memoryRevision;
-              if (
-                incomingMemRev !== preservedMemRev &&
-                state.memoryConflictServerLoadedByBot[summary.id]
-              ) {
-                disagreedConflictBotIds.add(summary.id);
+              if (incomingMemRev !== preservedMemRev) {
+                if (state.memoryConflictServerLoadedByBot[summary.id]) {
+                  disagreedConflictBotRevs.set(summary.id, incomingMemRev);
+                } else {
+                  staleDisagreementRevs.set(summary.id, incomingMemRev);
+                }
               }
               if (nextSummary.memoryRevision !== preservedMemRev) {
                 nextSummary = {
@@ -1304,7 +1443,11 @@ export const useBotsStore = create<BotsState>((set, get) => {
 
           for (const summary of reconciled) {
             if (!staleMemBotIds.has(summary.id)) {
-              memoryRevAppliedAt.set(summary.id, memStartedAt);
+              recordMemoryRevApplied(
+                summary.id,
+                memStartedAt,
+                summary.memoryRevision,
+              );
 
               const cachedProfile = nextProfilesById[summary.id];
               if (
@@ -1355,22 +1498,25 @@ export const useBotsStore = create<BotsState>((set, get) => {
                   }
                 }
               }
-            } else if (disagreedConflictBotIds.has(summary.id)) {
-              // Overlapping earlier botList observed a different disk revision
-              // while a conflict preview is unlocked: lock Adopt/Overwrite
-              // immediately without rolling metadata back, then verify once.
-              if (nextMemoryConflictServerLoadedByBot[summary.id]) {
-                if (
-                  nextMemoryConflictServerLoadedByBot ===
-                  state.memoryConflictServerLoadedByBot
-                ) {
-                  nextMemoryConflictServerLoadedByBot = {
-                    ...state.memoryConflictServerLoadedByBot,
-                  };
+            } else {
+              const disagreedRev = disagreedConflictBotRevs.get(summary.id);
+              if (disagreedRev !== undefined) {
+                // Overlapping earlier botList observed a different disk revision
+                // while a conflict preview is unlocked: lock Adopt/Overwrite
+                // immediately without rolling metadata back, then verify once.
+                if (nextMemoryConflictServerLoadedByBot[summary.id]) {
+                  if (
+                    nextMemoryConflictServerLoadedByBot ===
+                    state.memoryConflictServerLoadedByBot
+                  ) {
+                    nextMemoryConflictServerLoadedByBot = {
+                      ...state.memoryConflictServerLoadedByBot,
+                    };
+                  }
+                  nextMemoryConflictServerLoadedByBot[summary.id] = false;
                 }
-                nextMemoryConflictServerLoadedByBot[summary.id] = false;
+                botsToReverify.set(summary.id, disagreedRev);
               }
-              botsToReverify.add(summary.id);
             }
 
             const cur = summary.currentRun;
@@ -1408,8 +1554,15 @@ export const useBotsStore = create<BotsState>((set, get) => {
             summariesError: null,
           };
         });
-        for (const botId of botsToReverify) {
-          void reverifyMemoryRevisionOnDisagreement(botId, epoch);
+        for (const [botId, observedRev] of staleDisagreementRevs) {
+          taintInflightMemoryReverification(botId, observedRev);
+        }
+        for (const [botId, triggeredByRev] of botsToReverify) {
+          void reverifyMemoryRevisionOnDisagreement(
+            botId,
+            epoch,
+            triggeredByRev,
+          );
         }
         if (!skipDetailSync) {
           void get().syncActiveAndStaleRunDetails();
@@ -1643,9 +1796,11 @@ export const useBotsStore = create<BotsState>((set, get) => {
         if (epoch !== storeEpoch || profileReqSeq.get(botId) !== seq) {
           return null;
         }
-        let shouldReverifyMemory = false;
+        let reverifyTriggerRev: string | null = null;
+        let taintObservedRev: string | null = null;
         set((state) => {
-          shouldReverifyMemory = false;
+          reverifyTriggerRev = null;
+          taintObservedRev = null;
           const existing = state.profilesById[botId];
           const lastMemApplied = memoryRevAppliedAt.get(botId) ?? 0;
           if (existing && profile.revision < existing.revision) {
@@ -1655,12 +1810,16 @@ export const useBotsStore = create<BotsState>((set, get) => {
               existing.memoryRevision ??
               state.memoryByBot[botId]?.revision ??
               profile.memoryRevision;
-            const hasConflictDisagreement =
+            const hasStaleDisagreement =
               memStartedAt < lastMemApplied &&
-              profile.memoryRevision !== preservedMemRev &&
+              profile.memoryRevision !== preservedMemRev;
+            const hasConflictDisagreement =
+              hasStaleDisagreement &&
               Boolean(state.memoryConflictServerLoadedByBot[botId]);
             if (hasConflictDisagreement) {
-              shouldReverifyMemory = true;
+              reverifyTriggerRev = profile.memoryRevision;
+            } else if (hasStaleDisagreement) {
+              taintObservedRev = profile.memoryRevision;
             }
             return {
               profileLoadingById: {
@@ -1690,11 +1849,15 @@ export const useBotsStore = create<BotsState>((set, get) => {
               state.profilesById[botId]?.memoryRevision ??
               state.memoryByBot[botId]?.revision ??
               profile.memoryRevision;
+            const hasStaleDisagreement =
+              profile.memoryRevision !== preservedMemRev;
             const hasConflictDisagreement =
-              profile.memoryRevision !== preservedMemRev &&
+              hasStaleDisagreement &&
               Boolean(state.memoryConflictServerLoadedByBot[botId]);
             if (hasConflictDisagreement) {
-              shouldReverifyMemory = true;
+              reverifyTriggerRev = profile.memoryRevision;
+            } else if (hasStaleDisagreement) {
+              taintObservedRev = profile.memoryRevision;
             }
             const nextProfile: BotProfile =
               profile.memoryRevision === preservedMemRev
@@ -1718,7 +1881,7 @@ export const useBotsStore = create<BotsState>((set, get) => {
             };
           }
 
-          memoryRevAppliedAt.set(botId, memStartedAt);
+          recordMemoryRevApplied(botId, memStartedAt, profile.memoryRevision);
 
           let nextSummaries = state.summaries;
           const summaryIdx = state.summaries.findIndex(
@@ -1783,8 +1946,14 @@ export const useBotsStore = create<BotsState>((set, get) => {
               nextMemoryConflictServerLoadedByBot,
           };
         });
-        if (shouldReverifyMemory) {
-          void reverifyMemoryRevisionOnDisagreement(botId, epoch);
+        if (reverifyTriggerRev !== null) {
+          void reverifyMemoryRevisionOnDisagreement(
+            botId,
+            epoch,
+            reverifyTriggerRev,
+          );
+        } else if (taintObservedRev !== null) {
+          taintInflightMemoryReverification(botId, taintObservedRev);
         }
         return get().profilesById[botId] ?? profile;
       } catch (error) {
@@ -2354,7 +2523,11 @@ export const useBotsStore = create<BotsState>((set, get) => {
             };
           }
 
-          memoryRevAppliedAt.set(botId, Math.max(lastApplied, memStartedAt));
+          recordMemoryRevApplied(
+            botId,
+            Math.max(lastApplied, memStartedAt),
+            memory.revision,
+          );
 
           const pendingSnippet = pendingMemoryExcerpts.get(botId);
           if (pendingSnippet) {
@@ -2670,7 +2843,7 @@ export const useBotsStore = create<BotsState>((set, get) => {
       if (hasActiveConflict) {
         if (!allowOverwriteConflict) {
           memoryReqSeq.set(botId, (memoryReqSeq.get(botId) ?? 0) + 1);
-          memoryRevAppliedAt.set(botId, ++memoryRevClock);
+          recordMemoryRevApplied(botId, ++memoryRevClock);
           const conflictError = parseBotError({
             code: "conflict",
             message:
@@ -2696,7 +2869,7 @@ export const useBotsStore = create<BotsState>((set, get) => {
           stateBefore.memoryStaleByBot[botId]
         ) {
           memoryReqSeq.set(botId, (memoryReqSeq.get(botId) ?? 0) + 1);
-          memoryRevAppliedAt.set(botId, ++memoryRevClock);
+          recordMemoryRevApplied(botId, ++memoryRevClock);
           const previewRequiredError = parseBotError({
             code: "conflict",
             message:
@@ -2770,7 +2943,7 @@ export const useBotsStore = create<BotsState>((set, get) => {
         // completed so it cannot later roll memoryByBot backward to an older
         // revision (and clear memoryLoadingByBot below so it never gets stuck).
         memoryReqSeq.set(botId, (memoryReqSeq.get(botId) ?? 0) + 1);
-        memoryRevAppliedAt.set(botId, ++memoryRevClock);
+        recordMemoryRevApplied(botId, ++memoryRevClock, saved.revision);
 
         const pendingNow = pendingMemoryExcerpts.get(botId);
         let deferredExcerptDuringSave: string | undefined;
@@ -2913,7 +3086,7 @@ export const useBotsStore = create<BotsState>((set, get) => {
           const parsed = parseBotError(error);
           const isMemoryConflict = parsed.reasonCode === "memoryConflict";
           if (isMemoryConflict) {
-            memoryRevAppliedAt.set(botId, ++memoryRevClock);
+            recordMemoryRevApplied(botId, ++memoryRevClock);
           }
           const draftChangedDuringSave =
             (memoryDraftVersion.get(botId) ?? 0) !== draftVersionAtSubmit;
