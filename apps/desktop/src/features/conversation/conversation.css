@@ -6,6 +6,8 @@
 /* Pure 44px single-line conversation header */
 .conversation-header {
   flex: none;
+  min-width: 0;
+  container-type: inline-size;
 }
 
 .conversation-head {
@@ -104,6 +106,23 @@
 
 .conversation-worktree-link > svg {
   flex: none;
+}
+
+@container (width < 460px) {
+  .conversation-head {
+    gap: 6px;
+    padding: 0 10px 0 12px;
+  }
+
+  .conversation-worktree-link {
+    max-width: 112px;
+  }
+}
+
+@container (width < 390px) {
+  .conversation-worktree-link {
+    display: none;
+  }
 }
 
 .conversation-worktree-pop {
@@ -765,6 +784,12 @@
 @container (width < 520px) {
   .turn-timeline-rail {
     display: none;
+  }
+}
+
+@container (width < 460px) {
+  .conversation-row {
+    padding: 5px 14px;
   }
 }
 

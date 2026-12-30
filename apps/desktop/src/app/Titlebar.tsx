@@ -30,7 +30,11 @@ import {
 } from "../stores/ui";
 import { isScratchWorkspace } from "../stores/workspaces";
 import { addWorkspace, newTask, reportError } from "./actions";
-import { COMPACT_MENU_BREAKPOINT, isNarrowViewport } from "./breakpoints";
+import {
+  COMPACT_MENU_BREAKPOINT,
+  isNarrowViewport,
+  isSidebarAutoCollapsedForRightPanel,
+} from "./breakpoints";
 import { useMacMenu } from "./mac-menu";
 import {
   hasSelectableActiveZone,
@@ -521,14 +525,19 @@ export function Titlebar() {
   );
   const canReview = Boolean(selectedTask) && !isScratch && hasTaskDiff;
 
-  const sidebarVisible = narrowSidebar
-    ? sidebarMobileOpen
-    : isDesktopSidebarVisible(
-        { view, sidebarCollapsed, wideViewSidebarExpanded },
-        viewportWidth,
-      );
   const rightPanelVisible =
     view === "main" && canToggleRightPanel && rightPanelOpen;
+  const rightPanelAutoCollapsed = isSidebarAutoCollapsedForRightPanel(
+    rightPanelVisible,
+    viewportWidth,
+  );
+  const sidebarVisible =
+    narrowSidebar || rightPanelAutoCollapsed
+      ? sidebarMobileOpen
+      : isDesktopSidebarVisible(
+          { view, sidebarCollapsed, wideViewSidebarExpanded },
+          viewportWidth,
+        );
 
   const pendingCount = usePendingInboxCount();
   const inboxOpen = useApprovalsStore((state) => state.inboxOpen);
