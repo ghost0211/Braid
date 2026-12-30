@@ -1,4 +1,4 @@
-# Braid 后续迭代路线图（v0.2.1 – v0.9.0）
+# Braid 后续迭代路线图（v0.2.1 – v0.10.0）
 
 > 本文档记录 `v0.2.0` 完成原 PRD Windows 端全部需求后，经确认的下一阶段产品演进规划与技术选型基线。具体工作包按波次拆卡至 `docs/tasks/WP-xx-*.md`。
 
@@ -27,6 +27,7 @@
 | **v0.8.9** | 皮肤解耦引擎兼容性精修与 SSH 远端系统终端 PATH 引导修复 | WP-152 修复深色模式下第 3 层透明沙箱 iframe 补白底、修复「减少动态」恢复误拦截与全局壁纸皮肤导航/侧栏/窄窗抽屉可读性（已安装皮肤包无需重装）；修复 SSH 远端会话「在系统终端继续」非登录 shell 找不到 `agy` 等 CLI 的 PATH/NVM 引导并保持 Windows PowerShell 5.1 单行无双引号安全传参 | 已发布（2026-12-29） |
 | **v0.8.10** | 正式版 Tauri CSP 沙箱脚本拦截修复与全 4 层 `color-scheme` 对齐 | 在 `tauri.conf.json` 配置 `dangerousDisableAssetCspModification: ["script-src"]` 并移除无效 `http://[::1]:*`，根治 Tauri 2 正式构建追加 435 个 `.js` SHA-256 哈希使 `'unsafe-inline'` 失效、导致「珊瑚水族馆 3.0.0」第 3 层沙箱鱼群/水母/波纹与 HTML 产物 `srcdoc` 内联脚本在正式版被拦截的问题；全 4 层沙箱显式对齐 `color-scheme: light` | 已发布（2026-12-29） |
 | **v0.9.0** | Braid Bots 个人项目助手与窗口化右侧栏并排布局优化 | [WP-153 规划及 WP-154 至 WP-193 实现与十三轮审核收敛](./06-bots-plan.md)：契约 `v1.66–v1.67`、SQLite 迁移 `0009_bots.sql`、跨平台安全 `MEMORY.md` 记忆与冲突草稿全链路保护、严格计划校验与全链路脱敏、隔离 Worktree 托管执行、`BotRunner` 并发/取消/删任务/SSH 待核实恢复与 13 条 Tauri 命令、桌面 Bots 四页签工作区/统一待办去重及全套回归验证（[bots-validation.md](./research/bots-validation.md)）；同步合入 WP-194 窗口化右侧栏并排布局（`≥ 660px` 并排、`860–1019px` 临时折叠左侧栏）与玻璃皮肤极窄抽屉不透明防透字修复 | 已发布（2026-12-30） |
+| **v0.10.0** | Linux 无头常驻服务（`braid-server`）与全功能 Web 端（含远程桌面连接与按需 Linux GUI） | 将 Bots 与完整工作台能力接入常驻 Linux `braid-server`，前端补齐 HTTP/WS `BraidApi` 实现并由服务端同源托管完整 Web UI（支持 PWA 安装），彻底消除笔记本休眠/SSH 断连导致的 Bot `Reconciling`；后续按需扩展 Windows/macOS 桌面端直连远端 `braid-server` 及实验性 Linux `.deb`/`AppImage` | 规划中（待 `v0.9.0` 实机试用反馈后立项） |
 | 独立支线 | **WP-52** macOS 适配 | macOS 窗口/标题栏/子进程回收/打包签名实机适配 | 已合入 `main` |
 
 ---
@@ -102,9 +103,23 @@
 
 ---
 
-### v0.9.0 Braid Bots（拟议）
+### v0.9.0 Braid Bots（已发布）
 
-先交付桌面个人 Bot。通过既有 CLI 和独立 Worktree 执行经用户确认的单层委托，保留普通任务、定时和协作流的行为。后续分阶段评估事件触发、Bot 团队、移动端与消息渠道。范围、依赖与发布门槛见 [开发计划](./06-bots-plan.md)，接口与恢复策略见 [技术方案](./07-bots-design.md)。
+已交付桌面个人 Bot（WP-153 至 WP-193）与窗口化右侧栏并排布局修复（WP-194）。通过既有 CLI 和独立 Worktree 执行经用户确认的单层委托，保留普通任务、定时和协作流的行为。范围、依赖与发布门槛见 [开发计划](./06-bots-plan.md)，接口与恢复策略见 [技术方案](./07-bots-design.md)。
+
+### v0.10.0（规划中）：Linux 无头常驻服务与全功能 Web 端（2026-12-30 记入）
+
+结合 `v0.9.0` 引入 Braid Bots 后的真实使用形态（长周期后台委派 + 24×7 在线 Linux 开发机），待 `v0.9.0` 试用收敛后再正式立项，按「先无头服务 + Web 端，再远程桌面接入，最后按需评估 Linux GUI 安装包」三阶段推进：
+
+1. **阶段 1（核心优先）：`braid-server` 全功能化 + 同源 Web 端 / PWA**
+   - **背景与价值**：把 Braid 引擎与 Bots 调度器直接常驻在 Linux 开发机上（单二进制 + `systemd` 服务），本地原生建 Worktree 与调用 CLI，彻底规避桌面休眠与 SSH 瞬断引起的 `Reconciling` 问题，并支持任意设备浏览器随时审批、确认计划和追踪 Bot 进度。
+   - **最小改造成本路径**：基于既有 [crates/braid-server](../crates/braid-server) 补齐 Bots（13 条命令）、项目/设置/文件/终端等 HTTP + WebSocket 路由；前端在 `apps/desktop/src/lib/ipc` 新增 `http.ts` 实现 `BraidApi` 并由 `braid-server` 同源托管 `vite build` 静态产物（复用约 95% 现有桌面端 React UI，支持浏览器 PWA 安装）。
+   - **桌面专属能力优雅降级**：目录选择器复用既有服务端目录浏览器；「在系统终端继续」降级为一键复制命令或使用内置 PTY 终端；窗口状态持久化改走浏览器本地存储。
+   - **不可突破的安全红线**：默认仅绑定 `127.0.0.1` 或 Tailscale 内网 IP（严禁无鉴权暴露 `0.0.0.0`），强制配对码/Token 鉴权、`HttpOnly` + `SameSite=Strict` 会话保护、WebSocket 鉴权与 `Origin`/CSRF 校验，继续坚持不读取/不存储任何 Agent 官方凭据文件。
+2. **阶段 2（体验升级，可选）：Windows / macOS 桌面端支持直连远端 Linux `braid-server`**
+   - 类似 VS Code Remote 模式：皮肤动效与原生窗口体验留在本地桌面，SQLite、Worktree 与 Bots 24×7 常驻远端 Linux 主机。
+3. **阶段 3（低优先级，按需）：Linux 桌面端安装包（`.deb` / `.AppImage` 实验版）**
+   - 鉴于 Linux 桌面环境与 WebKitGTK 在毛玻璃/动效/第 3 层沙箱皮肤上的兼容成本高于浏览器（Chromium），且大部分需求可被本机浏览器/PWA 覆盖，仅在存在明确 Linux 桌面原生使用诉求时再补充打包与 WebKitGTK 实机适配。
 
 ## 3. 演进原则
 - 每个工作包继续保持清晰的文件边界与独立 git worktree 交付，每次合入 `main` 均通过全量 `pnpm check`。
