@@ -1582,21 +1582,43 @@ export const useBotsStore = create<BotsState>((set, get) => {
           }
           if (runDetailReqSeq.get(runId) !== seq) {
             // Monotonic snapshot convergence: if a superseded fetch already
-            // carries a strictly fresher revision that satisfies the current
-            // authoritative summary (e.g. a post-stop manual open superseded by
+            // carries a strictly fresher revision that satisfies the freshest
+            // known authoritative summary across BOTH `summaries[].currentRun`
+            // and `runsPagesByBot` (e.g. a post-stop manual open superseded by
             // a hanging follow-up auto sync), converge immediately and cancel
-            // the redundant in-flight request. Obsolete snapshots remain dropped.
+            // the redundant in-flight request. Obsolete snapshots lagging behind
+            // any known summary source remain strictly dropped.
             const state = get();
             const cachedRun = state.runsById[runId];
             const botSummary = state.summaries.find(
               (item) => item.id === run.botId,
             );
-            const currentSummary =
-              botSummary?.currentRun?.id === runId
-                ? botSummary.currentRun
-                : state.runsPagesByBot[run.botId]?.items.find(
-                    (item) => item.id === runId,
-                  );
+            const knownSummaries: BotRunSummary[] = [];
+            if (botSummary?.currentRun?.id === runId) {
+              knownSummaries.push(botSummary.currentRun);
+            }
+            const summaryFromPage = state.runsPagesByBot[run.botId]?.items.find(
+              (item) => item.id === runId,
+            );
+            if (summaryFromPage) {
+              knownSummaries.push(summaryFromPage);
+            }
+            const maxKnownRevision = knownSummaries.reduce(
+              (max, item) => Math.max(max, item.revision),
+              -Infinity,
+            );
+            const latestKnownUpdatedAt = knownSummaries.reduce(
+              (max, item) =>
+                item.revision === maxKnownRevision
+                  ? Math.max(max, item.updatedAt)
+                  : max,
+              -Infinity,
+            );
+            const authoritativeSummaries = knownSummaries.filter(
+              (item) =>
+                item.revision === maxKnownRevision &&
+                item.updatedAt === latestKnownUpdatedAt,
+            );
             const exitedCurrentRun = Boolean(
               botSummary &&
                 (botSummary.currentRun
@@ -1616,10 +1638,12 @@ export const useBotsStore = create<BotsState>((set, get) => {
                 ));
             const satisfiesSummary =
               (!exitedCurrentRun || !isBotRunActiveStatus(run.status)) &&
-              (!currentSummary ||
-                run.revision > currentSummary.revision ||
-                (run.revision === currentSummary.revision &&
-                  !isRunSummaryFresher(incomingSummary, currentSummary)));
+              authoritativeSummaries.every(
+                (summary) =>
+                  run.revision > summary.revision ||
+                  (run.revision === summary.revision &&
+                    !isRunSummaryFresher(incomingSummary, summary)),
+              );
             if (fresherThanCache && satisfiesSummary) {
               applyRunSnapshot(run, false, { invalidateInflightDetail: true });
               return get().runsById[runId] ?? run;
