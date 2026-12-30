@@ -885,6 +885,10 @@ export const useBotsStore = create<BotsState>((set, get) => {
       promise: Promise<BotRun | null>;
     }
   >();
+  /** Per-run minimum `runDetailReqSeq` boundary invalidated by `stopAll()`. */
+  const stopInvalidatedDetailSeq = new Map<BotRunId, number>();
+  /** Non-active statuses authoritatively confirmed by `botStopAll()` until a non-active snapshot lands. */
+  const stopConfirmedNonActiveStatus = new Map<BotRunId, BotRunStatus>();
 
   function clearInternalTracking() {
     storeEpoch += 1;
@@ -911,6 +915,8 @@ export const useBotsStore = create<BotsState>((set, get) => {
     inflightSyncDetails.clear();
     inflightStopAll = null;
     inflightRunDetails.clear();
+    stopInvalidatedDetailSeq.clear();
+    stopConfirmedNonActiveStatus.clear();
   }
 
   function applyRunSnapshot(
@@ -923,6 +929,9 @@ export const useBotsStore = create<BotsState>((set, get) => {
     const existingBefore = get().runsById[run.id];
     if (existingBefore && run.revision < existingBefore.revision) {
       return;
+    }
+    if (!isBotRunActiveStatus(run.status)) {
+      stopConfirmedNonActiveStatus.delete(run.id);
     }
     if (invalidateInflightDetail) {
       runDetailReqSeq.set(run.id, (runDetailReqSeq.get(run.id) ?? 0) + 1);
@@ -2096,6 +2105,7 @@ export const useBotsStore = create<BotsState>((set, get) => {
         state: BotsState,
         targetRunId: BotRunId,
         run: BotRun,
+        requestSeq: number,
       ) => {
         const cachedRun = state.runsById[targetRunId];
         const botSummary = state.summaries.find(
@@ -2145,8 +2155,14 @@ export const useBotsStore = create<BotsState>((set, get) => {
               buildRunSummaryFromRun(cachedRun),
               incomingSummary,
             ));
+        const stopConfirmedNonActive =
+          stopConfirmedNonActiveStatus.has(targetRunId);
+        const preStopInvalidated =
+          requestSeq <= (stopInvalidatedDetailSeq.get(targetRunId) ?? 0);
         const satisfiesSummary =
           (!exitedCurrentRun || !isBotRunActiveStatus(run.status)) &&
+          ((!stopConfirmedNonActive && !preStopInvalidated) ||
+            !isBotRunActiveStatus(run.status)) &&
           authoritativeSummaries.every(
             (summary) =>
               run.revision > summary.revision ||
@@ -2181,6 +2197,8 @@ export const useBotsStore = create<BotsState>((set, get) => {
           const existingInflight = inflightRunDetails.get(fetchRunId);
           if (
             existingInflight &&
+            existingInflight.seq >
+              (stopInvalidatedDetailSeq.get(fetchRunId) ?? 0) &&
             existingInflight.targetFingerprint === targetFingerprint &&
             backgroundRunDetailPromises.has(existingInflight.promise)
           ) {
@@ -2246,7 +2264,7 @@ export const useBotsStore = create<BotsState>((set, get) => {
               return null;
             }
             const { fresherThanCache, satisfiesSummary } =
-              evaluateIncomingRunDetail(get(), fetchRunId, run);
+              evaluateIncomingRunDetail(get(), fetchRunId, run, seq);
 
             if (runDetailReqSeq.get(fetchRunId) !== seq) {
               // Monotonic snapshot convergence: if a superseded fetch already
@@ -2368,7 +2386,8 @@ export const useBotsStore = create<BotsState>((set, get) => {
           } catch (error) {
             if (
               epoch === storeEpoch &&
-              runDetailReqSeq.get(fetchRunId) === seq
+              runDetailReqSeq.get(fetchRunId) === seq &&
+              seq > (stopInvalidatedDetailSeq.get(fetchRunId) ?? 0)
             ) {
               set((state) => {
                 const { [fetchRunId]: _clearedLoadingFp, ...restLoadingFp } =
@@ -3380,17 +3399,58 @@ export const useBotsStore = create<BotsState>((set, get) => {
           if (inflightStopAll === promise) {
             inflightStopAll = null;
           }
-          set({ lastStopReport: report, stoppingAll: false });
           // Unify post-stop summary & detail synchronization so affected runs
           // are fetched once under their authoritative post-stop fingerprints,
-          // unrelated selected runs are never force-refreshed, and hung detail
-          // requests never hold stoppingAll or block subsequent stopAll() calls.
+          // unrelated selected runs are never force-refreshed, pre-stop detail
+          // requests are strictly invalidated (never reused on botList fallback),
+          // and hung detail requests never hold stoppingAll or block subsequent
+          // stopAll() calls.
           const affectedIds = [
             ...new Set<BotRunId>(report.items.map((item) => item.runId)),
           ];
-          const reqSeqAtStop = new Map<BotRunId, number>(
-            affectedIds.map((id) => [id, runDetailReqSeq.get(id) ?? 0]),
-          );
+          for (const item of report.items) {
+            if (!isBotRunActiveStatus(item.status)) {
+              stopConfirmedNonActiveStatus.set(item.runId, item.status);
+            }
+          }
+          const reqSeqAtStop = new Map<BotRunId, number>();
+          for (const id of affectedIds) {
+            const prevSeq = runDetailReqSeq.get(id) ?? 0;
+            stopInvalidatedDetailSeq.set(id, prevSeq);
+            reqSeqAtStop.set(id, prevSeq);
+            inflightRunDetails.delete(id);
+            inflightSyncDetails.delete(id);
+          }
+          set((state) => {
+            let nextRunLoadingById = state.runLoadingById;
+            let nextRunLoadingFpById = state.runLoadingTargetFingerprintById;
+            let loadingChanged = false;
+            let loadingFpChanged = false;
+            for (const id of affectedIds) {
+              if (nextRunLoadingById[id]) {
+                if (!loadingChanged) {
+                  nextRunLoadingById = { ...nextRunLoadingById };
+                  loadingChanged = true;
+                }
+                nextRunLoadingById[id] = false;
+              }
+              if (nextRunLoadingFpById[id] !== undefined) {
+                if (!loadingFpChanged) {
+                  nextRunLoadingFpById = { ...nextRunLoadingFpById };
+                  loadingFpChanged = true;
+                }
+                delete nextRunLoadingFpById[id];
+              }
+            }
+            return {
+              lastStopReport: report,
+              stoppingAll: false,
+              ...(loadingChanged ? { runLoadingById: nextRunLoadingById } : {}),
+              ...(loadingFpChanged
+                ? { runLoadingTargetFingerprintById: nextRunLoadingFpById }
+                : {}),
+            };
+          });
           const recoverUncoveredAffectedRuns = (
             onlyMissingFromSummaries: boolean,
           ) => {

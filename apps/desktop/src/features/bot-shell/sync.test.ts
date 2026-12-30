@@ -4430,4 +4430,436 @@ describe("BotShellSyncController anti-leak, coalescing, sleep/wake & error backo
       getSpy2.mockRestore();
     }
   });
+
+  test.each([
+    "pollHung",
+    "pollLate",
+    "oneError",
+    "manual",
+    "listOK",
+    "noPrior",
+  ] as const)(
+    "WP-190 P2-31 (%s): stopAll invalidates pre-stop background detail dedup and converges via single post-stop botRunGet",
+    async (mode) => {
+      const mockApi = createMockApi({
+        bots: {
+          seedDefault: false,
+          asyncTransitionDelayMs: null,
+          emitAsyncTaskEvents: false,
+        },
+      });
+      const bot = await mockApi.botSave({
+        id: null,
+        expectedRevision: null,
+        name: "WP-190 StopAll Fallback Bot",
+        avatar: "bot",
+        purpose: "Verify stopAll invalidates pre-stop detail dedup on fallback",
+        rules: "",
+        workspaceId: "ws-braid",
+        coordinator: { key: "coordinator", provider: "agy" },
+        workers: [{ key: "reviewer", provider: "codex" }],
+        limits: {
+          maxWorkers: 2,
+          maxParallel: 1,
+          timeoutMinutes: 15,
+          dailySteps: 20,
+          dailyTokens: null,
+        },
+        enabled: true,
+        archived: false,
+      });
+
+      useBotsStore.getState().setApi(mockApi);
+      const controller = createBotShellSyncController({
+        client: mockApi,
+        pollIntervalMs: BOT_ACTIVE_POLL_INTERVAL_MS,
+      });
+      controller.start();
+      await vi.advanceTimersByTimeAsync(0);
+
+      const origGet = mockApi.botRunGet.bind(mockApi);
+      const origList = mockApi.botList.bind(mockApi);
+      const store = useBotsStore.getState;
+
+      const run = await store().startRun(
+        bot.id,
+        "plan",
+        "[mock:async-plan] [mock:silent-async] wp190 before stop",
+      );
+      const id = run.id;
+      await vi.advanceTimersByTimeAsync(0);
+
+      let release!: () => void;
+      const gate = new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      let before = 0;
+      let after = 0;
+      let lists = 0;
+      let stopping = false;
+      let captured = "";
+
+      vi.spyOn(mockApi, "botRunGet").mockImplementation(async (key) => {
+        if (key !== id) return origGet(key);
+        const isPreStop = !stopping;
+        if (isPreStop) before += 1;
+        else after += 1;
+        const snapshot = await origGet(key);
+        if (isPreStop) {
+          captured = snapshot.status;
+          await gate;
+        }
+        return snapshot;
+      });
+
+      vi.spyOn(mockApi, "botList").mockImplementation(async (include) => {
+        if (stopping) {
+          lists += 1;
+          if (mode !== "listOK" && (mode !== "oneError" || lists === 1)) {
+            throw new Error("post-stop list unavailable");
+          }
+        }
+        return origList(include);
+      });
+
+      try {
+        if (mode === "manual") {
+          void store().loadRunDetail(id);
+          await vi.advanceTimersByTimeAsync(0);
+        } else if (mode !== "noPrior") {
+          expect(mockApi.advanceAsyncTransitions(id)).toBe(1);
+          await vi.advanceTimersByTimeAsync(3_100);
+          expect(captured).toBe("awaitingPlan");
+        }
+        expect(before).toBe(mode === "noPrior" ? 0 : 1);
+
+        stopping = true;
+        const report = await store().stopAll();
+        await vi.advanceTimersByTimeAsync(0);
+        expect(report.requestedCount).toBe(1);
+        expect((await origGet(id)).status).toBe("cancelled");
+
+        if (mode === "pollLate") {
+          release();
+        }
+        await vi.advanceTimersByTimeAsync(mode === "oneError" ? 500 : 120_000);
+
+        const state = store();
+        expect(state.runsById[id]?.status).toBe("cancelled");
+        expect(
+          state.summaries.find((b) => b.id === bot.id)?.currentRun?.status,
+        ).toBe("cancelled");
+        expect(state.runLoadingById[id]).toBe(false);
+        expect(state.runLoadingTargetFingerprintById[id]).toBeUndefined();
+        expect(controller.getDebugState().pollPausedOnErrors).toBe(false);
+        expect(after).toBe(1);
+
+        release();
+        await vi.advanceTimersByTimeAsync(0);
+        expect(store().runsById[id]?.status).toBe("cancelled");
+      } finally {
+        release();
+        controller.dispose();
+        await vi.advanceTimersByTimeAsync(0);
+      }
+    },
+  );
+
+  test("WP-190 P2-31 (late pre-stop before post-stop settles): never flashes awaitingPlan or cancels post-stop recovery while botList fails", async () => {
+    const mockApi = createMockApi({
+      bots: {
+        seedDefault: false,
+        asyncTransitionDelayMs: null,
+        emitAsyncTaskEvents: false,
+      },
+    });
+    const bot = await mockApi.botSave({
+      id: null,
+      expectedRevision: null,
+      name: "WP-190 Early Late-Response Bot",
+      avatar: "bot",
+      purpose:
+        "Ensure pre-stop awaitingPlan landing before post-stop detail never flashes or cancels recovery",
+      rules: "",
+      workspaceId: "ws-braid",
+      coordinator: { key: "coordinator", provider: "agy" },
+      workers: [{ key: "reviewer", provider: "codex" }],
+      limits: {
+        maxWorkers: 2,
+        maxParallel: 1,
+        timeoutMinutes: 15,
+        dailySteps: 20,
+        dailyTokens: null,
+      },
+      enabled: true,
+      archived: false,
+    });
+
+    useBotsStore.getState().setApi(mockApi);
+    const controller = createBotShellSyncController({
+      client: mockApi,
+      pollIntervalMs: BOT_ACTIVE_POLL_INTERVAL_MS,
+    });
+    controller.start();
+    await vi.advanceTimersByTimeAsync(0);
+
+    const origGet = mockApi.botRunGet.bind(mockApi);
+    const origList = mockApi.botList.bind(mockApi);
+    const store = useBotsStore.getState;
+
+    const run = await store().startRun(
+      bot.id,
+      "plan",
+      "[mock:async-plan] [mock:silent-async] wp190 late-before-post-stop",
+    );
+    const id = run.id;
+    await vi.advanceTimersByTimeAsync(0);
+
+    let releasePreStop!: () => void;
+    const preStopGate = new Promise<void>((resolve) => {
+      releasePreStop = resolve;
+    });
+    let releasePostStop!: () => void;
+    const postStopGate = new Promise<void>((resolve) => {
+      releasePostStop = resolve;
+    });
+    let stopping = false;
+    let postStopCalls = 0;
+    const observedStatuses: string[] = [];
+
+    const unsub = useBotsStore.subscribe((state) => {
+      const status = state.runsById[id]?.status;
+      if (status && observedStatuses.at(-1) !== status) {
+        observedStatuses.push(status);
+      }
+    });
+
+    vi.spyOn(mockApi, "botRunGet").mockImplementation(async (key) => {
+      if (key !== id) return origGet(key);
+      const isPreStop = !stopping;
+      const snapshot = await origGet(key);
+      if (isPreStop) {
+        await preStopGate;
+      } else {
+        postStopCalls += 1;
+        await postStopGate;
+      }
+      return snapshot;
+    });
+
+    vi.spyOn(mockApi, "botList").mockImplementation(async (include) => {
+      if (stopping) {
+        throw new Error("post-stop list unavailable");
+      }
+      return origList(include);
+    });
+
+    try {
+      expect(mockApi.advanceAsyncTransitions(id)).toBe(1);
+      await vi.advanceTimersByTimeAsync(3_100);
+      expect(
+        store().summaries.find((b) => b.id === bot.id)?.currentRun?.status,
+      ).toBe("awaitingPlan");
+      expect(store().runsById[id]?.status).toBe("planning");
+
+      stopping = true;
+      const report = await store().stopAll();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(report.items[0]?.status).toBe("cancelled");
+      expect(postStopCalls).toBe(1);
+      expect(store().runLoadingById[id]).toBe(true);
+
+      // Deliver stale pre-stop awaitingPlan BEFORE post-stop botRunGet finishes.
+      releasePreStop();
+      await vi.advanceTimersByTimeAsync(0);
+
+      expect(store().runsById[id]?.status).toBe("planning");
+      expect(observedStatuses).not.toContain("awaitingPlan");
+      expect(store().runLoadingById[id]).toBe(true);
+
+      // Now finish the post-stop botRunGet; must converge cleanly to cancelled with 1 call.
+      releasePostStop();
+      await vi.advanceTimersByTimeAsync(0);
+
+      expect(postStopCalls).toBe(1);
+      expect(store().runsById[id]?.status).toBe("cancelled");
+      expect(
+        store().summaries.find((b) => b.id === bot.id)?.currentRun?.status,
+      ).toBe("cancelled");
+      expect(store().runLoadingById[id]).toBe(false);
+      expect(observedStatuses).not.toContain("awaitingPlan");
+    } finally {
+      unsub();
+      releasePreStop();
+      releasePostStop();
+      controller.dispose();
+      await vi.advanceTimersByTimeAsync(0);
+    }
+  });
+
+  test("WP-190 P2-31 (post-stop request reuse & unrelated run isolation): reuses valid post-stop detail request without duplicate botRunGet and leaves unaffected runs untouched", async () => {
+    const mockApi = createMockApi({
+      bots: {
+        seedDefault: false,
+        asyncTransitionDelayMs: null,
+        emitAsyncTaskEvents: false,
+      },
+    });
+    const botAffected = await mockApi.botSave({
+      id: null,
+      expectedRevision: null,
+      name: "WP-190 Affected Bot",
+      avatar: "bot",
+      purpose: "Verify post-stop background/manual detail reuse",
+      rules: "",
+      workspaceId: "ws-braid",
+      coordinator: { key: "coordinator", provider: "agy" },
+      workers: [{ key: "reviewer", provider: "codex" }],
+      limits: {
+        maxWorkers: 2,
+        maxParallel: 1,
+        timeoutMinutes: 15,
+        dailySteps: 20,
+        dailyTokens: null,
+      },
+      enabled: true,
+      archived: false,
+    });
+    const botUnrelated = await mockApi.botSave({
+      id: null,
+      expectedRevision: null,
+      name: "WP-190 Unrelated Bot",
+      avatar: "bot",
+      purpose: "Verify stopAll never invalidates unrelated non-affected run",
+      rules: "",
+      workspaceId: "ws-braid",
+      coordinator: { key: "coordinator", provider: "agy" },
+      workers: [{ key: "reviewer", provider: "codex" }],
+      limits: {
+        maxWorkers: 2,
+        maxParallel: 1,
+        timeoutMinutes: 15,
+        dailySteps: 20,
+        dailyTokens: null,
+      },
+      enabled: true,
+      archived: false,
+    });
+
+    useBotsStore.getState().setApi(mockApi);
+    const store = useBotsStore.getState;
+
+    // Seed an unrelated non-active run (cancelled beforehand) and an active run to stop.
+    const unrelatedRun = await store().startRun(
+      botUnrelated.id,
+      "plan",
+      "[mock:async-plan] [mock:silent-async] unrelated run",
+    );
+    await store().cancelRun(unrelatedRun.id);
+    const affectedRun = await store().startRun(
+      botAffected.id,
+      "plan",
+      "[mock:async-plan] [mock:silent-async] affected run",
+    );
+
+    const origGet = mockApi.botRunGet.bind(mockApi);
+    const origList = mockApi.botList.bind(mockApi);
+
+    let releaseUnrelated!: () => void;
+    const unrelatedGate = new Promise<void>((resolve) => {
+      releaseUnrelated = resolve;
+    });
+    let releasePostStopList!: () => void;
+    const postStopListGate = new Promise<void>((resolve) => {
+      releasePostStopList = resolve;
+    });
+    let releasePostStopDetail!: () => void;
+    const postStopDetailGate = new Promise<void>((resolve) => {
+      releasePostStopDetail = resolve;
+    });
+
+    let unrelatedGetCalls = 0;
+    let affectedPostStopGetCalls = 0;
+    let stopping = false;
+
+    vi.spyOn(mockApi, "botRunGet").mockImplementation(async (key) => {
+      if (key === unrelatedRun.id) {
+        unrelatedGetCalls += 1;
+        const snapshot = await origGet(key);
+        await unrelatedGate;
+        return snapshot;
+      }
+      if (key === affectedRun.id && stopping) {
+        affectedPostStopGetCalls += 1;
+        const snapshot = await origGet(key);
+        await postStopDetailGate;
+        return snapshot;
+      }
+      return origGet(key);
+    });
+
+    vi.spyOn(mockApi, "botList").mockImplementation(async (include) => {
+      if (stopping) {
+        await postStopListGate;
+        throw new Error("delayed post-stop list failure");
+      }
+      return origList(include);
+    });
+
+    try {
+      // Start an in-flight background detail fetch for the unrelated run BEFORE stopAll().
+      const unrelatedFirst = store().loadRunDetail(unrelatedRun.id, {
+        background: true,
+      });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(unrelatedGetCalls).toBe(1);
+      expect(store().runLoadingById[unrelatedRun.id]).toBe(true);
+
+      stopping = true;
+      const report = await store().stopAll();
+      expect(report.items.map((i) => i.runId)).toEqual([affectedRun.id]);
+
+      // Unrelated run's in-flight background request must stay intact & still deduplicate.
+      expect(store().runLoadingById[unrelatedRun.id]).toBe(true);
+      const unrelatedSecond = store().loadRunDetail(unrelatedRun.id, {
+        background: true,
+      });
+      expect(unrelatedSecond).toBe(unrelatedFirst);
+      expect(unrelatedGetCalls).toBe(1);
+
+      // Start a valid POST-stop background request while stopAll()'s botList is still pending.
+      const postStopFirst = store().loadRunDetail(affectedRun.id, {
+        background: true,
+      });
+      const postStopSecond = store().loadRunDetail(affectedRun.id, {
+        background: true,
+      });
+      // Concurrent post-stop same-fingerprint background requests MUST still deduplicate.
+      expect(postStopSecond).toBe(postStopFirst);
+      expect(affectedPostStopGetCalls).toBe(1);
+
+      // When stopAll()'s botList now fails, recoverUncoveredAffectedRuns(false) sees
+      // currentSeq > reqSeqAtStop and MUST reuse the post-stop request (0 extra fetches).
+      releasePostStopList();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(affectedPostStopGetCalls).toBe(1);
+
+      // Finish both in-flight detail requests cleanly.
+      releasePostStopDetail();
+      releaseUnrelated();
+      await Promise.all([postStopFirst, unrelatedFirst]);
+      await vi.advanceTimersByTimeAsync(0);
+
+      expect(affectedPostStopGetCalls).toBe(1);
+      expect(unrelatedGetCalls).toBe(1);
+      expect(store().runsById[affectedRun.id]?.status).toBe("cancelled");
+      expect(store().runLoadingById[affectedRun.id]).toBe(false);
+      expect(store().runLoadingById[unrelatedRun.id]).toBe(false);
+    } finally {
+      releaseUnrelated();
+      releasePostStopList();
+      releasePostStopDetail();
+      await vi.advanceTimersByTimeAsync(0);
+    }
+  });
 });
