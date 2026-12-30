@@ -692,6 +692,9 @@ export const useBotsStore = create<BotsState>((set, get) => {
     }
   >();
   let memoryClearSaveTokenSeq = 0;
+  /** Unified monotonic logical clock ordering botList, botGet, loadMemory, and saveMemory observations per Bot. */
+  let memoryRevClock = 0;
+  const memoryRevAppliedAt = new Map<BotId, number>();
 
   function bumpMemoryDraftVersion(botId: BotId): number {
     const next = (memoryDraftVersion.get(botId) ?? 0) + 1;
@@ -735,6 +738,8 @@ export const useBotsStore = create<BotsState>((set, get) => {
     pendingMemoryExcerpts.clear();
     memoryDraftVersion.clear();
     activeClearSessions.clear();
+    memoryRevClock = 0;
+    memoryRevAppliedAt.clear();
     startingBots.clear();
     inflightConfirms.clear();
     inflightCancels.clear();
@@ -870,6 +875,7 @@ export const useBotsStore = create<BotsState>((set, get) => {
     const epoch = storeEpoch;
     const seq = ++summariesReqSeq;
     const genAtStart = mutationGeneration;
+    const memStartedAt = ++memoryRevClock;
     set({
       includeArchived,
       summariesLoading: true,
@@ -890,11 +896,14 @@ export const useBotsStore = create<BotsState>((set, get) => {
 
         set((state) => {
           // Guard against reverting any single summary to a lower revision than locally cached mutations.
+          const staleMemBotIds = new Set<BotId>();
           const reconciled = list.map((summary) => {
             const cachedProfile = state.profilesById[summary.id];
             const cachedRun = summary.currentRun
               ? state.runsById[summary.currentRun.id]
               : undefined;
+            const lastMemApplied = memoryRevAppliedAt.get(summary.id) ?? 0;
+            const isMemCausallyStale = memStartedAt < lastMemApplied;
             let nextSummary = summary;
             if (cachedProfile && cachedProfile.revision > summary.revision) {
               nextSummary = {
@@ -908,6 +917,21 @@ export const useBotsStore = create<BotsState>((set, get) => {
                 workspaceMissing: cachedProfile.workspaceMissing,
                 memoryRevision: cachedProfile.memoryRevision,
               };
+            }
+            if (isMemCausallyStale) {
+              staleMemBotIds.add(summary.id);
+              const preservedMemRev =
+                state.summaries.find((item) => item.id === summary.id)
+                  ?.memoryRevision ??
+                cachedProfile?.memoryRevision ??
+                state.memoryByBot[summary.id]?.revision ??
+                nextSummary.memoryRevision;
+              if (nextSummary.memoryRevision !== preservedMemRev) {
+                nextSummary = {
+                  ...nextSummary,
+                  memoryRevision: preservedMemRev,
+                };
+              }
             }
             if (
               cachedRun &&
@@ -976,50 +1000,56 @@ export const useBotsStore = create<BotsState>((set, get) => {
           }
 
           for (const summary of reconciled) {
-            const cachedProfile = nextProfilesById[summary.id];
-            if (
-              cachedProfile &&
-              summary.revision >= cachedProfile.revision &&
-              cachedProfile.memoryRevision !== summary.memoryRevision
-            ) {
-              if (nextProfilesById === state.profilesById) {
-                nextProfilesById = { ...state.profilesById };
-              }
-              nextProfilesById[summary.id] = {
-                ...cachedProfile,
-                memoryRevision: summary.memoryRevision,
-              };
-            }
+            if (!staleMemBotIds.has(summary.id)) {
+              memoryRevAppliedAt.set(summary.id, memStartedAt);
 
-            const cachedMem = state.memoryByBot[summary.id];
-            if (cachedMem) {
-              const isStale = cachedMem.revision !== summary.memoryRevision;
-              if (Boolean(nextMemoryStaleByBot[summary.id]) !== isStale) {
-                if (nextMemoryStaleByBot === state.memoryStaleByBot) {
-                  nextMemoryStaleByBot = { ...state.memoryStaleByBot };
+              const cachedProfile = nextProfilesById[summary.id];
+              if (
+                cachedProfile &&
+                summary.revision >= cachedProfile.revision &&
+                cachedProfile.memoryRevision !== summary.memoryRevision
+              ) {
+                if (nextProfilesById === state.profilesById) {
+                  nextProfilesById = { ...state.profilesById };
                 }
-                nextMemoryStaleByBot[summary.id] = isStale;
+                nextProfilesById[summary.id] = {
+                  ...cachedProfile,
+                  memoryRevision: summary.memoryRevision,
+                };
               }
-              if (isStale) {
-                if (nextMemoryConflictServerLoadedByBot[summary.id]) {
-                  if (
-                    nextMemoryConflictServerLoadedByBot ===
-                    state.memoryConflictServerLoadedByBot
-                  ) {
-                    nextMemoryConflictServerLoadedByBot = {
-                      ...state.memoryConflictServerLoadedByBot,
-                    };
+
+              const cachedMem = state.memoryByBot[summary.id];
+              if (cachedMem) {
+                const isStale = cachedMem.revision !== summary.memoryRevision;
+                if (Boolean(nextMemoryStaleByBot[summary.id]) !== isStale) {
+                  if (nextMemoryStaleByBot === state.memoryStaleByBot) {
+                    nextMemoryStaleByBot = { ...state.memoryStaleByBot };
                   }
-                  nextMemoryConflictServerLoadedByBot[summary.id] = false;
+                  nextMemoryStaleByBot[summary.id] = isStale;
                 }
-                const draft = state.memoryDraftByBot[summary.id];
-                const hasUnsavedDraft =
-                  draft !== undefined && draft !== cachedMem.markdown;
-                if (hasUnsavedDraft && !nextMemoryConflictByBot[summary.id]) {
-                  if (nextMemoryConflictByBot === state.memoryConflictByBot) {
-                    nextMemoryConflictByBot = { ...state.memoryConflictByBot };
+                if (isStale) {
+                  if (nextMemoryConflictServerLoadedByBot[summary.id]) {
+                    if (
+                      nextMemoryConflictServerLoadedByBot ===
+                      state.memoryConflictServerLoadedByBot
+                    ) {
+                      nextMemoryConflictServerLoadedByBot = {
+                        ...state.memoryConflictServerLoadedByBot,
+                      };
+                    }
+                    nextMemoryConflictServerLoadedByBot[summary.id] = false;
                   }
-                  nextMemoryConflictByBot[summary.id] = true;
+                  const draft = state.memoryDraftByBot[summary.id];
+                  const hasUnsavedDraft =
+                    draft !== undefined && draft !== cachedMem.markdown;
+                  if (hasUnsavedDraft && !nextMemoryConflictByBot[summary.id]) {
+                    if (nextMemoryConflictByBot === state.memoryConflictByBot) {
+                      nextMemoryConflictByBot = {
+                        ...state.memoryConflictByBot,
+                      };
+                    }
+                    nextMemoryConflictByBot[summary.id] = true;
+                  }
                 }
               }
             }
@@ -1278,6 +1308,7 @@ export const useBotsStore = create<BotsState>((set, get) => {
       const epoch = storeEpoch;
       const seq = (profileReqSeq.get(botId) ?? 0) + 1;
       profileReqSeq.set(botId, seq);
+      const memStartedAt = ++memoryRevClock;
 
       set((state) => ({
         profileLoadingById: { ...state.profileLoadingById, [botId]: true },
@@ -1299,6 +1330,33 @@ export const useBotsStore = create<BotsState>((set, get) => {
               },
             };
           }
+
+          const lastMemApplied = memoryRevAppliedAt.get(botId) ?? 0;
+          if (memStartedAt < lastMemApplied) {
+            // Causally older than a fresher loadMemory/saveMemory/metadata
+            // observation: keep non-memory profile fields but preserve the
+            // fresher memoryRevision without altering staleness or conflict.
+            const preservedMemRev =
+              state.summaries.find((item) => item.id === botId)
+                ?.memoryRevision ??
+              state.profilesById[botId]?.memoryRevision ??
+              state.memoryByBot[botId]?.revision ??
+              profile.memoryRevision;
+            const nextProfile: BotProfile =
+              profile.memoryRevision === preservedMemRev
+                ? profile
+                : { ...profile, memoryRevision: preservedMemRev };
+            return {
+              profilesById: { ...state.profilesById, [botId]: nextProfile },
+              profileLoadingById: {
+                ...state.profileLoadingById,
+                [botId]: false,
+              },
+              profileErrorById: { ...state.profileErrorById, [botId]: null },
+            };
+          }
+
+          memoryRevAppliedAt.set(botId, memStartedAt);
 
           let nextSummaries = state.summaries;
           const summaryIdx = state.summaries.findIndex(
@@ -1618,13 +1676,7 @@ export const useBotsStore = create<BotsState>((set, get) => {
       const epoch = storeEpoch;
       const seq = (memoryReqSeq.get(botId) ?? 0) + 1;
       memoryReqSeq.set(botId, seq);
-
-      const stateAtStart = get();
-      const knownRevAtStart =
-        stateAtStart.summaries.find((item) => item.id === botId)
-          ?.memoryRevision ??
-        stateAtStart.profilesById[botId]?.memoryRevision ??
-        stateAtStart.memoryByBot[botId]?.revision;
+      const memStartedAt = ++memoryRevClock;
 
       set((state) => ({
         memoryLoadingByBot: { ...state.memoryLoadingByBot, [botId]: true },
@@ -1641,26 +1693,20 @@ export const useBotsStore = create<BotsState>((set, get) => {
         let discardedStale = false;
         set((state) => {
           const prevMemory = state.memoryByBot[botId];
+          const lastApplied = memoryRevAppliedAt.get(botId) ?? 0;
           const currentSummaryRev =
             state.summaries.find((item) => item.id === botId)?.memoryRevision ??
             state.profilesById[botId]?.memoryRevision;
-          const summaryChangedDuringLoad =
-            currentSummaryRev !== undefined &&
-            knownRevAtStart !== undefined &&
-            currentSummaryRev !== knownRevAtStart;
           const isStaleBehindSummary =
+            memStartedAt < lastApplied &&
             currentSummaryRev !== undefined &&
-            memory.revision !== currentSummaryRev &&
-            (summaryChangedDuringLoad ||
-              (prevMemory !== undefined &&
-                memory.revision === prevMemory.revision &&
-                Boolean(state.memoryStaleByBot[botId])));
+            memory.revision !== currentSummaryRev;
 
           if (isStaleBehindSummary) {
-            // A newer memory revision arrived via summaries/profile while this
-            // read was in flight (or was already known stale behind it). Do not
-            // roll summaries/profile backward, do not consume pending excerpts,
-            // and keep Adopt/Overwrite locked until a fresh load confirms it.
+            // A causally newer metadata observation (botList/botGet) landed a
+            // different revision while this read was in flight. Do not roll
+            // summaries/profile backward, do not consume pending excerpts, and
+            // keep Adopt/Overwrite locked until a fresh load confirms disk.
             discardedStale = true;
             const existingDraft = state.memoryDraftByBot[botId];
             const hasUnsavedDraft =
@@ -1687,6 +1733,8 @@ export const useBotsStore = create<BotsState>((set, get) => {
               },
             };
           }
+
+          memoryRevAppliedAt.set(botId, Math.max(lastApplied, memStartedAt));
 
           const pendingSnippet = pendingMemoryExcerpts.get(botId);
           if (pendingSnippet) {
@@ -2002,6 +2050,7 @@ export const useBotsStore = create<BotsState>((set, get) => {
       if (hasActiveConflict) {
         if (!allowOverwriteConflict) {
           memoryReqSeq.set(botId, (memoryReqSeq.get(botId) ?? 0) + 1);
+          memoryRevAppliedAt.set(botId, ++memoryRevClock);
           const conflictError = parseBotError({
             code: "conflict",
             message:
@@ -2027,6 +2076,7 @@ export const useBotsStore = create<BotsState>((set, get) => {
           stateBefore.memoryStaleByBot[botId]
         ) {
           memoryReqSeq.set(botId, (memoryReqSeq.get(botId) ?? 0) + 1);
+          memoryRevAppliedAt.set(botId, ++memoryRevClock);
           const previewRequiredError = parseBotError({
             code: "conflict",
             message:
@@ -2100,6 +2150,7 @@ export const useBotsStore = create<BotsState>((set, get) => {
         // completed so it cannot later roll memoryByBot backward to an older
         // revision (and clear memoryLoadingByBot below so it never gets stuck).
         memoryReqSeq.set(botId, (memoryReqSeq.get(botId) ?? 0) + 1);
+        memoryRevAppliedAt.set(botId, ++memoryRevClock);
 
         const pendingNow = pendingMemoryExcerpts.get(botId);
         let deferredExcerptDuringSave: string | undefined;
@@ -2241,6 +2292,9 @@ export const useBotsStore = create<BotsState>((set, get) => {
 
           const parsed = parseBotError(error);
           const isMemoryConflict = parsed.reasonCode === "memoryConflict";
+          if (isMemoryConflict) {
+            memoryRevAppliedAt.set(botId, ++memoryRevClock);
+          }
           const draftChangedDuringSave =
             (memoryDraftVersion.get(botId) ?? 0) !== draftVersionAtSubmit;
           set((state) => {
