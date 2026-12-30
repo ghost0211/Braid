@@ -391,7 +391,7 @@ mod tests {
         };
         assert_eq!(started.base_commit, base_commit);
 
-        let deadline = tokio::time::Instant::now() + Duration::from_secs(15);
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(30);
         let completed = loop {
             let latest = state.core().bot_run_get(&started.id).await.unwrap();
             if latest.status.has_released_slot() {

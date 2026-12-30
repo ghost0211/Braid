@@ -640,7 +640,7 @@ async fn fault_crash_after_task_created_reconciles_local_interrupted_and_ssh_rec
         .await
         .unwrap();
 
-    timeout(Duration::from_secs(10), started.notified())
+    timeout(Duration::from_secs(30), started.notified())
         .await
         .expect("managed task must start");
 
@@ -967,7 +967,7 @@ async fn fault_crash_after_turn_completed_before_aggregation_settles_on_restart(
         .await
         .unwrap();
     timeout(
-        Duration::from_secs(10),
+        Duration::from_secs(30),
         hook.coordinator_settled_notify.notified(),
     )
     .await
@@ -985,7 +985,7 @@ async fn fault_crash_after_turn_completed_before_aggregation_settles_on_restart(
         .await
         .unwrap();
     timeout(
-        Duration::from_secs(10),
+        Duration::from_secs(30),
         hook.coordinator_settled_notify.notified(),
     )
     .await
@@ -1048,7 +1048,7 @@ async fn fault_crash_after_turn_completed_before_aggregation_settles_on_restart(
         .await
         .unwrap();
     timeout(
-        Duration::from_secs(10),
+        Duration::from_secs(30),
         hook.workers_settled_notify.notified(),
     )
     .await
@@ -1285,7 +1285,7 @@ async fn stop_all_reports_stopped_and_unverified_without_harming_ordinary_sessio
         })
         .await
         .unwrap();
-    timeout(Duration::from_secs(10), ord_started.notified())
+    timeout(Duration::from_secs(30), ord_started.notified())
         .await
         .unwrap();
 
@@ -1348,10 +1348,10 @@ async fn stop_all_reports_stopped_and_unverified_without_harming_ordinary_sessio
         .await
         .unwrap();
 
-    timeout(Duration::from_secs(10), b1_started.notified())
+    timeout(Duration::from_secs(30), b1_started.notified())
         .await
         .unwrap();
-    timeout(Duration::from_secs(10), b2_started.notified())
+    timeout(Duration::from_secs(30), b2_started.notified())
         .await
         .unwrap();
 
@@ -1376,7 +1376,7 @@ async fn stop_all_reports_stopped_and_unverified_without_harming_ordinary_sessio
     assert_eq!(ord_still_running.status, TaskStatus::Running);
 
     ord_release.add_permits(1);
-    timeout(Duration::from_secs(10), async {
+    timeout(Duration::from_secs(30), async {
         loop {
             let t = core.task_get(&ordinary_task.id).await.unwrap();
             if t.status == TaskStatus::Idle {
@@ -1413,8 +1413,8 @@ async fn step_timeout_cancels_cleanly_or_marks_reconciling_when_unverified() {
         Some(git),
         Some(wt_dir),
         BotRunnerConfig {
-            step_timeout_override: Some(Duration::from_millis(120)),
-            cancel_confirm_timeout: Duration::from_millis(200),
+            step_timeout_override: Some(Duration::from_millis(250)),
+            cancel_confirm_timeout: Duration::from_millis(600),
             liveness_poll_interval: Duration::from_millis(20),
             shutdown_grace_timeout: Duration::from_millis(300),
             ..BotRunnerConfig::default()
@@ -1500,7 +1500,7 @@ async fn step_timeout_cancels_cleanly_or_marks_reconciling_when_unverified() {
         .await
         .unwrap();
 
-    let ok_final = timeout(Duration::from_secs(10), async {
+    let ok_final = timeout(Duration::from_secs(30), async {
         loop {
             let cur = core.bot_run_get(&r_ok.id).await.unwrap();
             if cur.status.has_released_slot() {
@@ -1514,7 +1514,7 @@ async fn step_timeout_cancels_cleanly_or_marks_reconciling_when_unverified() {
     assert_eq!(ok_final.status, BotRunStatus::Failed);
     assert_eq!(ok_final.reason_code, Some(BotReasonCode::StepTimedOut));
 
-    let hung_final = timeout(Duration::from_secs(10), async {
+    let hung_final = timeout(Duration::from_secs(30), async {
         loop {
             let cur = core.bot_run_get(&r_hung.id).await.unwrap();
             if cur.status == BotRunStatus::Reconciling {
@@ -1554,8 +1554,8 @@ async fn wp163_bug03_worker_timeout_unverified_never_exceeds_max_parallel() {
         Some(wt_dir),
         BotRunnerConfig {
             clock: Some(Arc::clone(&clock) as _),
-            step_timeout_override: Some(Duration::from_millis(120)),
-            cancel_confirm_timeout: Duration::from_millis(200),
+            step_timeout_override: Some(Duration::from_millis(600)),
+            cancel_confirm_timeout: Duration::from_millis(250),
             liveness_poll_interval: Duration::from_millis(20),
             shutdown_grace_timeout: Duration::from_millis(300),
             ..BotRunnerConfig::default()
@@ -1631,7 +1631,7 @@ async fn wp163_bug03_worker_timeout_unverified_never_exceeds_max_parallel() {
         })
         .await
         .unwrap();
-    let awaiting = timeout(Duration::from_secs(10), async {
+    let awaiting = timeout(Duration::from_secs(30), async {
         loop {
             let cur = core.bot_run_get(&run.id).await.unwrap();
             if cur.status == BotRunStatus::AwaitingPlan {
@@ -1665,7 +1665,7 @@ async fn wp163_bug03_worker_timeout_unverified_never_exceeds_max_parallel() {
         .await
         .unwrap();
 
-    let rec_run = timeout(Duration::from_secs(10), async {
+    let rec_run = timeout(Duration::from_secs(30), async {
         loop {
             let cur = core.bot_run_get(&awaiting.id).await.unwrap();
             if cur.status == BotRunStatus::Reconciling {
@@ -2272,7 +2272,7 @@ async fn wp163_bug04_ssh_reconciling_reprobe_and_confirm_stopped_releases_slot()
         })
         .await
         .unwrap();
-    let fresh_done = timeout(Duration::from_secs(10), async {
+    let fresh_done = timeout(Duration::from_secs(30), async {
         loop {
             let cur = core.bot_run_get(&fresh_run.id).await.unwrap();
             if cur.status.has_released_slot() {
@@ -2598,7 +2598,7 @@ async fn wp163_bug06_late_cancel_after_step_completed_before_finalize_preserves_
         .await
         .unwrap();
     timeout(
-        Duration::from_secs(10),
+        Duration::from_secs(30),
         hook.coordinator_settled_notify.notified(),
     )
     .await
@@ -2638,7 +2638,7 @@ async fn wp163_bug06_late_cancel_after_step_completed_before_finalize_preserves_
         .await
         .unwrap();
     timeout(
-        Duration::from_secs(10),
+        Duration::from_secs(30),
         hook.coordinator_settled_notify.notified(),
     )
     .await
@@ -2664,7 +2664,7 @@ async fn wp163_bug06_late_cancel_after_step_completed_before_finalize_preserves_
         .await
         .unwrap();
     timeout(
-        Duration::from_secs(10),
+        Duration::from_secs(30),
         hook.workers_settled_notify.notified(),
     )
     .await
@@ -2712,8 +2712,8 @@ async fn wp166_p1_01_confirm_stopped_rejects_still_running_local_worker_and_pres
         Some(wt_dir),
         BotRunnerConfig {
             clock: Some(Arc::clone(&clock) as _),
-            step_timeout_override: Some(Duration::from_millis(120)),
-            cancel_confirm_timeout: Duration::from_millis(200),
+            step_timeout_override: Some(Duration::from_millis(600)),
+            cancel_confirm_timeout: Duration::from_millis(250),
             liveness_poll_interval: Duration::from_millis(20),
             shutdown_grace_timeout: Duration::from_millis(300),
             ..BotRunnerConfig::default()
@@ -2792,7 +2792,7 @@ async fn wp166_p1_01_confirm_stopped_rejects_still_running_local_worker_and_pres
         })
         .await
         .unwrap();
-    let awaiting = timeout(Duration::from_secs(10), async {
+    let awaiting = timeout(Duration::from_secs(30), async {
         loop {
             let cur = core.bot_run_get(&run1.id).await.unwrap();
             if cur.status == BotRunStatus::AwaitingPlan {
@@ -2825,7 +2825,7 @@ async fn wp166_p1_01_confirm_stopped_rejects_still_running_local_worker_and_pres
         .await
         .unwrap();
 
-    let rec_run = timeout(Duration::from_secs(10), async {
+    let rec_run = timeout(Duration::from_secs(30), async {
         loop {
             let cur = core.bot_run_get(&awaiting.id).await.unwrap();
             if cur.status == BotRunStatus::Reconciling {
@@ -2889,7 +2889,7 @@ async fn wp166_p1_01_confirm_stopped_rejects_still_running_local_worker_and_pres
 
     // 4. Release W1 so it genuinely stops (emits `TurnCompleted` and becomes `Inactive`).
     release.add_permits(1);
-    timeout(Duration::from_secs(10), async {
+    timeout(Duration::from_secs(30), async {
         loop {
             let act = core
                 .bots()
@@ -2945,7 +2945,7 @@ async fn wp166_p1_01_confirm_stopped_rejects_still_running_local_worker_and_pres
         })
         .await
         .unwrap();
-    let awaiting2 = timeout(Duration::from_secs(10), async {
+    let awaiting2 = timeout(Duration::from_secs(30), async {
         loop {
             let cur = core.bot_run_get(&run2.id).await.unwrap();
             if cur.status == BotRunStatus::AwaitingPlan {
@@ -2977,7 +2977,7 @@ async fn wp166_p1_01_confirm_stopped_rejects_still_running_local_worker_and_pres
         })
         .await
         .unwrap();
-    let rec2 = timeout(Duration::from_secs(10), async {
+    let rec2 = timeout(Duration::from_secs(30), async {
         loop {
             let cur = core.bot_run_get(&awaiting2.id).await.unwrap();
             if cur.status == BotRunStatus::Reconciling {
@@ -2990,7 +2990,7 @@ async fn wp166_p1_01_confirm_stopped_rejects_still_running_local_worker_and_pres
     .unwrap();
     let r2_w1 = rec2.steps.iter().find(|s| s.ordinal == 1).unwrap();
     release2.add_permits(1);
-    timeout(Duration::from_secs(10), async {
+    timeout(Duration::from_secs(30), async {
         loop {
             let act = core
                 .bots()

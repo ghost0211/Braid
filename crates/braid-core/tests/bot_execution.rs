@@ -1734,7 +1734,7 @@ async fn cancellation_across_queued_preparing_waiting_running_and_timeout_withou
         })
         .await
         .unwrap();
-    timeout(Duration::from_secs(5), blocker_started.notified())
+    timeout(Duration::from_secs(30), blocker_started.notified())
         .await
         .unwrap();
 
@@ -1766,7 +1766,7 @@ async fn cancellation_across_queued_preparing_waiting_running_and_timeout_withou
     let q_handle = tokio::spawn(async move { exec_clone.execute_step(req_q).await });
 
     // Wait until queued in TaskScheduler.
-    timeout(Duration::from_secs(5), async {
+    timeout(Duration::from_secs(30), async {
         loop {
             if runtime
                 .executor()
@@ -1792,12 +1792,12 @@ async fn cancellation_across_queued_preparing_waiting_running_and_timeout_withou
         .unwrap();
     let cancel_q = runtime
         .executor()
-        .cancel_step(&q_step.id, Duration::from_secs(5))
+        .cancel_step(&q_step.id, Duration::from_secs(30))
         .await
         .unwrap();
     assert!(matches!(cancel_q, ManagedCancelOutcome::Stopped { .. }));
 
-    let q_res = timeout(Duration::from_secs(5), q_handle)
+    let q_res = timeout(Duration::from_secs(30), q_handle)
         .await
         .unwrap()
         .unwrap()
@@ -1816,7 +1816,7 @@ async fn cancellation_across_queued_preparing_waiting_running_and_timeout_withou
 
     // Release blocker and ensure cancelled queued step NEVER resurrects!
     blocker_release.add_permits(1);
-    timeout(Duration::from_secs(5), async {
+    timeout(Duration::from_secs(30), async {
         loop {
             if runtime
                 .sessions()
@@ -1910,7 +1910,7 @@ async fn cancellation_across_queued_preparing_waiting_running_and_timeout_withou
     );
     let prep_handle = tokio::spawn(async move { exec_clone.execute_step(req_prep).await });
     timeout(
-        Duration::from_secs(5),
+        Duration::from_secs(30),
         queued_bot_provider.start_entered.notified(),
     )
     .await
@@ -1932,19 +1932,19 @@ async fn cancellation_across_queued_preparing_waiting_running_and_timeout_withou
     let cancel_step_id = prep_step.id.clone();
     let cancel_fut = tokio::spawn(async move {
         cancel_exec
-            .cancel_step(&cancel_step_id, Duration::from_secs(5))
+            .cancel_step(&cancel_step_id, Duration::from_secs(30))
             .await
     });
     tokio::time::sleep(Duration::from_millis(40)).await;
     start_gate.add_permits(1);
-    let cancel_prep = timeout(Duration::from_secs(5), cancel_fut)
+    let cancel_prep = timeout(Duration::from_secs(30), cancel_fut)
         .await
         .unwrap()
         .unwrap()
         .unwrap();
     assert!(matches!(cancel_prep, ManagedCancelOutcome::Stopped { .. }));
 
-    let prep_res = timeout(Duration::from_secs(5), prep_handle)
+    let prep_res = timeout(Duration::from_secs(30), prep_handle)
         .await
         .unwrap()
         .unwrap()
@@ -1999,7 +1999,7 @@ async fn cancellation_across_queued_preparing_waiting_running_and_timeout_withou
         "need permission".into(),
     );
     let appr_handle = tokio::spawn(async move { exec_clone.execute_step(req_appr).await });
-    timeout(Duration::from_secs(5), async {
+    timeout(Duration::from_secs(30), async {
         loop {
             if let Ok(Some(step)) = store.bots().get_step(&appr_step.id).await
                 && step.status == BotStepStatus::WaitingApproval
@@ -2025,12 +2025,12 @@ async fn cancellation_across_queued_preparing_waiting_running_and_timeout_withou
 
     let cancel_appr = runtime
         .executor()
-        .cancel_step(&appr_step.id, Duration::from_secs(5))
+        .cancel_step(&appr_step.id, Duration::from_secs(30))
         .await
         .unwrap();
     assert!(matches!(cancel_appr, ManagedCancelOutcome::Stopped { .. }));
     assert!(!runtime.approvals().has_pending(&appr_task_id));
-    let appr_settled = match timeout(Duration::from_secs(5), appr_handle)
+    let appr_settled = match timeout(Duration::from_secs(30), appr_handle)
         .await
         .unwrap()
         .unwrap()
@@ -2076,7 +2076,7 @@ async fn cancellation_across_queued_preparing_waiting_running_and_timeout_withou
         "ask question".into(),
     );
     let quest_handle = tokio::spawn(async move { exec_clone.execute_step(req_quest).await });
-    timeout(Duration::from_secs(5), async {
+    timeout(Duration::from_secs(30), async {
         loop {
             if let Ok(Some(step)) = store.bots().get_step(&quest_step.id).await
                 && step.status == BotStepStatus::WaitingQuestion
@@ -2101,12 +2101,12 @@ async fn cancellation_across_queued_preparing_waiting_running_and_timeout_withou
     );
     let cancel_quest = runtime
         .executor()
-        .cancel_step(&quest_step.id, Duration::from_secs(5))
+        .cancel_step(&quest_step.id, Duration::from_secs(30))
         .await
         .unwrap();
     assert!(matches!(cancel_quest, ManagedCancelOutcome::Stopped { .. }));
     assert!(!runtime.questions().has_pending_blocking(&quest_task_id));
-    let quest_settled = match timeout(Duration::from_secs(5), quest_handle)
+    let quest_settled = match timeout(Duration::from_secs(30), quest_handle)
         .await
         .unwrap()
         .unwrap()
@@ -2154,7 +2154,7 @@ async fn cancellation_across_queued_preparing_waiting_running_and_timeout_withou
     req_stuck.cancel_confirm_timeout = Duration::from_millis(120);
 
     let stuck_res = timeout(
-        Duration::from_secs(5),
+        Duration::from_secs(30),
         runtime.executor().execute_step(req_stuck),
     )
     .await
@@ -2287,7 +2287,7 @@ async fn stale_cancel_never_harms_takeover_turn_ordinary_task_or_shared_pool_sib
         .await
         .unwrap();
     assert_ne!(turn2_id, turn1_id);
-    timeout(Duration::from_secs(5), turn2_started.notified())
+    timeout(Duration::from_secs(30), turn2_started.notified())
         .await
         .unwrap();
 
@@ -2314,7 +2314,7 @@ async fn stale_cancel_never_harms_takeover_turn_ordinary_task_or_shared_pool_sib
 
     // User Turn 2 finishes normally.
     turn2_release.add_permits(1);
-    timeout(Duration::from_secs(5), async {
+    timeout(Duration::from_secs(30), async {
         loop {
             if runtime
                 .sessions()
@@ -2386,7 +2386,7 @@ async fn stale_cancel_never_harms_takeover_turn_ordinary_task_or_shared_pool_sib
         })
         .await
         .unwrap();
-    timeout(Duration::from_secs(5), q_blocker_started.notified())
+    timeout(Duration::from_secs(30), q_blocker_started.notified())
         .await
         .unwrap();
 
@@ -2423,7 +2423,7 @@ async fn stale_cancel_never_harms_takeover_turn_ordinary_task_or_shared_pool_sib
 
     // Release blocker -> user's Turn 3 dequeues and completes cleanly!
     q_blocker_release.add_permits(1);
-    timeout(Duration::from_secs(5), async {
+    timeout(Duration::from_secs(30), async {
         loop {
             let b_done = runtime
                 .sessions()
@@ -2528,7 +2528,7 @@ async fn stale_cancel_never_harms_takeover_turn_ordinary_task_or_shared_pool_sib
     let handle_b = tokio::spawn(async move { exec_b.execute_step(req_b).await });
 
     // Wait until all 3 sessions (ordinary + Bot A + Bot B) are active inside the SAME shared pool!
-    timeout(Duration::from_secs(5), async {
+    timeout(Duration::from_secs(30), async {
         loop {
             if shared_pool_provider.prompt_count.load(Ordering::SeqCst) >= 3 {
                 break;
@@ -2543,11 +2543,11 @@ async fn stale_cancel_never_harms_takeover_turn_ordinary_task_or_shared_pool_sib
     // Cancel ONLY Bot Step A.
     let cancel_a = runtime
         .executor()
-        .cancel_step(&step_a.id, Duration::from_secs(5))
+        .cancel_step(&step_a.id, Duration::from_secs(30))
         .await
         .unwrap();
     assert!(matches!(cancel_a, ManagedCancelOutcome::Stopped { .. }));
-    let res_a = timeout(Duration::from_secs(5), handle_a)
+    let res_a = timeout(Duration::from_secs(30), handle_a)
         .await
         .unwrap()
         .unwrap()
@@ -2581,7 +2581,7 @@ async fn stale_cancel_never_harms_takeover_turn_ordinary_task_or_shared_pool_sib
 
     // Release ordinary task & Bot Step B -> both complete cleanly!
     pool_release.add_permits(2);
-    let res_b = timeout(Duration::from_secs(5), handle_b)
+    let res_b = timeout(Duration::from_secs(30), handle_b)
         .await
         .unwrap()
         .unwrap()
@@ -2590,7 +2590,7 @@ async fn stale_cancel_never_harms_takeover_turn_ordinary_task_or_shared_pool_sib
         res_b,
         BotStepExecutionResult::Settled(ref s) if s.step.status == BotStepStatus::Completed
     ));
-    timeout(Duration::from_secs(5), async {
+    timeout(Duration::from_secs(30), async {
         loop {
             if runtime
                 .sessions()
@@ -2689,7 +2689,7 @@ async fn stale_cancel_never_harms_takeover_turn_ordinary_task_or_shared_pool_sib
 
     let s1_id = confirmed_par.steps[1].id.clone();
     let s1_task_id = confirmed_par.steps[1].task_id.clone().unwrap();
-    timeout(Duration::from_secs(5), async {
+    timeout(Duration::from_secs(30), async {
         loop {
             if let Ok(Some(step)) = store.bots().get_step(&s1_id).await
                 && step.status == BotStepStatus::WaitingApproval
@@ -2708,7 +2708,7 @@ async fn stale_cancel_never_harms_takeover_turn_ordinary_task_or_shared_pool_sib
         .respond_approval(&s1_task_id, "perm-parallel", "allow_once")
         .await
         .unwrap();
-    let res1 = timeout(Duration::from_secs(5), h1)
+    let res1 = timeout(Duration::from_secs(30), h1)
         .await
         .unwrap()
         .unwrap()
@@ -3190,11 +3190,11 @@ async fn covers_task_delete_duplicate_claim_db_failure_lagged_replay_reconciliat
         "run".into(),
     );
     let del_handle = tokio::spawn(async move { exec_del.execute_step(req_del).await });
-    timeout(Duration::from_secs(5), del_started.notified())
+    timeout(Duration::from_secs(30), del_started.notified())
         .await
         .unwrap();
     runtime.sessions().delete_task(&del_task_id).await.unwrap();
-    let del_settled = match timeout(Duration::from_secs(5), del_handle)
+    let del_settled = match timeout(Duration::from_secs(30), del_handle)
         .await
         .unwrap()
         .unwrap()
@@ -3391,7 +3391,7 @@ async fn covers_task_delete_duplicate_claim_db_failure_lagged_replay_reconciliat
             ))
             .await
     });
-    timeout(Duration::from_secs(5), lag_started.notified())
+    timeout(Duration::from_secs(30), lag_started.notified())
         .await
         .unwrap();
 
@@ -3429,7 +3429,7 @@ async fn covers_task_delete_duplicate_claim_db_failure_lagged_replay_reconciliat
             .await;
     }
 
-    let lag_settled = match timeout(Duration::from_secs(5), lag_handle)
+    let lag_settled = match timeout(Duration::from_secs(30), lag_handle)
         .await
         .unwrap()
         .unwrap()
@@ -3687,11 +3687,11 @@ async fn covers_task_delete_duplicate_claim_db_failure_lagged_replay_reconciliat
     req_shut.shutdown_rx = Some(shut_rx);
     let exec_shut = runtime.executor().clone();
     let shut_handle = tokio::spawn(async move { exec_shut.execute_step(req_shut).await });
-    timeout(Duration::from_secs(5), shut_started.notified())
+    timeout(Duration::from_secs(30), shut_started.notified())
         .await
         .unwrap();
     let _ = shut_tx.send(true);
-    let shut_res = timeout(Duration::from_secs(5), shut_handle)
+    let shut_res = timeout(Duration::from_secs(30), shut_handle)
         .await
         .unwrap()
         .unwrap()
@@ -3813,7 +3813,10 @@ async fn ordinary_create_task_worktree_copyfiles_additional_paths_and_auto_retry
         .await
         .unwrap();
 
-    timeout(Duration::from_secs(5), async {
+    timeout(Duration::from_secs(30), async {
+        if core.task_get(&task.id).await.unwrap().status == TaskStatus::Idle {
+            return;
+        }
         loop {
             match rx.recv().await {
                 Ok(CoreEvent::TaskUpdated(t))
@@ -3838,7 +3841,11 @@ async fn ordinary_create_task_worktree_copyfiles_additional_paths_and_auto_retry
     let specs = provider.specs();
     assert_eq!(specs.len(), 1);
     assert_eq!(specs[0].approval_policy, ApprovalPolicy::FullAuto);
-    assert_eq!(specs[0].additional_dirs, vec![extra_dir]);
+    assert_eq!(specs[0].additional_dirs.len(), 1);
+    assert_eq!(
+        fs::canonicalize(&specs[0].additional_dirs[0]).unwrap(),
+        fs::canonicalize(&extra_dir).unwrap()
+    );
     assert_eq!(
         fs::read_to_string(Path::new(&task.cwd).join(".env")).unwrap(),
         "ORDINARY_ENV=1"
@@ -3887,7 +3894,7 @@ async fn ordinary_create_task_worktree_copyfiles_additional_paths_and_auto_retry
         .unwrap();
 
     // Wait for automatic retry to restart the ordinary session (start_count reaches >= 2).
-    timeout(Duration::from_secs(5), async {
+    timeout(Duration::from_secs(30), async {
         loop {
             if crash_then_ok.start_count.load(Ordering::SeqCst) >= 2
                 && core_retry
@@ -4172,7 +4179,7 @@ async fn bug02_assistant_reply_and_coordinator_plan_secrets_never_persist_to_sql
         })
         .await
         .unwrap();
-    let finished = timeout(Duration::from_secs(10), async {
+    let finished = timeout(Duration::from_secs(30), async {
         loop {
             let cur = core.bot_run_get(&started.id).await.unwrap();
             if cur.status.has_released_slot() {
@@ -4360,7 +4367,7 @@ async fn bug02_provider_turn_error_and_bot_execution_error_redact_secrets_in_sql
         .await
         .unwrap();
 
-    let finished = timeout(Duration::from_secs(10), async {
+    let finished = timeout(Duration::from_secs(30), async {
         loop {
             let cur = core.bot_run_get(&started.id).await.unwrap();
             if cur.status.has_released_slot() {

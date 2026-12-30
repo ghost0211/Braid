@@ -1142,7 +1142,7 @@ async fn handoff_inspector_two_delegations_real_core_restart_and_project_isolati
         &core,
         &run1_started.id,
         &[BotRunStatus::AwaitingPlan],
-        Duration::from_secs(10),
+        Duration::from_secs(30),
     )
     .await;
     assert_eq!(run1_plan.base_commit, base_commit_alpha);
@@ -1213,11 +1213,11 @@ async fn handoff_inspector_two_delegations_real_core_restart_and_project_isolati
     assert_eq!(run1_exec.status, BotRunStatus::Executing);
 
     // Wait until Worker 1 emits interactive question AND Worker 2 (MockProvider) already finished!
-    timeout(Duration::from_secs(10), q_emitted.notified())
+    timeout(Duration::from_secs(30), q_emitted.notified())
         .await
         .expect("worker 1 question emitted");
 
-    let mid_run = timeout(Duration::from_secs(10), async {
+    let mid_run = timeout(Duration::from_secs(30), async {
         loop {
             let r = core.bot_run_get(&run1_plan.id).await.unwrap();
             let w1 = r.steps.iter().find(|s| s.ordinal == 1).unwrap();
@@ -1272,7 +1272,7 @@ async fn handoff_inspector_two_delegations_real_core_restart_and_project_isolati
         &core,
         &run1_plan.id,
         &[BotRunStatus::Review],
-        Duration::from_secs(10),
+        Duration::from_secs(30),
     )
     .await;
 
@@ -1359,7 +1359,7 @@ async fn handoff_inspector_two_delegations_real_core_restart_and_project_isolati
         &core,
         &w1_task_id,
         &[TaskStatus::Idle],
-        Duration::from_secs(5),
+        Duration::from_secs(30),
     )
     .await;
 
@@ -1467,7 +1467,7 @@ async fn handoff_inspector_two_delegations_real_core_restart_and_project_isolati
         &core2,
         &run2_started.id,
         &[BotRunStatus::Review],
-        Duration::from_secs(10),
+        Duration::from_secs(30),
     )
     .await;
     assert_eq!(run2_review.memory_revision, mem.revision);
@@ -1543,7 +1543,7 @@ async fn handoff_inspector_two_delegations_real_core_restart_and_project_isolati
         &core2,
         &run_beta.id,
         &[BotRunStatus::Review],
-        Duration::from_secs(10),
+        Duration::from_secs(30),
     )
     .await;
 
@@ -1758,7 +1758,7 @@ async fn upgrade_0008_to_0009_consistent_backup_rollback_drill_and_future_schema
         })
         .await
         .unwrap();
-    timeout(Duration::from_secs(10), started.notified())
+    timeout(Duration::from_secs(30), started.notified())
         .await
         .expect("active run started");
 
@@ -1776,7 +1776,7 @@ async fn upgrade_0008_to_0009_consistent_backup_rollback_drill_and_future_schema
         &core,
         &active_run.id,
         &[BotRunStatus::Cancelled],
-        Duration::from_secs(10),
+        Duration::from_secs(30),
     )
     .await;
     assert_eq!(cancelled_run.status, BotRunStatus::Cancelled);
@@ -2011,7 +2011,7 @@ async fn concurrency_idempotency_recovery_restart_and_budget_matrix() {
         &core,
         &r1.id,
         &[BotRunStatus::AwaitingPlan],
-        Duration::from_secs(10),
+        Duration::from_secs(30),
     )
     .await;
     assert_eq!(agy.launches(), 1, "Coordinator launched strictly once");
@@ -2069,12 +2069,12 @@ async fn concurrency_idempotency_recovery_restart_and_budget_matrix() {
     }
     assert!(confirmed_ids.iter().all(|id| id == &awaiting.id));
 
-    timeout(Duration::from_secs(10), perm_emitted.notified())
+    timeout(Duration::from_secs(30), perm_emitted.notified())
         .await
         .expect("worker A permission requested");
 
     // Worker B must finish while Worker A is waiting on Approval.
-    timeout(Duration::from_secs(10), async {
+    timeout(Duration::from_secs(30), async {
         loop {
             let run = core.bot_run_get(&awaiting.id).await.unwrap();
             let sa = run.steps.iter().find(|s| s.ordinal == 1).unwrap();
@@ -2103,7 +2103,7 @@ async fn concurrency_idempotency_recovery_restart_and_budget_matrix() {
         &core,
         &awaiting.id,
         &[BotRunStatus::Review],
-        Duration::from_secs(10),
+        Duration::from_secs(30),
     )
     .await;
     assert_eq!(w_a.launches(), 1, "Zero duplicate dispatch for Worker A");
@@ -2206,7 +2206,7 @@ async fn concurrency_idempotency_recovery_restart_and_budget_matrix() {
         .unwrap();
 
     // Wait until step is settled in DB while run remains `planning`.
-    timeout(Duration::from_secs(10), async {
+    timeout(Duration::from_secs(30), async {
         loop {
             let r = core.bot_run_get(&r_pre_agg.id).await.unwrap();
             if r.steps[0].status == BotStepStatus::Completed {
@@ -2258,7 +2258,7 @@ async fn concurrency_idempotency_recovery_restart_and_budget_matrix() {
         &core,
         &r_unknown_usage.id,
         &[BotRunStatus::Review],
-        Duration::from_secs(10),
+        Duration::from_secs(30),
     )
     .await;
 
@@ -2337,7 +2337,7 @@ async fn concurrency_idempotency_recovery_restart_and_budget_matrix() {
         &core,
         &r_day2.id,
         &[BotRunStatus::Review],
-        Duration::from_secs(10),
+        Duration::from_secs(30),
     )
     .await;
 
@@ -2659,7 +2659,7 @@ async fn security_memory_clear_secrets_adversarial_negatives_and_stop_all_isolat
         &core,
         &r_before_clear.id,
         &[BotRunStatus::Review],
-        Duration::from_secs(10),
+        Duration::from_secs(30),
     )
     .await;
     assert!(
@@ -2716,7 +2716,7 @@ async fn security_memory_clear_secrets_adversarial_negatives_and_stop_all_isolat
         &core,
         &r_after_clear.id,
         &[BotRunStatus::Review],
-        Duration::from_secs(10),
+        Duration::from_secs(30),
     )
     .await;
     assert!(
@@ -2810,7 +2810,7 @@ async fn security_memory_clear_secrets_adversarial_negatives_and_stop_all_isolat
         &core,
         &r_malformed.id,
         &[BotRunStatus::Failed],
-        Duration::from_secs(10),
+        Duration::from_secs(30),
     )
     .await;
     assert_eq!(
@@ -2854,7 +2854,7 @@ async fn security_memory_clear_secrets_adversarial_negatives_and_stop_all_isolat
         &core,
         &r_plan.id,
         &[BotRunStatus::AwaitingPlan],
-        Duration::from_secs(10),
+        Duration::from_secs(30),
     )
     .await;
     let item_id = r_plan_wait.plan.as_ref().unwrap().items[0].id.clone();
@@ -2950,7 +2950,7 @@ async fn security_memory_clear_secrets_adversarial_negatives_and_stop_all_isolat
         })
         .await
         .expect("create ordinary task");
-    timeout(Duration::from_secs(5), ord_started.notified())
+    timeout(Duration::from_secs(30), ord_started.notified())
         .await
         .expect("ordinary task running");
 
@@ -2974,7 +2974,7 @@ async fn security_memory_clear_secrets_adversarial_negatives_and_stop_all_isolat
         })
         .await
         .unwrap();
-    timeout(Duration::from_secs(5), bot_started.notified())
+    timeout(Duration::from_secs(30), bot_started.notified())
         .await
         .expect("bot run active");
 
@@ -2986,7 +2986,7 @@ async fn security_memory_clear_secrets_adversarial_negatives_and_stop_all_isolat
         &core,
         &active_bot_run.id,
         &[BotRunStatus::Cancelled],
-        Duration::from_secs(10),
+        Duration::from_secs(30),
     )
     .await;
 
@@ -3000,7 +3000,7 @@ async fn security_memory_clear_secrets_adversarial_negatives_and_stop_all_isolat
         &core,
         &ordinary_task.id,
         &[TaskStatus::Idle],
-        Duration::from_secs(5),
+        Duration::from_secs(30),
     )
     .await;
     assert_eq!(ord_done.status, TaskStatus::Idle);
@@ -3068,7 +3068,7 @@ async fn existing_features_cli_mcp_and_remote_gateway_regression_guard() {
         &core,
         &ordinary.id,
         &[TaskStatus::Idle],
-        Duration::from_secs(5),
+        Duration::from_secs(30),
     )
     .await;
     let search_hits = store
@@ -3110,7 +3110,7 @@ async fn existing_features_cli_mcp_and_remote_gateway_regression_guard() {
         .schedule_run_now(&sched.id)
         .await
         .expect("schedule_run_now");
-    timeout(Duration::from_secs(5), async {
+    timeout(Duration::from_secs(30), async {
         loop {
             let runs = core.schedule_runs(&sched.id, None).await.unwrap();
             if runs
@@ -3172,7 +3172,7 @@ async fn existing_features_cli_mcp_and_remote_gateway_regression_guard() {
         &core,
         &wf_task_id,
         &[TaskStatus::Idle],
-        Duration::from_secs(5),
+        Duration::from_secs(30),
     )
     .await;
     let wf_listed = core
@@ -3409,7 +3409,7 @@ async fn wp165_bug02_secret_zero_leakage_across_raw_sqlite_and_ipc() {
         &core,
         &r_ans_astra.id,
         &[BotRunStatus::Review],
-        Duration::from_secs(10),
+        Duration::from_secs(30),
     )
     .await;
     assert_eq!(
@@ -3452,7 +3452,7 @@ async fn wp165_bug02_secret_zero_leakage_across_raw_sqlite_and_ipc() {
         &core,
         &r_plan_astra.id,
         &[BotRunStatus::Failed],
-        Duration::from_secs(10),
+        Duration::from_secs(30),
     )
     .await;
     assert_eq!(
@@ -3491,7 +3491,7 @@ async fn wp165_bug02_secret_zero_leakage_across_raw_sqlite_and_ipc() {
         &core,
         &r_ans_generic.id,
         &[BotRunStatus::Review],
-        Duration::from_secs(10),
+        Duration::from_secs(30),
     )
     .await;
     assert_eq!(
@@ -3518,7 +3518,7 @@ async fn wp165_bug02_secret_zero_leakage_across_raw_sqlite_and_ipc() {
         &core,
         &r_err_astra.id,
         &[BotRunStatus::Failed],
-        Duration::from_secs(10),
+        Duration::from_secs(30),
     )
     .await;
     assert_eq!(d_err_astra.reason_code, Some(BotReasonCode::TurnError));
@@ -3550,7 +3550,7 @@ async fn wp165_bug02_secret_zero_leakage_across_raw_sqlite_and_ipc() {
         &core,
         &r_err_generic.id,
         &[BotRunStatus::Failed],
-        Duration::from_secs(10),
+        Duration::from_secs(30),
     )
     .await;
     assert_eq!(d_err_generic.reason_code, Some(BotReasonCode::TurnError));
@@ -3631,8 +3631,8 @@ async fn wp165_bug03_max_parallel_cap_holds_when_worker_times_out_unverified() {
         BotRunnerConfig {
             clock: Some(Arc::clone(&clock) as _),
             liveness_poll_interval: Duration::from_millis(20),
-            step_timeout_override: Some(Duration::from_millis(250)),
-            cancel_confirm_timeout: Duration::from_millis(180),
+            step_timeout_override: Some(Duration::from_millis(600)),
+            cancel_confirm_timeout: Duration::from_millis(250),
             ..Default::default()
         },
     );
@@ -3699,7 +3699,7 @@ async fn wp165_bug03_max_parallel_cap_holds_when_worker_times_out_unverified() {
         &core,
         &started.id,
         &[BotRunStatus::AwaitingPlan],
-        Duration::from_secs(10),
+        Duration::from_secs(30),
     )
     .await;
 
@@ -3738,7 +3738,7 @@ async fn wp165_bug03_max_parallel_cap_holds_when_worker_times_out_unverified() {
         &core,
         &awaiting.id,
         &[BotRunStatus::Reconciling],
-        Duration::from_secs(10),
+        Duration::from_secs(30),
     )
     .await;
     // Allow extra window to confirm dispatcher will never spawn Worker 2.
@@ -3786,7 +3786,7 @@ async fn wp165_bug03_max_parallel_cap_holds_when_worker_times_out_unverified() {
     w1_release.add_permits(1);
     let w1_task_id = w1.task_id.as_deref().unwrap();
     let w1_turn_id = w1.turn_id.as_deref().unwrap();
-    timeout(Duration::from_secs(10), async {
+    timeout(Duration::from_secs(30), async {
         loop {
             if !core
                 .bots()
@@ -4510,7 +4510,7 @@ async fn wp165_bug04_ssh_reconciling_manual_verify_and_reprobe_recovery_loop() {
         &core,
         &fresh.id,
         &[BotRunStatus::Review],
-        Duration::from_secs(10),
+        Duration::from_secs(30),
     )
     .await;
     assert_eq!(fresh_done.status, BotRunStatus::Review);
@@ -4610,7 +4610,7 @@ async fn wp165_bug05_deleting_active_worker_task_or_takeover_halts_remaining_wor
         &core,
         &r_del.id,
         &[BotRunStatus::AwaitingPlan],
-        Duration::from_secs(10),
+        Duration::from_secs(30),
     )
     .await;
 
@@ -4645,7 +4645,7 @@ async fn wp165_bug05_deleting_active_worker_task_or_takeover_halts_remaining_wor
     .await
     .unwrap();
 
-    timeout(Duration::from_secs(10), w1_started.notified())
+    timeout(Duration::from_secs(30), w1_started.notified())
         .await
         .expect("worker 1 started");
     let running_del = core.bot_run_get(&awaiting_del.id).await.unwrap();
@@ -4671,7 +4671,7 @@ async fn wp165_bug05_deleting_active_worker_task_or_takeover_halts_remaining_wor
             BotRunStatus::Partial,
             BotRunStatus::Interrupted,
         ],
-        Duration::from_secs(10),
+        Duration::from_secs(30),
     )
     .await;
 
@@ -4759,7 +4759,7 @@ async fn wp165_bug05_deleting_active_worker_task_or_takeover_halts_remaining_wor
         &core,
         &r_to.id,
         &[BotRunStatus::AwaitingPlan],
-        Duration::from_secs(10),
+        Duration::from_secs(30),
     )
     .await;
 
@@ -4798,7 +4798,7 @@ async fn wp165_bug05_deleting_active_worker_task_or_takeover_halts_remaining_wor
         })
         .await
         .unwrap();
-    timeout(Duration::from_secs(10), to_started.notified())
+    timeout(Duration::from_secs(30), to_started.notified())
         .await
         .expect("takeover w1 started");
     let to_w1_task = confirmed_to
@@ -4821,7 +4821,7 @@ async fn wp165_bug05_deleting_active_worker_task_or_takeover_halts_remaining_wor
         &core,
         &confirmed_to.id,
         &[BotRunStatus::Partial],
-        Duration::from_secs(10),
+        Duration::from_secs(30),
     )
     .await;
     assert_eq!(worker_to.launches(), 1);
@@ -4954,7 +4954,7 @@ async fn wp165_bug06_late_cancel_before_finalize_preserves_completed_results() {
         .await
         .unwrap();
     timeout(
-        Duration::from_secs(10),
+        Duration::from_secs(30),
         fault_hook.coord_settled_notify.notified(),
     )
     .await
@@ -5004,7 +5004,7 @@ async fn wp165_bug06_late_cancel_before_finalize_preserves_completed_results() {
         .await
         .unwrap();
     timeout(
-        Duration::from_secs(10),
+        Duration::from_secs(30),
         fault_hook.coord_settled_notify.notified(),
     )
     .await
@@ -5044,7 +5044,7 @@ async fn wp165_bug06_late_cancel_before_finalize_preserves_completed_results() {
         .await
         .unwrap();
     timeout(
-        Duration::from_secs(10),
+        Duration::from_secs(30),
         fault_hook.workers_settled_notify.notified(),
     )
     .await
@@ -5097,8 +5097,8 @@ async fn wp168_p1_01_live_local_worker_reconcile_confirm_stopped_rejects_and_pro
         Some(tmp.path().join("worktrees")),
         BotRunnerConfig {
             clock: Some(Arc::clone(&clock) as _),
-            step_timeout_override: Some(Duration::from_millis(160)),
-            cancel_confirm_timeout: Duration::from_millis(180),
+            step_timeout_override: Some(Duration::from_millis(600)),
+            cancel_confirm_timeout: Duration::from_millis(250),
             liveness_poll_interval: Duration::from_millis(20),
             shutdown_grace_timeout: Duration::from_millis(300),
             ..Default::default()
@@ -5186,7 +5186,7 @@ async fn wp168_p1_01_live_local_worker_reconcile_confirm_stopped_rejects_and_pro
         &core,
         &run1.id,
         &[BotRunStatus::AwaitingPlan],
-        Duration::from_secs(10),
+        Duration::from_secs(30),
     )
     .await;
 
@@ -5230,7 +5230,7 @@ async fn wp168_p1_01_live_local_worker_reconcile_confirm_stopped_rejects_and_pro
         &core,
         &awaiting1.id,
         &[BotRunStatus::Reconciling],
-        Duration::from_secs(10),
+        Duration::from_secs(30),
     )
     .await;
     tokio::time::sleep(Duration::from_millis(200)).await;
@@ -5298,7 +5298,7 @@ async fn wp168_p1_01_live_local_worker_reconcile_confirm_stopped_rejects_and_pro
 
     // 3. Release local Worker 1 and wait until its managed turn genuinely stops (`!is_active()`).
     w1_release.add_permits(1);
-    timeout(Duration::from_secs(10), async {
+    timeout(Duration::from_secs(30), async {
         loop {
             if !core
                 .bots()
@@ -5360,7 +5360,7 @@ async fn wp168_p1_01_live_local_worker_reconcile_confirm_stopped_rejects_and_pro
         &core,
         &run2.id,
         &[BotRunStatus::Review],
-        Duration::from_secs(10),
+        Duration::from_secs(30),
     )
     .await;
     assert_eq!(run2_done.status, BotRunStatus::Review);

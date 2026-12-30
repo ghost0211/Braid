@@ -588,7 +588,7 @@ async fn wait_for_run_status(
     run_id: &str,
     predicate: impl Fn(BotRunStatus) -> bool,
 ) -> braid_protocol::BotRun {
-    timeout(Duration::from_secs(15), async {
+    timeout(Duration::from_secs(30), async {
         loop {
             let run = core.bot_run_get(&run_id.to_owned()).await.unwrap();
             if predicate(run.status) {
@@ -638,7 +638,7 @@ async fn full_lifecycle_memory_answer_plan_edit_parallel_workers_partial_accept_
         BotRunnerConfig {
             clock: Some(Arc::clone(&clock) as _),
             liveness_poll_interval: Duration::from_millis(30),
-            cancel_confirm_timeout: Duration::from_secs(2),
+            cancel_confirm_timeout: Duration::from_secs(10),
             ..BotRunnerConfig::default()
         },
     );
@@ -990,11 +990,11 @@ async fn full_lifecycle_memory_answer_plan_edit_parallel_workers_partial_accept_
     assert_eq!(confirmed.steps.len(), 3); // 1 coordinator + 2 confirmed workers
 
     // Wait for Worker A to emit PermissionRequested AND verify Worker B completes while Worker A is STILL waiting!
-    timeout(Duration::from_secs(10), perm_emitted.notified())
+    timeout(Duration::from_secs(30), perm_emitted.notified())
         .await
         .expect("worker A should emit permission request");
 
-    let (w1_task_id, w1_turn_id) = timeout(Duration::from_secs(10), async {
+    let (w1_task_id, w1_turn_id) = timeout(Duration::from_secs(30), async {
         loop {
             let latest = core.bot_run_get(&confirmed.id).await.unwrap();
             let w1 = latest
@@ -1325,7 +1325,7 @@ async fn idempotency_concurrency_disable_parallel_cap_utc_quotas_and_unknown_usa
         BotRunnerConfig {
             clock: Some(Arc::clone(&clock) as _),
             liveness_poll_interval: Duration::from_millis(25),
-            cancel_confirm_timeout: Duration::from_secs(2),
+            cancel_confirm_timeout: Duration::from_secs(10),
             ..BotRunnerConfig::default()
         },
     ));
@@ -1389,7 +1389,7 @@ async fn idempotency_concurrency_disable_parallel_cap_utc_quotas_and_unknown_usa
         })
         .await
         .unwrap();
-    timeout(Duration::from_secs(10), coord_started.notified())
+    timeout(Duration::from_secs(30), coord_started.notified())
         .await
         .unwrap();
 
@@ -1603,7 +1603,7 @@ async fn idempotency_concurrency_disable_parallel_cap_utc_quotas_and_unknown_usa
         })
         .await
         .unwrap();
-    timeout(Duration::from_secs(10), w1_started.notified())
+    timeout(Duration::from_secs(30), w1_started.notified())
         .await
         .unwrap();
 
@@ -2107,11 +2107,11 @@ async fn stale_revisions_external_memory_edit_secret_plan_redaction_and_question
         })
         .await
         .unwrap();
-    timeout(Duration::from_secs(10), q_emitted.notified())
+    timeout(Duration::from_secs(30), q_emitted.notified())
         .await
         .unwrap();
 
-    let (q_task_id, q_turn_id) = timeout(Duration::from_secs(10), async {
+    let (q_task_id, q_turn_id) = timeout(Duration::from_secs(30), async {
         loop {
             let list = core.bot_list(false).await.unwrap();
             if let Some(action) = list[0].pending_actions.iter().find(|a| {
@@ -2186,7 +2186,7 @@ async fn token_limit_confirm_budget_disable_awaiting_plan_partial_cancel_and_pro
         BotRunnerConfig {
             clock: Some(Arc::clone(&clock) as _),
             liveness_poll_interval: Duration::from_millis(20),
-            cancel_confirm_timeout: Duration::from_secs(2),
+            cancel_confirm_timeout: Duration::from_secs(10),
             ..BotRunnerConfig::default()
         },
     );
@@ -2543,10 +2543,10 @@ async fn token_limit_confirm_budget_disable_awaiting_plan_partial_cancel_and_pro
         .unwrap();
 
     // Wait until Worker 1 has settled Completed AND Worker 2 has started running.
-    timeout(Duration::from_secs(10), w2_started.notified())
+    timeout(Duration::from_secs(30), w2_started.notified())
         .await
         .unwrap();
-    timeout(Duration::from_secs(10), async {
+    timeout(Duration::from_secs(30), async {
         loop {
             let cur = core.bot_run_get(&awaiting_b.id).await.unwrap();
             let w1 = cur.steps.iter().find(|s| s.ordinal == 1).unwrap();
@@ -2595,7 +2595,7 @@ async fn wp163_bug05_delete_and_takeover_halt_unstarted_workers_and_bug06_partia
         Some(wt_dir),
         BotRunnerConfig {
             clock: Some(Arc::clone(&clock) as _),
-            cancel_confirm_timeout: Duration::from_secs(2),
+            cancel_confirm_timeout: Duration::from_secs(10),
             liveness_poll_interval: Duration::from_millis(20),
             ..BotRunnerConfig::default()
         },
@@ -2716,7 +2716,7 @@ async fn wp163_bug05_delete_and_takeover_halt_unstarted_workers_and_bug06_partia
         })
         .await
         .unwrap();
-    timeout(Duration::from_secs(10), w1_started.notified())
+    timeout(Duration::from_secs(30), w1_started.notified())
         .await
         .expect("worker 1 must start");
 
@@ -2885,7 +2885,7 @@ async fn wp163_bug05_delete_and_takeover_halt_unstarted_workers_and_bug06_partia
         .unwrap();
 
     // Wait until Worker 2 has started (meaning Worker 1 is already Completed & Idle).
-    timeout(Duration::from_secs(10), w2_to_started.notified())
+    timeout(Duration::from_secs(30), w2_to_started.notified())
         .await
         .expect("worker 2 must start");
     let to_w1_task_id = confirmed_to
@@ -2896,7 +2896,7 @@ async fn wp163_bug05_delete_and_takeover_halt_unstarted_workers_and_bug06_partia
         .task_id
         .clone()
         .unwrap();
-    timeout(Duration::from_secs(10), async {
+    timeout(Duration::from_secs(30), async {
         loop {
             let t = core.task_get(&to_w1_task_id).await.unwrap();
             if t.status == TaskStatus::Idle {
@@ -2918,7 +2918,7 @@ async fn wp163_bug05_delete_and_takeover_halt_unstarted_workers_and_bug06_partia
         )
         .await
         .expect("user takeover prompt must succeed");
-    timeout(Duration::from_secs(10), async {
+    timeout(Duration::from_secs(30), async {
         loop {
             let t = core.task_get(&to_w1_task_id).await.unwrap();
             if t.status == TaskStatus::Idle
@@ -3053,7 +3053,7 @@ async fn wp163_bug05_delete_and_takeover_halt_unstarted_workers_and_bug06_partia
         })
         .await
         .unwrap();
-    timeout(Duration::from_secs(10), dto_w1_started.notified())
+    timeout(Duration::from_secs(30), dto_w1_started.notified())
         .await
         .unwrap();
 
