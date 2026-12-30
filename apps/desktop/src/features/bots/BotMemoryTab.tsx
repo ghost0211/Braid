@@ -77,27 +77,17 @@ export function BotMemoryTab({
   const saveMemory = useBotsStore((state) => state.saveMemory);
 
   const [clearDialogOpen, setClearDialogOpen] = useState(false);
-  const [reloadedForConflict, setReloadedForConflict] = useState(false);
   const clearTriggerRef = useRef<HTMLButtonElement | null>(null);
 
   // Lazy load MEMORY.md strictly when the Memory tab mounts or bot changes.
   useEffect(() => {
-    setReloadedForConflict(false);
     void loadMemory(profile.id).catch(() => undefined);
   }, [profile.id, loadMemory]);
 
-  // If the disk revision moves again or conflict preview is no longer loaded,
-  // clear the local preview flag so the user must reload the newest revision first.
-  useEffect(() => {
-    if (memoryStale || !hasConflict || !memoryConflictServerLoaded) {
-      setReloadedForConflict(false);
-    }
-  }, [memoryStale, hasConflict, memoryConflictServerLoaded]);
-
+  // Derive preview readiness directly from store state with zero render-frame lag
+  // so an overlapping metadata disagreement locks Adopt/Overwrite immediately.
   const hasLatestServerPreview = Boolean(
-    memory &&
-      !memoryStale &&
-      (reloadedForConflict || memoryConflictServerLoaded),
+    memory && !memoryStale && memoryConflictServerLoaded,
   );
 
   const hasActiveRun = Boolean(
@@ -130,15 +120,9 @@ export function BotMemoryTab({
     if (!memory || lockReason || saving || overLimit || hasConflict) return;
     try {
       await saveMemory(profile.id, effectiveDraft);
-      setReloadedForConflict(false);
       toast(t("bots.memory.savedToast"));
     } catch {
       // Preserved in memoryErrorByBot & memoryConflictByBot without losing draft
-      if (
-        !useBotsStore.getState().memoryConflictServerLoadedByBot[profile.id]
-      ) {
-        setReloadedForConflict(false);
-      }
     }
   }
 
@@ -156,14 +140,9 @@ export function BotMemoryTab({
       await saveMemory(profile.id, effectiveDraft, memory.revision, {
         allowOverwriteConflict: true,
       });
-      setReloadedForConflict(false);
       toast(t("bots.memory.savedToast"));
     } catch {
-      if (
-        !useBotsStore.getState().memoryConflictServerLoadedByBot[profile.id]
-      ) {
-        setReloadedForConflict(false);
-      }
+      // Preserved in memoryErrorByBot & memoryConflictByBot without losing draft
     }
   }
 
@@ -172,29 +151,15 @@ export function BotMemoryTab({
     try {
       await saveMemory(profile.id, "", undefined, { clear: true });
       setClearDialogOpen(false);
-      setReloadedForConflict(false);
       toast(t("bots.memory.clearedToast"));
     } catch {
       setClearDialogOpen(false);
-      if (
-        !useBotsStore.getState().memoryConflictServerLoadedByBot[profile.id]
-      ) {
-        setReloadedForConflict(false);
-      }
     }
   }
 
   async function handleReload() {
     try {
-      const loaded = await loadMemory(profile.id, { preserveDraft: true });
-      if (!loaded) return;
-      const nextState = useBotsStore.getState();
-      setReloadedForConflict(
-        Boolean(
-          nextState.memoryConflictByBot[profile.id] &&
-            nextState.memoryConflictServerLoadedByBot[profile.id],
-        ),
-      );
+      await loadMemory(profile.id, { preserveDraft: true });
     } catch {
       // Handled by store error state
     }
@@ -370,7 +335,6 @@ export function BotMemoryTab({
                     disabled={loading || saving}
                     onClick={() => {
                       discardMemoryDraft(profile.id);
-                      setReloadedForConflict(false);
                     }}
                   >
                     {t("bots.memory.conflictUseServer")}
