@@ -178,16 +178,48 @@ fn list_git_worktree_paths(repo: &Path) -> Vec<PathBuf> {
         .collect()
 }
 
-/// Runs a small SQLite helper script via `python3` (stdlib `sqlite3`) with `node` (`node:sqlite`)
-/// fallback so upgrade/rollback drills execute real SQLite engine commands without adding
-/// `rusqlite` to `braid-core/Cargo.toml`.
+/// Resolves a working Python 3 interpreter with stdlib `sqlite3` across Unix and Windows.
+fn resolve_sqlite_python() -> (&'static str, &'static [&'static str]) {
+    static PYTHON_CMD: std::sync::OnceLock<(&'static str, &'static [&'static str])> =
+        std::sync::OnceLock::new();
+    *PYTHON_CMD.get_or_init(|| {
+        #[cfg(windows)]
+        let candidates: &[(&str, &[&str])] = &[("python", &[]), ("py", &["-3"]), ("python3", &[])];
+        #[cfg(not(windows))]
+        let candidates: &[(&str, &[&str])] = &[("python3", &[]), ("python", &[])];
+
+        for &(program, prefix_args) in candidates {
+            if let Ok(status) = Command::new(program)
+                .args(prefix_args)
+                .args(["-c", "import sqlite3"])
+                .env("PYTHONUTF8", "1")
+                .env("PYTHONIOENCODING", "utf-8")
+                .status()
+                && status.success()
+            {
+                return (program, prefix_args);
+            }
+        }
+        panic!(
+            "A Python 3 interpreter with stdlib sqlite3 must be available for SQLite v0008 upgrade/rollback verification"
+        );
+    })
+}
+
+/// Runs a small SQLite helper script via Python 3 (stdlib `sqlite3`) with UTF-8 stdio enabled
+/// so upgrade/rollback drills execute real SQLite engine commands across Unix and Windows without
+/// adding `rusqlite` to `braid-core/Cargo.toml`.
 fn run_sqlite_python(script: &str, args: &[&str]) -> String {
-    let out = Command::new("python3")
+    let (program, prefix_args) = resolve_sqlite_python();
+    let out = Command::new(program)
+        .args(prefix_args)
         .arg("-c")
         .arg(script)
         .args(args)
+        .env("PYTHONUTF8", "1")
+        .env("PYTHONIOENCODING", "utf-8")
         .output()
-        .expect("python3 must be available for SQLite v0008 upgrade/rollback verification");
+        .expect("failed to execute resolved Python 3 interpreter");
     assert!(
         out.status.success(),
         "sqlite python helper failed:\nstdout: {}\nstderr: {}",
@@ -292,7 +324,14 @@ conn.close()
 fn consistent_backup_data_dir(src_data_dir: &Path, dst_backup_dir: &Path) {
     fs::create_dir_all(dst_backup_dir).unwrap();
     let src_db = src_data_dir.join("braid.db");
-    let info = sqlite_checkpoint_and_inspect(&src_db);
+    let mut info = sqlite_checkpoint_and_inspect(&src_db);
+    for _ in 0..20 {
+        if info["busy"].as_i64() == Some(0) {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+        info = sqlite_checkpoint_and_inspect(&src_db);
+    }
     assert_eq!(
         info["busy"].as_i64(),
         Some(0),

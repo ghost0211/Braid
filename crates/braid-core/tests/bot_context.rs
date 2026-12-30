@@ -11,7 +11,6 @@
 //! - Two-project isolation markers and proof that model text never touches disk files.
 
 use std::fs;
-use std::io::ErrorKind;
 use std::sync::{Arc, Barrier};
 use std::thread;
 
@@ -419,6 +418,7 @@ fn bot_context_memory_rejects_invalid_bot_ids_and_traversal() {
 #[cfg(unix)]
 #[test]
 fn bot_context_memory_unix_rejects_symlinks_hardlinks_non_regular_and_preserves_on_write_failure() {
+    use std::io::ErrorKind;
     use std::os::unix::fs::{PermissionsExt, symlink};
     use std::process::Command;
 
@@ -617,6 +617,75 @@ fn bot_context_memory_unix_rejects_symlinks_hardlinks_non_regular_and_preserves_
         ));
         assert_eq!(store.read(bot_ro).unwrap().markdown, "稳定旧版本内容\n");
     }
+}
+
+#[cfg(windows)]
+#[test]
+fn bot_context_memory_windows_rejects_hardlinks_and_non_regular_files_and_supports_atomic_replace()
+{
+    let dir = tempfile::tempdir().unwrap();
+    let store = BotMemoryStore::new(dir.path());
+    let outside = dir.path().join("outside-secret.md");
+    fs::write(&outside, "outside sensitive content\n").unwrap();
+
+    // 1. Regular NTFS read/save and atomic overwrite of an existing MEMORY.md
+    let bot_regular = "bot-win-regular";
+    let v1 = store
+        .save(&BotMemorySaveInput {
+            bot_id: bot_regular.to_owned(),
+            markdown: "第一版 Windows 记忆\n".to_owned(),
+            expected_revision: BOT_EMPTY_MEMORY_REVISION.to_owned(),
+        })
+        .unwrap();
+    assert_eq!(
+        store.read(bot_regular).unwrap().markdown,
+        "第一版 Windows 记忆\n"
+    );
+
+    let v2 = store
+        .save(&BotMemorySaveInput {
+            bot_id: bot_regular.to_owned(),
+            markdown: "第二版原子覆盖记忆\n".to_owned(),
+            expected_revision: v1.revision,
+        })
+        .unwrap();
+    let read_v2 = store.read(bot_regular).unwrap();
+    assert_eq!(read_v2.markdown, "第二版原子覆盖记忆\n");
+    assert_eq!(read_v2.revision, v2.revision);
+
+    // 2. NTFS hardlink (`nNumberOfLinks > 1` via `GetFileInformationByHandle`) rejected on read & save
+    let bot_hardlink = "bot-win-hardlink";
+    let mem_hardlink = store.resolved_memory_path(bot_hardlink).unwrap();
+    fs::create_dir_all(mem_hardlink.parent().unwrap()).unwrap();
+    fs::hard_link(&outside, &mem_hardlink).unwrap();
+    assert_eq!(
+        store.read(bot_hardlink).unwrap_err().reason_code(),
+        Some(BotReasonCode::InvalidMemoryPath)
+    );
+    assert_eq!(
+        store
+            .save(&BotMemorySaveInput {
+                bot_id: bot_hardlink.to_owned(),
+                markdown: "overwrite".to_owned(),
+                expected_revision: BOT_EMPTY_MEMORY_REVISION.to_owned(),
+            })
+            .unwrap_err()
+            .reason_code(),
+        Some(BotReasonCode::InvalidMemoryPath)
+    );
+    assert_eq!(
+        fs::read_to_string(&outside).unwrap(),
+        "outside sensitive content\n"
+    );
+
+    // 3. Non-regular file: directory named `MEMORY.md` rejected
+    let bot_dir_file = "bot-win-dir-as-file";
+    let mem_dir_file = store.resolved_memory_path(bot_dir_file).unwrap();
+    fs::create_dir_all(&mem_dir_file).unwrap();
+    assert_eq!(
+        store.read(bot_dir_file).unwrap_err().reason_code(),
+        Some(BotReasonCode::InvalidMemoryPath)
+    );
 }
 
 // ---------------------------------------------------------------------------
