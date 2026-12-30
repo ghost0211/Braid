@@ -1774,4 +1774,416 @@ describe("useBotsStore", () => {
       tieNewGate.resolve();
     }
   });
+
+  test.each(["manual", "background", "current"] as const)(
+    "WP-186 P2-27 (%s): un-superseded loadRunDetail validates against refreshed runsPagesByBot, never regresses to awaitingPlan, and backfills once",
+    async (mode) => {
+      const mock = createMockApi({
+        bots: {
+          seedDefault: false,
+          asyncTransitionDelayMs: null,
+          emitAsyncTaskEvents: false,
+        },
+      });
+      const bot = await mock.botSave(
+        makeBotInput({ name: "Unified Detail Version Guard Bot" }),
+      );
+      useBotsStore.getState().setApi(mock);
+
+      const started = await useBotsStore
+        .getState()
+        .startRun(
+          bot.id,
+          "plan",
+          "[mock:async-plan] [mock:silent-async] single detail guard",
+        );
+      const runId = started.id;
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      expect(useBotsStore.getState().runsById[runId]?.status).toBe("planning");
+
+      const origGet = mock.botRunGet.bind(mock);
+      const origList = mock.botList.bind(mock);
+      const oldGate = createDeferred<void>();
+      const listGate = createDeferred<void>();
+
+      let capturedStatus = "";
+      let getCallCount = 0;
+      vi.spyOn(mock, "botRunGet").mockImplementation(async (key) => {
+        if (key !== runId) return origGet(key);
+        getCallCount += 1;
+        if (getCallCount === 1) {
+          if (mode === "current") await oldGate.promise;
+          const snapshot = await origGet(key);
+          capturedStatus = snapshot.status;
+          await oldGate.promise;
+          return snapshot;
+        }
+        return origGet(key);
+      });
+      vi.spyOn(mock, "botList").mockImplementationOnce(async (include) => {
+        await listGate.promise;
+        return origList(include);
+      });
+
+      try {
+        // Advance backend planning (rev 1) -> awaitingPlan (rev 2); start a SINGLE loadRunDetail.
+        expect(mock.advanceAsyncTransitions(runId)).toBe(1);
+        const detailPromise = useBotsStore.getState().loadRunDetail(runId, {
+          background: mode === "background",
+        });
+        await Promise.resolve();
+        if (mode !== "current") {
+          expect(capturedStatus).toBe("awaitingPlan");
+        }
+
+        // stopAll() moves backend to cancelled (rev 3) while post-stop botList is paused.
+        const report = await useBotsStore.getState().stopAll();
+        expect(report.requestedCount).toBe(1);
+        expect(
+          useBotsStore.getState().summaries.find((b) => b.id === bot.id)
+            ?.currentRun?.status,
+        ).toBe("planning");
+
+        // User only refreshes Runs history -> runsPagesByBot has cancelled (rev 3);
+        // runDetailReqSeq is STILL equal to the original single detail request.
+        await useBotsStore.getState().loadRuns(bot.id, true);
+        const historyItem = useBotsStore
+          .getState()
+          .runsPagesByBot[bot.id]?.items.find((item) => item.id === runId);
+        expect(historyItem?.status).toBe("cancelled");
+        expect(historyItem?.revision).toBe(3);
+
+        // Release the un-superseded detail request.
+        oldGate.resolve();
+        const result = await detailPromise;
+
+        // Allow the bounded single background backfill to settle.
+        await new Promise((resolve) => setTimeout(resolve, 0));
+        const state = useBotsStore.getState();
+
+        expect(state.runsById[runId]?.status).toBe("cancelled");
+        expect(state.runsById[runId]?.revision).toBe(3);
+        expect(
+          state.summaries.find((b) => b.id === bot.id)?.currentRun?.status,
+        ).toBe("cancelled");
+        expect(state.runLoadingById[runId]).toBe(false);
+        expect(state.runErrorById[runId]).toBeNull();
+        expect(selectIsRunDetailStale(state, runId)).toBe(false);
+
+        if (mode === "current") {
+          expect(result?.status).toBe("cancelled");
+          expect(getCallCount).toBe(1);
+        } else {
+          expect(result).toBeNull();
+          expect(getCallCount).toBe(2);
+        }
+      } finally {
+        oldGate.resolve();
+        listGate.resolve();
+        await new Promise((resolve) => setTimeout(resolve, 0));
+      }
+    },
+  );
+
+  test("WP-186 P2-27 bounded backfill guard: stops after max 1 retry when backend persistently returns stale snapshot and handles backfill error cleanly", async () => {
+    const mock = createMockApi({
+      bots: {
+        seedDefault: false,
+        asyncTransitionDelayMs: null,
+        emitAsyncTaskEvents: false,
+      },
+    });
+    const bot = await mock.botSave(
+      makeBotInput({ name: "Bounded Backfill Guard Bot" }),
+    );
+    useBotsStore.getState().setApi(mock);
+
+    const started = await useBotsStore
+      .getState()
+      .startRun(
+        bot.id,
+        "plan",
+        "[mock:async-plan] [mock:silent-async] bounded backfill",
+      );
+    const runId = started.id;
+    await new Promise((resolve) => setTimeout(resolve, 0));
+
+    const origGet = mock.botRunGet.bind(mock);
+    const origList = mock.botList.bind(mock);
+
+    expect(mock.advanceAsyncTransitions(runId)).toBe(1);
+    const staleRev2Snapshot = await origGet(runId);
+    expect(staleRev2Snapshot.status).toBe("awaitingPlan");
+    expect(staleRev2Snapshot.revision).toBe(2);
+
+    const listGate = createDeferred<void>();
+    vi.spyOn(mock, "botList").mockImplementationOnce(async (include) => {
+      await listGate.promise;
+      return origList(include);
+    });
+
+    // Part 1: Backend persistently returns stale rev 2 -> must stop after 1 backfill (2 calls total).
+    let staleGetCalls = 0;
+    const staleSpy = vi
+      .spyOn(mock, "botRunGet")
+      .mockImplementation(async (key) => {
+        if (key !== runId) return origGet(key);
+        staleGetCalls += 1;
+        return staleRev2Snapshot;
+      });
+
+    try {
+      await useBotsStore.getState().stopAll();
+      await useBotsStore.getState().loadRuns(bot.id, true);
+      expect(
+        useBotsStore
+          .getState()
+          .runsPagesByBot[bot.id]?.items.find((item) => item.id === runId)
+          ?.status,
+      ).toBe("cancelled");
+
+      const firstResult = await useBotsStore.getState().loadRunDetail(runId);
+      await new Promise((resolve) => setTimeout(resolve, 0));
+
+      expect(firstResult).toBeNull();
+      expect(staleGetCalls).toBe(2);
+      const stateAfterPersistentStale = useBotsStore.getState();
+      expect(stateAfterPersistentStale.runsById[runId]?.status).toBe(
+        "planning",
+      );
+      expect(
+        stateAfterPersistentStale.summaries.find((b) => b.id === bot.id)
+          ?.currentRun?.status,
+      ).toBe("planning");
+      expect(stateAfterPersistentStale.runLoadingById[runId]).toBe(false);
+      expect(
+        stateAfterPersistentStale.runLoadingTargetFingerprintById[runId],
+      ).toBeUndefined();
+      expect(selectIsRunDetailStale(stateAfterPersistentStale, runId)).toBe(
+        true,
+      );
+
+      // Part 2: Stale initial response followed by a failing backfill records error without regressing runsById.
+      staleSpy.mockRestore();
+      let errorFlowCalls = 0;
+      vi.spyOn(mock, "botRunGet").mockImplementation(async (key) => {
+        if (key !== runId) return origGet(key);
+        errorFlowCalls += 1;
+        if (errorFlowCalls === 1) {
+          return staleRev2Snapshot;
+        }
+        throw new Error("backfill transport failure");
+      });
+
+      const secondResult = await useBotsStore.getState().loadRunDetail(runId);
+      await new Promise((resolve) => setTimeout(resolve, 0));
+
+      expect(secondResult).toBeNull();
+      expect(errorFlowCalls).toBe(2);
+      const stateAfterBackfillError = useBotsStore.getState();
+      expect(stateAfterBackfillError.runsById[runId]?.status).toBe("planning");
+      expect(stateAfterBackfillError.runLoadingById[runId]).toBe(false);
+      expect(stateAfterBackfillError.runErrorById[runId]?.message).toContain(
+        "backfill transport failure",
+      );
+    } finally {
+      listGate.resolve();
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    }
+  });
+
+  test.each(["reset", "current"] as const)(
+    "WP-186 P2-28 (%s): delayed loadRuns(reset=true) reconciles rows monotonically without regressing cancelled rev 3 to awaitingPlan rev 2",
+    async (mode) => {
+      const mock = createMockApi({
+        bots: {
+          seedDefault: false,
+          asyncTransitionDelayMs: null,
+          emitAsyncTaskEvents: false,
+        },
+      });
+      const bot = await mock.botSave(
+        makeBotInput({ name: "History Page Monotonic Guard Bot" }),
+      );
+      useBotsStore.getState().setApi(mock);
+
+      const started = await useBotsStore
+        .getState()
+        .startRun(
+          bot.id,
+          "plan",
+          "[mock:async-plan] [mock:silent-async] late history page",
+        );
+      const runId = started.id;
+      await new Promise((resolve) => setTimeout(resolve, 0));
+
+      const origListRuns = mock.botRunList.bind(mock);
+      const gate = createDeferred<void>();
+      let capturedStatus = "";
+
+      vi.spyOn(mock, "botRunList").mockImplementationOnce(async (...args) => {
+        if (mode === "current") await gate.promise;
+        const snapshot = await origListRuns(...args);
+        capturedStatus = snapshot.items[0]?.status ?? "";
+        await gate.promise;
+        return snapshot;
+      });
+
+      try {
+        expect(mock.advanceAsyncTransitions(runId)).toBe(1);
+        const pendingPage = useBotsStore.getState().loadRuns(bot.id, true);
+        await Promise.resolve();
+        if (mode === "reset") {
+          expect(capturedStatus).toBe("awaitingPlan");
+        }
+
+        await useBotsStore.getState().stopAll();
+        await new Promise((resolve) => setTimeout(resolve, 0));
+        expect(useBotsStore.getState().runsById[runId]?.status).toBe(
+          "cancelled",
+        );
+        expect(
+          useBotsStore.getState().runsPagesByBot[bot.id]?.items[0]?.status,
+        ).toBe("cancelled");
+
+        gate.resolve();
+        const returnedPage = await pendingPage;
+
+        const state = useBotsStore.getState();
+        const historyItem = state.runsPagesByBot[bot.id]?.items.find(
+          (item) => item.id === runId,
+        );
+        expect(historyItem?.status).toBe("cancelled");
+        expect(historyItem?.revision).toBe(3);
+        expect(
+          returnedPage?.items.find((item) => item.id === runId)?.status,
+        ).toBe("cancelled");
+        expect(state.runsPagesByBot[bot.id]?.loading).toBe(false);
+      } finally {
+        gate.resolve();
+        await new Promise((resolve) => setTimeout(resolve, 0));
+      }
+    },
+  );
+
+  test("WP-186 P2-28 pagination boundary & cross-source reconciliation: reset preserves exact page membership, nextCursor, and hasMore without merging older pages", async () => {
+    let clock = 1_800_000_000_000;
+    const mock = createMockApi({
+      bots: {
+        seedDefault: false,
+        asyncTransitionDelayMs: null,
+        emitAsyncTaskEvents: false,
+        now: () => (clock += 1_000),
+      },
+    });
+    const bot = await mock.botSave(
+      makeBotInput({ name: "Pagination Boundary Bot" }),
+    );
+    useBotsStore.getState().setApi(mock);
+
+    const run1 = await useBotsStore
+      .getState()
+      .startRun(bot.id, "answer", "Historical Run 1");
+    const run2 = await useBotsStore
+      .getState()
+      .startRun(bot.id, "answer", "Historical Run 2");
+    const run3 = await useBotsStore
+      .getState()
+      .startRun(
+        bot.id,
+        "plan",
+        "[mock:async-plan] [mock:silent-async] Active Run 3",
+      );
+    await new Promise((resolve) => setTimeout(resolve, 0));
+
+    // Load page 1 (limit=2 -> [run3, run2]) and page 2 (loadMoreRuns -> [run3, run2, run1]).
+    const firstPage = await useBotsStore.getState().loadRuns(bot.id, true, 2);
+    expect(firstPage?.items.map((item) => item.id)).toEqual([run3.id, run2.id]);
+    expect(firstPage?.hasMore).toBe(true);
+    const expectedCursor = firstPage?.nextCursor;
+    expect(expectedCursor).toBeTruthy();
+
+    await useBotsStore.getState().loadMoreRuns(bot.id, 2);
+    expect(
+      useBotsStore
+        .getState()
+        .runsPagesByBot[bot.id]?.items.map((item) => item.id),
+    ).toEqual([run3.id, run2.id, run1.id]);
+    expect(useBotsStore.getState().runsPagesByBot[bot.id]?.hasMore).toBe(false);
+
+    // Advance run3 -> awaitingPlan (rev 2), start delayed reset first-page fetch (limit=2).
+    expect(mock.advanceAsyncTransitions(run3.id)).toBe(1);
+    const origListRuns = mock.botRunList.bind(mock);
+    const gate = createDeferred<void>();
+    vi.spyOn(mock, "botRunList").mockImplementationOnce(async (...args) => {
+      const snapshot = await origListRuns(...args);
+      expect(snapshot.items.map((item) => item.id)).toEqual([run3.id, run2.id]);
+      expect(snapshot.items[0]?.status).toBe("awaitingPlan");
+      await gate.promise;
+      return snapshot;
+    });
+
+    try {
+      const delayedReset = useBotsStore.getState().loadRuns(bot.id, true, 2);
+      await Promise.resolve();
+
+      // stopAll() moves run3 to cancelled (rev 3).
+      await useBotsStore.getState().stopAll();
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      expect(useBotsStore.getState().runsById[run3.id]?.status).toBe(
+        "cancelled",
+      );
+
+      // Release delayed reset first page:
+      // 1) run3 MUST keep cancelled (rev 3);
+      // 2) exact first-page boundary ([run3, run2], NOT merging run1 from old page 2) MUST be preserved;
+      // 3) nextCursor and hasMore MUST match the reset page.
+      gate.resolve();
+      await delayedReset;
+
+      const pageAfterReset = useBotsStore.getState().runsPagesByBot[bot.id];
+      expect(pageAfterReset?.items.map((item) => item.id)).toEqual([
+        run3.id,
+        run2.id,
+      ]);
+      expect(pageAfterReset?.items[0]?.status).toBe("cancelled");
+      expect(pageAfterReset?.items[0]?.revision).toBe(3);
+      expect(pageAfterReset?.hasMore).toBe(true);
+      expect(pageAfterReset?.nextCursor).toEqual(expectedCursor);
+
+      // Cross-source check: when ONLY runsById holds a newer revision (runsPagesByBot cleared
+      // and summaries lagging), a stale loadRuns page still reconciles against runsById.
+      const staleRun3Summary = {
+        ...(pageAfterReset?.items[0] as NonNullable<
+          typeof pageAfterReset
+        >["items"][number]),
+        revision: 2,
+        status: "awaitingPlan" as const,
+        updatedAt: (pageAfterReset?.items[0]?.updatedAt ?? 0) - 500,
+      };
+      useBotsStore.setState((state) => ({
+        runsPagesByBot: {
+          ...state.runsPagesByBot,
+          [bot.id]: undefined,
+        },
+        summaries: state.summaries.map((s) =>
+          s.id === bot.id ? { ...s, currentRun: staleRun3Summary } : s,
+        ),
+      }));
+      vi.spyOn(mock, "botRunList").mockImplementationOnce(async () => ({
+        items: [staleRun3Summary],
+        nextCursor: null,
+        hasMore: false,
+      }));
+
+      await useBotsStore.getState().loadRuns(bot.id, true, 2);
+      const reconciledFromDetail =
+        useBotsStore.getState().runsPagesByBot[bot.id]?.items[0];
+      expect(reconciledFromDetail?.status).toBe("cancelled");
+      expect(reconciledFromDetail?.revision).toBe(3);
+    } finally {
+      gate.resolve();
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    }
+  });
 });
