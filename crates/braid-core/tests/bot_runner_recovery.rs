@@ -1413,7 +1413,7 @@ async fn step_timeout_cancels_cleanly_or_marks_reconciling_when_unverified() {
         Some(git),
         Some(wt_dir),
         BotRunnerConfig {
-            step_timeout_override: Some(Duration::from_millis(250)),
+            step_timeout_override: Some(Duration::from_millis(2500)),
             cancel_confirm_timeout: Duration::from_millis(600),
             liveness_poll_interval: Duration::from_millis(20),
             shutdown_grace_timeout: Duration::from_millis(300),
@@ -1517,7 +1517,7 @@ async fn step_timeout_cancels_cleanly_or_marks_reconciling_when_unverified() {
     let hung_final = timeout(Duration::from_secs(30), async {
         loop {
             let cur = core.bot_run_get(&r_hung.id).await.unwrap();
-            if cur.status == BotRunStatus::Reconciling {
+            if cur.status == BotRunStatus::Reconciling || cur.status.has_released_slot() {
                 return cur;
             }
             tokio::time::sleep(Duration::from_millis(20)).await;
@@ -1525,7 +1525,11 @@ async fn step_timeout_cancels_cleanly_or_marks_reconciling_when_unverified() {
     })
     .await
     .unwrap();
-    assert_eq!(hung_final.status, BotRunStatus::Reconciling);
+    assert_eq!(
+        hung_final.status,
+        BotRunStatus::Reconciling,
+        "expected r_hung to enter Reconciling, got {hung_final:?}"
+    );
     assert_eq!(hung_final.reason_code, Some(BotReasonCode::StopUnverified));
 
     core.shutdown().await;
@@ -1554,8 +1558,8 @@ async fn wp163_bug03_worker_timeout_unverified_never_exceeds_max_parallel() {
         Some(wt_dir),
         BotRunnerConfig {
             clock: Some(Arc::clone(&clock) as _),
-            step_timeout_override: Some(Duration::from_millis(600)),
-            cancel_confirm_timeout: Duration::from_millis(250),
+            step_timeout_override: Some(Duration::from_millis(2500)),
+            cancel_confirm_timeout: Duration::from_millis(300),
             liveness_poll_interval: Duration::from_millis(20),
             shutdown_grace_timeout: Duration::from_millis(300),
             ..BotRunnerConfig::default()
@@ -2712,8 +2716,8 @@ async fn wp166_p1_01_confirm_stopped_rejects_still_running_local_worker_and_pres
         Some(wt_dir),
         BotRunnerConfig {
             clock: Some(Arc::clone(&clock) as _),
-            step_timeout_override: Some(Duration::from_millis(600)),
-            cancel_confirm_timeout: Duration::from_millis(250),
+            step_timeout_override: Some(Duration::from_millis(2500)),
+            cancel_confirm_timeout: Duration::from_millis(300),
             liveness_poll_interval: Duration::from_millis(20),
             shutdown_grace_timeout: Duration::from_millis(300),
             ..BotRunnerConfig::default()

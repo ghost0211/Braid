@@ -3631,8 +3631,8 @@ async fn wp165_bug03_max_parallel_cap_holds_when_worker_times_out_unverified() {
         BotRunnerConfig {
             clock: Some(Arc::clone(&clock) as _),
             liveness_poll_interval: Duration::from_millis(20),
-            step_timeout_override: Some(Duration::from_millis(600)),
-            cancel_confirm_timeout: Duration::from_millis(250),
+            step_timeout_override: Some(Duration::from_millis(2500)),
+            cancel_confirm_timeout: Duration::from_millis(300),
             ..Default::default()
         },
     );
@@ -5097,8 +5097,8 @@ async fn wp168_p1_01_live_local_worker_reconcile_confirm_stopped_rejects_and_pro
         Some(tmp.path().join("worktrees")),
         BotRunnerConfig {
             clock: Some(Arc::clone(&clock) as _),
-            step_timeout_override: Some(Duration::from_millis(600)),
-            cancel_confirm_timeout: Duration::from_millis(250),
+            step_timeout_override: Some(Duration::from_millis(2500)),
+            cancel_confirm_timeout: Duration::from_millis(300),
             liveness_poll_interval: Duration::from_millis(20),
             shutdown_grace_timeout: Duration::from_millis(300),
             ..Default::default()

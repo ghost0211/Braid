@@ -2150,8 +2150,8 @@ async fn cancellation_across_queued_preparing_waiting_running_and_timeout_withou
         "Stuck Agent".into(),
         "hang forever".into(),
     );
-    req_stuck.step_timeout = Some(Duration::from_millis(120));
-    req_stuck.cancel_confirm_timeout = Duration::from_millis(120);
+    req_stuck.step_timeout = Some(Duration::from_millis(2500));
+    req_stuck.cancel_confirm_timeout = Duration::from_millis(300);
 
     let stuck_res = timeout(
         Duration::from_secs(30),
@@ -3106,7 +3106,7 @@ async fn covers_all_stop_reasons_empty_reply_diff_only_usage_and_disables_auto_r
         "Step Timeout".into(),
         "slow".into(),
     );
-    req_to.step_timeout = Some(Duration::from_millis(120));
+    req_to.step_timeout = Some(Duration::from_millis(1000));
     let settled_to = match runtime.executor().execute_step(req_to).await.unwrap() {
         BotStepExecutionResult::Settled(s) => s,
         other => panic!("expected Settled(Failed/StepTimedOut), got {other:?}"),

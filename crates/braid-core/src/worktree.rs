@@ -1,6 +1,6 @@
 //! Task Git worktree lifecycle: isolation path allocation, commit, merge, discard, and cleanup.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::env;
 use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
@@ -11,6 +11,7 @@ use braid_protocol::{
     WorktreePruneResult,
 };
 use braid_store::Store;
+use parking_lot::Mutex;
 use tracing::warn;
 
 use crate::approval::ApprovalBroker;
@@ -92,6 +93,7 @@ pub struct WorktreeService {
     approvals: Arc<ApprovalBroker>,
     sessions: SessionMap,
     worktree_root_override: Option<PathBuf>,
+    repo_locks: Mutex<HashMap<PathBuf, Arc<tokio::sync::Mutex<()>>>>,
 }
 
 impl WorktreeService {
@@ -112,7 +114,17 @@ impl WorktreeService {
             approvals,
             sessions,
             worktree_root_override,
+            repo_locks: Mutex::new(HashMap::new()),
         }
+    }
+
+    fn repo_lock(&self, canonical_repo: &Path) -> Arc<tokio::sync::Mutex<()>> {
+        let mut locks = self.repo_locks.lock();
+        Arc::clone(
+            locks
+                .entry(canonical_repo.to_path_buf())
+                .or_insert_with(|| Arc::new(tokio::sync::Mutex::new(()))),
+        )
     }
 
     /// Resolves the root directory under which Braid places isolated task worktrees.
@@ -512,10 +524,15 @@ impl WorktreeService {
         let bucket = repo_bucket_name(&canonical_repo);
         let worktree_path = self.resolve_worktree_root().await.join(bucket).join(&slug);
 
+        // Serialize concurrent `git worktree add` invocations against the same local repository
+        // so parallel Bot workers or simultaneous runs never collide on Windows `.git` lockfiles.
+        let repo_lock = self.repo_lock(&canonical_repo);
+        let _repo_guard = repo_lock.lock().await;
         let info = git
             .worktree_add(&repo_root, &worktree_path, &branch, base_ref)
             .await
             .map_err(map_git_error)?;
+        drop(_repo_guard);
 
         let cwd = match relative_subdir {
             Some(rel) => PathBuf::from(&info.path)
