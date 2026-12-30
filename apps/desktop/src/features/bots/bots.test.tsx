@@ -4496,14 +4496,30 @@ describe("WP-157 BotsView workspace, workflows, edge states, i18n, and accessibi
       screen.queryByRole("button", { name: "保留当前草稿并覆盖保存" }),
     ).toBeNull();
 
-    // Even a subsequent read started while already marked stale behind V2 that
-    // returns old V1 is rejected and returns null without rolling back V2.
-    getSpy.mockImplementationOnce(async () => v1Late);
-    let staleAgainResult: unknown = "sentinel";
-    await act(async () => {
-      staleAgainResult = await store().loadMemory(botLate.id, {
+    // A causally-older read started before a newer botGet observation of V2
+    // that resolves with old V1 is also rejected and returns null without
+    // rolling back V2.
+    let releaseSecondLateV1!: () => void;
+    const secondLateV1Gate = new Promise<void>((resolve) => {
+      releaseSecondLateV1 = resolve;
+    });
+    getSpy.mockImplementationOnce(async () => {
+      await secondLateV1Gate;
+      return v1Late;
+    });
+    let staleAgainPromise!: Promise<unknown>;
+    act(() => {
+      staleAgainPromise = store().loadMemory(botLate.id, {
         preserveDraft: true,
       });
+    });
+    await act(async () => {
+      await store().loadBotDetail(botLate.id);
+    });
+    let staleAgainResult: unknown = "sentinel";
+    await act(async () => {
+      releaseSecondLateV1();
+      staleAgainResult = await staleAgainPromise;
     });
     expect(staleAgainResult).toBeNull();
     expect(
@@ -4787,4 +4803,372 @@ describe("WP-157 BotsView workspace, workflows, edge states, i18n, and accessibi
       expect(store().memoryDraftFromResultByBot[bot.id]).toBe(true);
     },
   );
+
+  test.each(["list", "profile", "undo", "control"] as const)(
+    "WP-181 P2-20: unified causal revision clock prevents delayed metadata rollback and recovers external undo on %s",
+    async (mode) => {
+      let clock = 1_800_000_000_000;
+      const mock = createMockApi({
+        bots: { now: () => (clock += 1_000), seedDefault: false },
+      });
+      const workspaces = await mock.workspaceList();
+      const providers = await mock.providerList();
+      const bot = await mock.botSave({
+        id: null,
+        expectedRevision: null,
+        name: `Causal Clock Bot (${mode})`,
+        avatar: "bot",
+        purpose: "Ensure causal ordering across botList, botGet, and reload",
+        rules: "",
+        workspaceId: "ws-braid",
+        coordinator: { key: "coordinator", provider: "agy" },
+        workers: [],
+        limits: {
+          maxWorkers: 2,
+          maxParallel: 1,
+          timeoutMinutes: 15,
+          dailySteps: 50,
+          dailyTokens: null,
+        },
+        enabled: true,
+        archived: false,
+      });
+
+      const v1 = await mock.botMemorySave({
+        botId: bot.id,
+        expectedRevision: bot.memoryRevision,
+        markdown: "initial memory v1",
+      });
+
+      useBotsStore.getState().setApi(mock);
+
+      render(
+        <MountedBotsWorkspace
+          initialBotId={bot.id}
+          workspaces={workspaces}
+          providers={providers}
+          onOpenTask={() => undefined}
+        />,
+      );
+
+      await screen.findByRole("heading", {
+        level: 1,
+        name: `Causal Clock Bot (${mode})`,
+      });
+
+      const memoryTab = screen.getByRole("tab", { name: "记忆" });
+      fireEvent.mouseDown(memoryTab);
+      fireEvent.click(memoryTab);
+      const memEditor = (await screen.findByLabelText(
+        "Markdown 记忆正文",
+      )) as HTMLTextAreaElement;
+      await waitFor(() => {
+        expect(memEditor.value).toBe("initial memory v1");
+      });
+
+      const store = useBotsStore.getState;
+      const id = bot.id;
+      fireEvent.change(memEditor, { target: { value: "my unsaved draft" } });
+
+      const origMemGet = mock.botMemoryGet.bind(mock);
+      const origProfileGet = mock.botGet.bind(mock);
+      const origList = mock.botList.bind(mock);
+
+      let release!: () => void;
+      const gate = new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      let delayed: Promise<unknown> | undefined;
+
+      if (mode === "list") {
+        vi.spyOn(mock, "botList").mockImplementationOnce(async (include) => {
+          const old = await origList(include);
+          await gate;
+          return old;
+        });
+        act(() => {
+          delayed = store().refreshSummaries();
+        });
+      }
+      if (mode === "profile") {
+        vi.spyOn(mock, "botGet").mockImplementationOnce(async (key) => {
+          const old = await origProfileGet(key);
+          await gate;
+          return old;
+        });
+        act(() => {
+          delayed = store().loadBotDetail(id);
+        });
+      }
+      await act(async () => {
+        await Promise.resolve();
+      });
+
+      const v2 = await mock.botMemorySave({
+        botId: id,
+        expectedRevision: v1.revision,
+        markdown: "external V2",
+      });
+
+      if (mode === "undo") {
+        await act(async () => {
+          await store().refreshSummaries();
+        });
+        expect(store().summaries.find((b) => b.id === id)?.memoryRevision).toBe(
+          v2.revision,
+        );
+        expect(store().memoryStaleByBot[id]).toBe(true);
+        expect(store().memoryConflictByBot[id]).toBe(true);
+        expect(store().memoryConflictServerLoadedByBot[id]).toBe(false);
+
+        const restored = await mock.botMemorySave({
+          botId: id,
+          expectedRevision: v2.revision,
+          markdown: v1.markdown,
+        });
+        expect(restored.revision).toBe(v1.revision);
+      } else {
+        await act(async () => {
+          fireEvent.click(screen.getByRole("button", { name: "重新加载" }));
+        });
+        expect(store().memoryByBot[id]?.revision).toBe(v2.revision);
+        expect(store().memoryConflictServerLoadedByBot[id]).toBe(true);
+      }
+
+      await act(async () => {
+        release();
+        await delayed;
+      });
+
+      const disk = await origMemGet(id);
+      if (mode === "list" || mode === "profile") {
+        // Delayed V1 metadata MUST NOT roll back V2 or trigger false staleness
+        // even before the user clicks Reload again.
+        expect(store().summaries.find((b) => b.id === id)?.memoryRevision).toBe(
+          v2.revision,
+        );
+        expect(store().profilesById[id]?.memoryRevision).toBe(v2.revision);
+        expect(store().memoryStaleByBot[id]).toBe(false);
+        expect(store().memoryConflictServerLoadedByBot[id]).toBe(true);
+      }
+
+      for (let n = 0; n < 3; n++) {
+        const reloadBtn =
+          screen.queryByRole("button", {
+            name: "加载最新版本（保留当前草稿）",
+          }) ?? screen.getAllByRole("button", { name: "重新加载" })[0];
+        await act(async () => {
+          fireEvent.click(reloadBtn);
+        });
+        await waitFor(() => {
+          expect(store().memoryLoadingByBot[id]).toBe(false);
+        });
+      }
+
+      const state = store();
+      expect(memEditor.value).toBe("my unsaved draft");
+      expect(state.memoryStaleByBot[id]).toBe(false);
+      expect(state.memoryConflictByBot[id]).toBe(true);
+      expect(state.memoryConflictServerLoadedByBot[id]).toBe(true);
+      expect(state.summaries.find((b) => b.id === id)?.memoryRevision).toBe(
+        disk.revision,
+      );
+      expect(state.profilesById[id]?.memoryRevision).toBe(disk.revision);
+      expect(state.memoryByBot[id]?.revision).toBe(disk.revision);
+      expect(
+        screen.getByTestId("bot-memory-conflict-server-preview").textContent,
+      ).toContain(disk.markdown);
+      expect(
+        screen.getByRole("button", { name: "采用最新版本替换草稿" }),
+      ).toBeTruthy();
+
+      // Explicit Overwrite succeeds cleanly against the confirmed disk revision.
+      fireEvent.click(
+        screen.getByRole("button", { name: "保留当前草稿并覆盖保存" }),
+      );
+      await waitFor(() => {
+        expect(store().memorySavingByBot[id]).toBe(false);
+        expect(store().memoryConflictByBot[id]).toBe(false);
+      });
+      expect((await origMemGet(id)).markdown).toBe("my unsaved draft");
+    },
+  );
+
+  test("WP-181 P2-20: saveMemory success and conflict resist causally older delayed botList and botGet metadata", async () => {
+    let clock = 1_800_000_000_000;
+    const mock = createMockApi({
+      bots: { now: () => (clock += 1_000), seedDefault: false },
+    });
+    const workspaces = await mock.workspaceList();
+    const providers = await mock.providerList();
+    const bot = await mock.botSave({
+      id: null,
+      expectedRevision: null,
+      name: "SaveMemory Causal Guard Bot",
+      avatar: "bot",
+      purpose: "Prevent delayed metadata from reverting saved/conflicted state",
+      rules: "",
+      workspaceId: "ws-braid",
+      coordinator: { key: "coordinator", provider: "agy" },
+      workers: [],
+      limits: {
+        maxWorkers: 2,
+        maxParallel: 1,
+        timeoutMinutes: 15,
+        dailySteps: 50,
+        dailyTokens: null,
+      },
+      enabled: true,
+      archived: false,
+    });
+
+    await mock.botMemorySave({
+      botId: bot.id,
+      expectedRevision: bot.memoryRevision,
+      markdown: "memory v1",
+    });
+
+    useBotsStore.getState().setApi(mock);
+
+    render(
+      <MountedBotsWorkspace
+        initialBotId={bot.id}
+        workspaces={workspaces}
+        providers={providers}
+        onOpenTask={() => undefined}
+      />,
+    );
+
+    await screen.findByRole("heading", {
+      level: 1,
+      name: "SaveMemory Causal Guard Bot",
+    });
+
+    const memoryTab = screen.getByRole("tab", { name: "记忆" });
+    fireEvent.mouseDown(memoryTab);
+    fireEvent.click(memoryTab);
+    const memEditor = (await screen.findByLabelText(
+      "Markdown 记忆正文",
+    )) as HTMLTextAreaElement;
+    await waitFor(() => {
+      expect(memEditor.value).toBe("memory v1");
+    });
+
+    const store = useBotsStore.getState;
+    const origGetProfile = mock.botGet.bind(mock);
+    const origList = mock.botList.bind(mock);
+    const origMemSave = mock.botMemorySave.bind(mock);
+
+    // Part A: Delayed botGet (carrying V1) resolving AFTER saveMemory saves V2
+    // must NOT roll back profilesById/summaries to V1 or mark memoryStale.
+    let releaseStaleProfileAfterSave!: () => void;
+    const staleProfileAfterSaveGate = new Promise<void>((resolve) => {
+      releaseStaleProfileAfterSave = resolve;
+    });
+    vi.spyOn(mock, "botGet").mockImplementationOnce(async (key) => {
+      const old = await origGetProfile(key);
+      await staleProfileAfterSaveGate;
+      return old;
+    });
+    let delayedProfile!: Promise<unknown>;
+    act(() => {
+      delayedProfile = store().loadBotDetail(bot.id);
+    });
+    await act(async () => {
+      await Promise.resolve();
+    });
+
+    fireEvent.change(memEditor, { target: { value: "saved memory v2" } });
+    fireEvent.click(screen.getByRole("button", { name: "保存记忆" }));
+    await waitFor(() => {
+      expect(store().memorySavingByBot[bot.id]).toBe(false);
+      expect(store().memoryByBot[bot.id]?.markdown).toBe("saved memory v2");
+    });
+    const v2Rev = store().memoryByBot[bot.id]?.revision;
+    expect(v2Rev).toBeTruthy();
+
+    await act(async () => {
+      releaseStaleProfileAfterSave();
+      await delayedProfile;
+    });
+    expect(store().profilesById[bot.id]?.memoryRevision).toBe(v2Rev);
+    expect(
+      store().summaries.find((item) => item.id === bot.id)?.memoryRevision,
+    ).toBe(v2Rev);
+    expect(store().memoryStaleByBot[bot.id]).toBe(false);
+    expect(store().memoryConflictByBot[bot.id]).toBe(false);
+
+    // Part B: Delayed botList & botGet (carrying pre-conflict V2) resolving
+    // AFTER saveMemory hits memoryConflict must NOT clear conflict or revert
+    // metadata, and subsequent fresh Reload cleanly loads V3.
+    fireEvent.change(memEditor, {
+      target: { value: "local draft before conflict" },
+    });
+    let releaseConflictMeta!: () => void;
+    const conflictMetaGate = new Promise<void>((resolve) => {
+      releaseConflictMeta = resolve;
+    });
+    vi.spyOn(mock, "botList").mockImplementationOnce(async (include) => {
+      const old = await origList(include);
+      await conflictMetaGate;
+      return old;
+    });
+    vi.spyOn(mock, "botGet").mockImplementationOnce(async (key) => {
+      const old = await origGetProfile(key);
+      await conflictMetaGate;
+      return old;
+    });
+
+    let delayedListOnConflict!: Promise<unknown>;
+    let delayedProfileOnConflict!: Promise<unknown>;
+    act(() => {
+      delayedListOnConflict = store().refreshSummaries();
+      delayedProfileOnConflict = store().loadBotDetail(bot.id);
+    });
+    await act(async () => {
+      await Promise.resolve();
+    });
+
+    const v3 = await origMemSave({
+      botId: bot.id,
+      expectedRevision: v2Rev as string,
+      markdown: "external v3 during save",
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: "保存记忆" }));
+    await waitFor(() => {
+      expect(store().memorySavingByBot[bot.id]).toBe(false);
+      expect(store().memoryConflictByBot[bot.id]).toBe(true);
+    });
+    expect(store().memoryConflictServerLoadedByBot[bot.id]).toBe(false);
+    expect(memEditor.value).toBe("local draft before conflict");
+
+    await act(async () => {
+      releaseConflictMeta();
+      await Promise.all([delayedListOnConflict, delayedProfileOnConflict]);
+    });
+    expect(store().memoryConflictByBot[bot.id]).toBe(true);
+    expect(store().memoryConflictServerLoadedByBot[bot.id]).toBe(false);
+    expect(
+      screen.queryByRole("button", { name: "采用最新版本替换草稿" }),
+    ).toBeNull();
+
+    // Fresh Reload recovers cleanly to V3 and unlocks Adopt & Overwrite.
+    fireEvent.click(
+      screen.getByRole("button", { name: "加载最新版本（保留当前草稿）" }),
+    );
+    await waitFor(() => {
+      expect(store().memoryByBot[bot.id]?.revision).toBe(v3.revision);
+      expect(store().memoryLoadingByBot[bot.id]).toBe(false);
+    });
+    expect(store().memoryStaleByBot[bot.id]).toBe(false);
+    expect(store().memoryConflictByBot[bot.id]).toBe(true);
+    expect(store().memoryConflictServerLoadedByBot[bot.id]).toBe(true);
+    expect(
+      store().summaries.find((item) => item.id === bot.id)?.memoryRevision,
+    ).toBe(v3.revision);
+    expect(
+      screen.getByRole("button", { name: "采用最新版本替换草稿" }),
+    ).toBeTruthy();
+  });
 });
