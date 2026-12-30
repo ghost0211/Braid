@@ -392,3 +392,48 @@
 - **合并与发版建议**：
   - **合入主干**：WP-172 / WP-173 具备合入条件（由合并者统一处理并更新 `docs/STATUS.md`）。
   - **正式对外发版前**：保持与 §9.6 / §10.6 / §11.6 一致，建议补跑 Windows 真机（重点验证 BUG-07 编译与 NTFS 硬链接/重解析点实测）及真实外部 CLI / 可选 OpenSSH 冒烟后再正式挂签发版。
+
+---
+
+## 13. 复审五轮前端边界修复验证（WP-174～WP-175）
+
+> **范围声明**：本节记录对 Astra 第五轮复审（基线 `c2bd3a1` / 合入主干 `a47d0d7`，覆盖 4 项前端边界缺陷 **P2-09**、**P2-10**、**P2-11**、**P2-12**）在并行完成 WP-174 与 WP-175 修复并零冲突合入本地 `main`（`d1bc18d` + `8c79872`）后的合并全量复验结果，包括合并后全部 6 项 `AUDIT174` 复现用例回放、永久自动化回归固化、Bots Playwright E2E（12/12）与全仓 `pnpm check`。仍严格区分 **(A) Mock 浏览器 E2E 与前端单测（`mockApi` / `pnpm dev:web` / Vitest）**、**(B) 真实 Rust 离线内核 + SQLite `0009` + 真实磁盘 `MEMORY.md` + 临时 Git 仓库集成测试** 与 **(C) 未实测真机范围**。复审复现补丁 `/tmp/braid-review-c2bd3a1/repro.patch` 仅作只读核验后即刻还原，未合入仓库。
+
+### 13.1 第五轮复审修复复验基线与环境
+
+| 项 | 值 |
+|---|---|
+| 修复与验收工作包 | WP-174（`wp/174-run-version-retry-isolation` `d33549c` → `d1bc18d`，修复 P2-09 / P2-10）+ WP-175（`wp/175-memory-async-save-draft-guard` `8592b2f` → `8c79872`，修复 P2-11 / P2-12） |
+| 复审基线与合入 SHA | 复审基线 `c2bd3a1` / 本地 `main` 合入 `d1bc18d` + `8c79872` |
+| 复验日期 | 2026-12-30 |
+| 操作系统与工具链 | Linux `x86_64` · `rustc 1.98.0` / `node v22.23.2` / `pnpm 10.27.0` / `git 2.43.0` |
+| 构建缓存配置 | 主仓库原生 `target/`（`CARGO_PROFILE_DEV_DEBUG=0`、`CARGO_INCREMENTAL=0`、`CARGO_BUILD_JOBS=6`） |
+| 契约版本 | `v1.67`（未发生任何契约或 Rust 代码变更） |
+
+### 13.2 Astra 第五轮复审 4 项前端缺陷逐条复验对照表（P2-09 ～ P2-12）
+
+| 缺陷编号 | 级别 | 归属修复包 | 第五轮复审复现问题（对照 `/tmp/braid-review-c2bd3a1/repro.patch`） | 修复后复验结果 | 永久自动化回归测试名（Vitest） | 合并后复现补丁验证证据 |
+|---|---|---|---|---|---|---|
+| **P2-09** | P2 | WP-174 | 详情请求挂起后触发窗口 `focus` 或 `triggerRefresh()`，`resetDetailRetryState()` 清空在途表但 `runLoadingById` 仍为 `true`，后续委托推进到新版本 `cancelled` 被永久跳过且计时器全停 | **通过**：`stores/bots.ts` 新增 `runLoadingTargetFingerprintById` 并在 `inflightSyncDetails` 记录 `targetFingerprint`，同版本严格去重、版本/指纹推进即取代旧请求并丢弃滞后落定快照；`sync.ts` 的 `resetDetailRetryState()` 保留仍在途版本元数据并将 `isRunDetailInFlight` 升级为指纹感知 | `sync.test.ts` → `WP-174 P2-09 (focus): ...`、`WP-174 P2-09 (refresh): ...`、`WP-174 P2-09/P2-10 edge: ...` | `AUDIT174 ... focus` 与 `refresh` 均通过（日志：`detail calls 2 disk cancelled summary cancelled detail cancelled loading false retry false poll false`） |
+| **P2-10** | P2 | WP-174 | 旧版本重试请求挂起后，新版本首拉遇到瞬态失败；旧重试条目仍占用 `inflightDetailRetryRuns`，导致新版本 60 秒内无法进入退避恢复 | **通过**：`reconcilePerRunRetryEntries()` 在摘要指纹变化或收敛时立即失效旧指纹重试令牌并清理旧拉取条目；`runDetailRetryForRun()` 写回前严格校验令牌，旧挂起重试事后解阻为彻底 no-op | `sync.test.ts` → `WP-174 P2-10: ...`、`WP-174 P2-09/P2-10 edge: ...` | `AUDIT174 ... retry` 与 `control` 均通过（日志：`retry detail calls 4 ... detail cancelled loading false retry false poll false`） |
+| **P2-11** | P2 | WP-175 | 编辑记忆产生未保存草稿、外部修改磁盘为 V2 后点击「清空记忆 → 确认清空」，服务端返回 `memoryConflict`；虽然提示“已保留你的草稿”，编辑器正文却已被清空为 `""` | **通过**：`SaveMemoryOptions` 新增 `clear?: boolean`，彻底解耦提交载荷与编辑草稿；发起前及冲突/异常分支绝不预写或回写 `""`，仅在服务端确认清空成功且在途无新草稿变更后才清空编辑器 | `bots.test.tsx` → `WP-175 P2-11: failed Clear Memory on conflict or error keeps unsaved draft intact, while successful Clear empties editor only after server confirmation` | `AUDIT174 failed clear conflict must keep draft` 通过（日志：`clear failed, conflict, draft "直接保存碰撞本地草稿"`） |
+| **P2-12** | P2 | WP-175 | 保存记忆在途期间切到聊天页点击「带入记忆草稿」，编辑器已显示新增摘录；旧保存请求返回后无条件以 `saved.markdown` 覆盖草稿并清除来源标记导致摘录消失 | **通过**：新增闭包级 `memoryDraftVersion` 追踪在途草稿与延迟摘录变更，保存成功或失败均保留在途新增摘录及未保存/来源标志并推进 `memoryByBot`/`memoryBaseRevisionByBot`；同时递增 `memoryReqSeq` 并复位 `memoryLoadingByBot` 防并发 `loadMemory` 回退 V1 或卡死加载态 | `bots.test.tsx` → `WP-175 P2-12 (save succeeds): ...`、`WP-175 P2-12 (save fails & loadMemory race): ...` | `AUDIT174 save and append excerpt from chat` 通过（日志：`draft while saving` 与 `draft after save` 完全一致） |
+
+### 13.3 合并后全量复验命令与门禁实测数据（本地 `main`）
+
+| # | 验证层级 | 执行命令 | 结果 | 通过 / 失败 / 跳过 | 耗时 / 备注 |
+|---|---|---|---|---|---|
+| 1 | 第五轮复现补丁合并回放（临时注入后自动还原） | `repro.patch` → `vitest run src/features/bots/bots.test.tsx src/features/bot-shell/sync.test.ts -t AUDIT174 --silent=false` | 通过 | `2 文件 6 / 0 / 42` | `1.61s`；全部 6 项 `AUDIT174`（`focus`/`refresh`/`retry`/`control` + `failed clear conflict` + `save and append excerpt`）100% 通过，验证后已自动还原无残留 |
+| 2 | Mock 浏览器 E2E（Chromium） | `BRAID_E2E_PORT=1592 pnpm e2e bots` | 通过 | `12 / 0 / 0` | `3.0m`；0 console errors、0 page errors、临时 `target/e2e-1592` 与历史截图已清理/还原 |
+| 3 | 全仓门禁：`pnpm lint` | `biome ci .` | 通过 | `450` 文件 `0 errors`（1 条既有 `reef-surface.ts:8` warning） | 0 报错 |
+| 4 | 全仓门禁：`pnpm typecheck` | `pnpm -r run typecheck` | 通过 | `@braid/protocol-ts` + `@braid/desktop` (`1.2s`) | 0 错误 |
+| 5 | 全仓门禁：`pnpm test` | `pnpm --filter @braid/desktop test` | 通过 | `97 文件 852 / 0 / 0` | `53.01s`（较 WP-173 的 845 项净增 7 项永久回归：WP-174 4 项 + WP-175 3 项） |
+| 6 | 全仓门禁：`check:types` | `pnpm --filter @braid/protocol-ts check:types` | 通过 | `Protocol TypeScript bindings are up to date.` | Rust ↔ TS 契约 100% 同步 |
+| 7 | 全仓门禁：`cargo fmt` & `cargo clippy` | `cargo fmt --all --check && cargo clippy --workspace --all-targets -- -D warnings` | 通过 | 0 差异 / 0 警告 | 全工作区 target 无告警 |
+| 8 | 全仓门禁：`cargo test --workspace` | `cargo test --workspace` | 通过 | `77 套件 870 / 0 / 26` | 离线核心、Tauri 13 条命令、网关回归零退化；26 项 `#[ignore]` 为真机 CLI/SSH/压测/Shell 用例 |
+| 9 | 全仓门禁：`pnpm build --debug` | `pnpm build --debug` | 通过 | 产物 `target/debug/braid-desktop` | 前端 `1.62s` + Tauri Rust `12.21s`；整体退出码 `0` |
+
+### 13.4 未验证真机范围声明与最终判定
+
+- **未验证真机范围**：与 §12.4 一致，Windows 真机 `GetFileInformationByHandle` 编译与 NTFS 硬链接/重解析点实测、真实已登录外部 CLI Agent、真实远端 OpenSSH 主机、macOS 与真实 Tauri WebView 窗口点测仍属未实测范围，正式挂签发版前须补验。
+- **第五轮复审修复闭环判定**：P2-09 / P2-10（WP-174）与 P2-11 / P2-12（WP-175）已零冲突合入本地 `main`，全部 6 项 `AUDIT174` 复现用例、97 文件 852 项 Vitest、12 项 Bots Playwright E2E 与 Rust 870 项测试全部通过。
