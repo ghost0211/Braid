@@ -7146,4 +7146,467 @@ describe("WP-157 BotsView workspace, workflows, edge states, i18n, and accessibi
     expect(memEditor.value).toBe("external V2 phase2");
     expect(store().memoryConflictByBot[id]).toBe(false);
   });
+
+  test.each([
+    "error",
+    "panel",
+    "remount",
+    "pendingVerify",
+    "pendingFollowUp",
+    "retry",
+    "success",
+    "unchanged",
+  ] as const)(
+    "WP-193 P2-34: failed conflict reload locks stale preview and blocks prior re-verification (%s)",
+    async (mode) => {
+      let clock = 1_800_000_000_000;
+      const mock = createMockApi({
+        bots: { now: () => (clock += 1_000), seedDefault: false },
+      });
+      const workspaces = await mock.workspaceList();
+      const providers = await mock.providerList();
+      const bot = await mock.botSave({
+        id: null,
+        expectedRevision: null,
+        name: "Failed Reload Guard Bot",
+        avatar: "bot",
+        purpose: "Ensure failed reload invalidates stale conflict preview",
+        rules: "",
+        workspaceId: "ws-braid",
+        coordinator: { key: "coordinator", provider: "agy" },
+        workers: [],
+        limits: {
+          maxWorkers: 2,
+          maxParallel: 1,
+          timeoutMinutes: 15,
+          dailySteps: 50,
+          dailyTokens: null,
+        },
+        enabled: true,
+        archived: false,
+      });
+
+      const v1 = await mock.botMemorySave({
+        botId: bot.id,
+        expectedRevision: bot.memoryRevision,
+        markdown: "initial memory v1",
+      });
+
+      useBotsStore.getState().setApi(mock);
+
+      render(
+        <MountedBotsWorkspace
+          initialBotId={bot.id}
+          workspaces={workspaces}
+          providers={providers}
+          onOpenTask={() => undefined}
+        />,
+      );
+
+      await screen.findByRole("heading", {
+        level: 1,
+        name: "Failed Reload Guard Bot",
+      });
+
+      const memoryTab = screen.getByRole("tab", { name: "记忆" });
+      fireEvent.mouseDown(memoryTab);
+      fireEvent.click(memoryTab);
+      const memEditor = (await screen.findByLabelText(
+        "Markdown 记忆正文",
+      )) as HTMLTextAreaElement;
+      await waitFor(() => {
+        expect(memEditor.value).toBe("initial memory v1");
+      });
+
+      const store = useBotsStore.getState;
+      const id = bot.id;
+      fireEvent.change(memEditor, { target: { value: "my unsaved draft" } });
+
+      const withVerify = mode === "pendingVerify" || mode === "pendingFollowUp";
+      let releaseOld!: () => void;
+      let releaseVerify!: () => void;
+      const oldGate = new Promise<void>((resolve) => {
+        releaseOld = resolve;
+      });
+      const verifyGate = new Promise<void>((resolve) => {
+        releaseVerify = resolve;
+      });
+      let old: Promise<unknown> | undefined;
+      let duplicate: Promise<unknown> | undefined;
+      const origGet = mock.botGet.bind(mock);
+      let verified = "";
+
+      if (withVerify) {
+        const origList = mock.botList.bind(mock);
+        vi.spyOn(mock, "botList").mockImplementationOnce(async (include) => {
+          const snapshot = await origList(include);
+          await oldGate;
+          return snapshot;
+        });
+        if (mode === "pendingFollowUp") {
+          vi.spyOn(mock, "botGet").mockImplementationOnce(async (key) => {
+            const snapshot = await origGet(key);
+            await oldGate;
+            return snapshot;
+          });
+        }
+        act(() => {
+          old = store().refreshSummaries();
+          if (mode === "pendingFollowUp") {
+            duplicate = store().loadBotDetail(id);
+          }
+        });
+        await act(async () => {
+          await Promise.resolve();
+        });
+      }
+
+      const v2 = await mock.botMemorySave({
+        botId: id,
+        expectedRevision: v1.revision,
+        markdown: "external V2",
+      });
+      await act(async () => {
+        fireEvent.click(screen.getByRole("button", { name: "重新加载" }));
+      });
+      expect(store().memoryByBot[id]?.revision).toBe(v2.revision);
+      expect(store().memoryConflictByBot[id]).toBe(true);
+      expect(store().memoryConflictServerLoadedByBot[id]).toBe(true);
+      expect(store().memoryStaleByBot[id]).toBe(false);
+
+      if (withVerify) {
+        const spy = vi.spyOn(mock, "botGet");
+        if (mode === "pendingFollowUp") {
+          spy.mockImplementationOnce(async (key) => origGet(key));
+        }
+        spy.mockImplementationOnce(async (key) => {
+          const snapshot = await origGet(key);
+          verified = snapshot.memoryRevision;
+          await verifyGate;
+          return snapshot;
+        });
+        await act(async () => {
+          releaseOld();
+          await old;
+          await duplicate;
+        });
+        expect(verified).toBe(v2.revision);
+        expect(store().memoryConflictServerLoadedByBot[id]).toBe(false);
+      }
+
+      const v3 =
+        mode === "unchanged"
+          ? null
+          : await mock.botMemorySave({
+              botId: id,
+              expectedRevision: v2.revision,
+              markdown: "external V3",
+            });
+
+      const willFailInitialReload = mode !== "success" && mode !== "unchanged";
+      if (willFailInitialReload) {
+        vi.spyOn(mock, "botMemoryGet").mockRejectedValueOnce(
+          new Error("memory unavailable"),
+        );
+      }
+
+      if (mode === "remount") {
+        for (const tabName of ["设置", "记忆"]) {
+          const tab = screen.getByRole("tab", { name: tabName });
+          await act(async () => {
+            fireEvent.mouseDown(tab);
+            fireEvent.click(tab);
+          });
+          expect(tab.getAttribute("aria-selected")).toBe("true");
+        }
+      } else {
+        await act(async () => {
+          fireEvent.click(
+            screen.getByRole("button", {
+              name:
+                mode === "error" ? "重新加载" : "加载最新版本（保留当前草稿）",
+            }),
+          );
+        });
+      }
+
+      if (willFailInitialReload) {
+        expect(store().memoryErrorByBot[id]).toBeTruthy();
+        expect(store().memoryErrorByBot[id]?.message).toContain(
+          "memory unavailable",
+        );
+      }
+
+      if (withVerify) {
+        await act(async () => {
+          releaseVerify();
+          await Promise.resolve();
+        });
+        await act(async () => {
+          await Promise.resolve();
+        });
+      }
+
+      const editor = screen.getByLabelText(
+        "Markdown 记忆正文",
+      ) as HTMLTextAreaElement;
+
+      if (mode === "retry") {
+        // Before retry: preview must already be locked and stale.
+        expect(store().memoryStaleByBot[id]).toBe(true);
+        expect(store().memoryConflictByBot[id]).toBe(true);
+        expect(store().memoryConflictServerLoadedByBot[id]).toBe(false);
+        expect(
+          screen.queryByRole("button", { name: "采用最新版本替换草稿" }),
+        ).toBeNull();
+        expect(
+          screen.queryByRole("button", { name: "保留当前草稿并覆盖保存" }),
+        ).toBeNull();
+
+        await act(async () => {
+          fireEvent.click(screen.getByRole("button", { name: "重新加载" }));
+        });
+      }
+
+      const successful =
+        mode === "retry" || mode === "success" || mode === "unchanged";
+      const state = store();
+      expect(editor.value).toBe("my unsaved draft");
+
+      if (!successful) {
+        expect(state.memoryErrorByBot[id]).toBeTruthy();
+        expect(state.memoryStaleByBot[id]).toBe(true);
+        expect(state.memoryConflictByBot[id]).toBe(true);
+        expect(state.memoryConflictServerLoadedByBot[id]).toBe(false);
+        expect(state.memoryByBot[id]?.revision).toBe(v2.revision);
+        expect(
+          screen.queryByRole("button", { name: "采用最新版本替换草稿" }),
+        ).toBeNull();
+        expect(
+          screen.queryByRole("button", { name: "保留当前草稿并覆盖保存" }),
+        ).toBeNull();
+        expect(
+          screen.queryByTestId("bot-memory-conflict-server-preview"),
+        ).toBeNull();
+
+        // Direct store overwrite must also be blocked with zero botMemorySave IPC calls.
+        const saveSpy = vi.spyOn(mock, "botMemorySave");
+        await expect(
+          store().saveMemory(id, "my unsaved draft", v2.revision, {
+            allowOverwriteConflict: true,
+          }),
+        ).rejects.toMatchObject({ reasonCode: "memoryConflict" });
+        expect(saveSpy).toHaveBeenCalledTimes(0);
+        saveSpy.mockRestore();
+        expect(editor.value).toBe("my unsaved draft");
+        expect(store().memoryConflictByBot[id]).toBe(true);
+        expect(store().memoryConflictServerLoadedByBot[id]).toBe(false);
+        expect(store().memoryStaleByBot[id]).toBe(true);
+
+        // Subsequent manual reload recovers cleanly to V3 and unlocks synchronous Adopt.
+        await act(async () => {
+          fireEvent.click(
+            screen.getByRole("button", {
+              name: "加载最新版本（保留当前草稿）",
+            }),
+          );
+        });
+        expect(store().memoryErrorByBot[id]).toBeNull();
+        expect(store().memoryByBot[id]?.revision).toBe(v3?.revision);
+        expect(store().memoryStaleByBot[id]).toBe(false);
+        expect(store().memoryConflictServerLoadedByBot[id]).toBe(true);
+        const recoveredAdopt = screen.getByRole("button", {
+          name: "采用最新版本替换草稿",
+        });
+        expect(
+          screen.getByRole("button", { name: "保留当前草稿并覆盖保存" }),
+        ).toBeTruthy();
+        fireEvent.click(recoveredAdopt);
+        expect(editor.value).toBe("external V3");
+        expect(store().memoryConflictByBot[id]).toBe(false);
+      } else {
+        expect(state.memoryErrorByBot[id]).toBeNull();
+        expect(state.memoryStaleByBot[id]).toBe(false);
+        expect(state.memoryConflictByBot[id]).toBe(true);
+        expect(state.memoryConflictServerLoadedByBot[id]).toBe(true);
+        const adopt = screen.getByRole("button", {
+          name: "采用最新版本替换草稿",
+        });
+        expect(
+          screen.getByRole("button", { name: "保留当前草稿并覆盖保存" }),
+        ).toBeTruthy();
+        fireEvent.click(adopt);
+        const disk = await mock.botMemoryGet(id);
+        expect(editor.value).toBe(disk.markdown);
+        expect(store().memoryConflictByBot[id]).toBe(false);
+      }
+    },
+  );
+
+  test("WP-193 P2-34 (follow-up suppression): failed reload while depth-0 re-verify saw repeated disagreement suppresses follow-up botGet and keeps preview locked", async () => {
+    let clock = 1_800_000_000_000;
+    const mock = createMockApi({
+      bots: { now: () => (clock += 1_000), seedDefault: false },
+    });
+    const workspaces = await mock.workspaceList();
+    const providers = await mock.providerList();
+    const bot = await mock.botSave({
+      id: null,
+      expectedRevision: null,
+      name: "FollowUp Suppression Bot",
+      avatar: "bot",
+      purpose: "Suppress depth-1 follow-up after failed conflict reload",
+      rules: "",
+      workspaceId: "ws-braid",
+      coordinator: { key: "coordinator", provider: "agy" },
+      workers: [],
+      limits: {
+        maxWorkers: 2,
+        maxParallel: 1,
+        timeoutMinutes: 15,
+        dailySteps: 50,
+        dailyTokens: null,
+      },
+      enabled: true,
+      archived: false,
+    });
+
+    const v1 = await mock.botMemorySave({
+      botId: bot.id,
+      expectedRevision: bot.memoryRevision,
+      markdown: "initial memory v1",
+    });
+
+    useBotsStore.getState().setApi(mock);
+
+    render(
+      <MountedBotsWorkspace
+        initialBotId={bot.id}
+        workspaces={workspaces}
+        providers={providers}
+        onOpenTask={() => undefined}
+      />,
+    );
+
+    await screen.findByRole("heading", {
+      level: 1,
+      name: "FollowUp Suppression Bot",
+    });
+
+    const memoryTab = screen.getByRole("tab", { name: "记忆" });
+    fireEvent.mouseDown(memoryTab);
+    fireEvent.click(memoryTab);
+    const memEditor = (await screen.findByLabelText(
+      "Markdown 记忆正文",
+    )) as HTMLTextAreaElement;
+    await waitFor(() => {
+      expect(memEditor.value).toBe("initial memory v1");
+    });
+
+    const store = useBotsStore.getState;
+    const id = bot.id;
+    fireEvent.change(memEditor, { target: { value: "my unsaved draft" } });
+
+    const origList = mock.botList.bind(mock);
+    const origGet = mock.botGet.bind(mock);
+    let releaseOld!: () => void;
+    let releaseVerify1!: () => void;
+    const oldGate = new Promise<void>((resolve) => {
+      releaseOld = resolve;
+    });
+    const verify1Gate = new Promise<void>((resolve) => {
+      releaseVerify1 = resolve;
+    });
+
+    vi.spyOn(mock, "botList").mockImplementationOnce(async (include) => {
+      const snapshot = await origList(include);
+      await oldGate;
+      return snapshot;
+    });
+    vi.spyOn(mock, "botGet").mockImplementationOnce(async (key) => {
+      const snapshot = await origGet(key);
+      await oldGate;
+      return snapshot;
+    });
+
+    let oldList!: Promise<unknown>;
+    let oldDetail!: Promise<unknown>;
+    act(() => {
+      oldList = store().refreshSummaries();
+      oldDetail = store().loadBotDetail(id);
+    });
+    await act(async () => {
+      await Promise.resolve();
+    });
+
+    const v2 = await mock.botMemorySave({
+      botId: id,
+      expectedRevision: v1.revision,
+      markdown: "external V2",
+    });
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "重新加载" }));
+    });
+    expect(store().memoryByBot[id]?.revision).toBe(v2.revision);
+    expect(store().memoryConflictServerLoadedByBot[id]).toBe(true);
+
+    // Pause depth-0 reverify #1 while duplicate oldDetail marks sawRepeatedDisagreementWhileInFlight = true.
+    let reverifyCalls = 0;
+    const reverifySpy = vi
+      .spyOn(mock, "botGet")
+      .mockImplementation(async (key) => {
+        reverifyCalls += 1;
+        const snapshot = await origGet(key);
+        await verify1Gate;
+        return snapshot;
+      });
+
+    await act(async () => {
+      releaseOld();
+      await oldList;
+      await oldDetail;
+    });
+    expect(reverifyCalls).toBe(1);
+    expect(store().memoryConflictServerLoadedByBot[id]).toBe(false);
+
+    // Disk advances to V3 and user's explicit reload fails before depth-0 reverify #1 resolves.
+    await mock.botMemorySave({
+      botId: id,
+      expectedRevision: v2.revision,
+      markdown: "external V3",
+    });
+    vi.spyOn(mock, "botMemoryGet").mockRejectedValueOnce(
+      new Error("memory unavailable"),
+    );
+    await act(async () => {
+      fireEvent.click(
+        screen.getByRole("button", { name: "加载最新版本（保留当前草稿）" }),
+      );
+    });
+    expect(store().memoryErrorByBot[id]).toBeTruthy();
+    expect(store().memoryStaleByBot[id]).toBe(true);
+    expect(store().memoryConflictServerLoadedByBot[id]).toBe(false);
+
+    // Releasing depth-0 reverify #1 must hit Case A: no follow-up botGet (still 1) and preview stays locked.
+    await act(async () => {
+      releaseVerify1();
+      await Promise.resolve();
+    });
+    await act(async () => {
+      await Promise.resolve();
+    });
+    reverifySpy.mockRestore();
+
+    expect(reverifyCalls).toBe(1);
+    expect(memEditor.value).toBe("my unsaved draft");
+    expect(store().memoryStaleByBot[id]).toBe(true);
+    expect(store().memoryConflictByBot[id]).toBe(true);
+    expect(store().memoryConflictServerLoadedByBot[id]).toBe(false);
+    expect(
+      screen.queryByRole("button", { name: "采用最新版本替换草稿" }),
+    ).toBeNull();
+    expect(
+      screen.queryByRole("button", { name: "保留当前草稿并覆盖保存" }),
+    ).toBeNull();
+  });
 });
