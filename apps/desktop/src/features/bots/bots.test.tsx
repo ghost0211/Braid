@@ -3625,4 +3625,726 @@ describe("WP-157 BotsView workspace, workflows, edge states, i18n, and accessibi
     });
     expect((await origGet(botLoadRace.id)).markdown).toBe(raceDraftWithExcerpt);
   });
+
+  test("WP-177 P2-14: excerpt appended during in-flight Clear Memory stays isolated onto empty cleared disk when clear succeeds, while failed clear still preserves both pre-clear text and excerpt", async () => {
+    let clock = 1_800_000_000_000;
+    const mock = createMockApi({
+      bots: { now: () => (clock += 1_000), seedDefault: false },
+    });
+    const workspaces = await mock.workspaceList();
+    const providers = await mock.providerList();
+
+    const botSuccess = await mock.botSave({
+      id: null,
+      expectedRevision: null,
+      name: "Bot Clear Success",
+      avatar: "bot",
+      purpose: "Isolate excerpts appended while Clear Memory is in flight",
+      rules: "Rule A",
+      workspaceId: "ws-braid",
+      coordinator: { key: "coordinator", provider: "agy" },
+      workers: [{ key: "reviewer", provider: "codex" }],
+      limits: {
+        maxWorkers: 3,
+        maxParallel: 2,
+        timeoutMinutes: 30,
+        dailySteps: 20,
+        dailyTokens: null,
+      },
+      enabled: true,
+      archived: false,
+    });
+    const botFail = await mock.botSave({
+      id: null,
+      expectedRevision: null,
+      name: "Bot Clear Fail",
+      avatar: "bot",
+      purpose: "Keep original draft + excerpt when in-flight Clear fails",
+      rules: "Rule B",
+      workspaceId: "ws-braid",
+      coordinator: { key: "coordinator", provider: "agy" },
+      workers: [{ key: "reviewer", provider: "codex" }],
+      limits: {
+        maxWorkers: 3,
+        maxParallel: 2,
+        timeoutMinutes: 30,
+        dailySteps: 20,
+        dailyTokens: null,
+      },
+      enabled: true,
+      archived: false,
+    });
+    const botUnloaded = await mock.botSave({
+      id: null,
+      expectedRevision: null,
+      name: "Bot Clear Unloaded",
+      avatar: "bot",
+      purpose: "Verify !loaded clear path avoids duplicating appended excerpt",
+      rules: "",
+      workspaceId: "ws-braid",
+      coordinator: { key: "coordinator", provider: "agy" },
+      workers: [],
+      limits: {
+        maxWorkers: 2,
+        maxParallel: 1,
+        timeoutMinutes: 15,
+        dailySteps: 10,
+        dailyTokens: null,
+      },
+      enabled: true,
+      archived: false,
+    });
+
+    await mock.botMemorySave({
+      botId: botSuccess.id,
+      expectedRevision: botSuccess.memoryRevision,
+      markdown: "OLD_MEMORY_SUCCESS",
+    });
+    await mock.botMemorySave({
+      botId: botFail.id,
+      expectedRevision: botFail.memoryRevision,
+      markdown: "OLD_MEMORY_FAIL",
+    });
+    const v1Unloaded = await mock.botMemorySave({
+      botId: botUnloaded.id,
+      expectedRevision: botUnloaded.memoryRevision,
+      markdown: "OLD_MEMORY_UNLOADED",
+    });
+
+    const origSave = mock.botMemorySave.bind(mock);
+    const origGet = mock.botMemoryGet.bind(mock);
+    const saveSpy = vi.spyOn(mock, "botMemorySave");
+    useBotsStore.getState().setApi(mock);
+
+    // Part 1: Clear succeeds after user closes clear dialog with Esc and brings
+    // an excerpt from Chat -> disk is "", editor drops OLD_MEMORY_SUCCESS and
+    // retains ONLY the new excerpt, and subsequent Save persists only the excerpt.
+    render(
+      <MountedBotsWorkspace
+        initialBotId={botSuccess.id}
+        workspaces={workspaces}
+        providers={providers}
+        onOpenTask={() => undefined}
+      />,
+    );
+
+    await screen.findByRole("heading", {
+      level: 1,
+      name: "Bot Clear Success",
+    });
+    fireEvent.change(screen.getByLabelText("委托目标"), {
+      target: { value: "Excerpt while clearing" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "发起委托" }));
+    await screen.findByRole("button", { name: "带入记忆草稿" });
+
+    const memoryTab = screen.getByRole("tab", { name: "记忆" });
+    fireEvent.mouseDown(memoryTab);
+    fireEvent.click(memoryTab);
+    const editor = (await screen.findByLabelText(
+      "Markdown 记忆正文",
+    )) as HTMLTextAreaElement;
+    await waitFor(() => {
+      expect(useBotsStore.getState().memoryLoadingByBot[botSuccess.id]).toBe(
+        false,
+      );
+    });
+    expect(editor.value).toBe("OLD_MEMORY_SUCCESS");
+
+    let releaseClearSuccess!: () => void;
+    const clearSuccessGate = new Promise<void>((resolve) => {
+      releaseClearSuccess = resolve;
+    });
+    saveSpy.mockImplementationOnce(async (req) => {
+      await clearSuccessGate;
+      return origSave(req);
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: "清空记忆" }));
+    const dialog = await screen.findByRole("dialog");
+    fireEvent.click(within(dialog).getByRole("button", { name: "确认清空" }));
+    await waitFor(() => {
+      expect(useBotsStore.getState().memorySavingByBot[botSuccess.id]).toBe(
+        true,
+      );
+    });
+
+    fireEvent.keyDown(document, { key: "Escape", code: "Escape" });
+    await waitFor(() => {
+      expect(screen.queryByRole("dialog")).toBeNull();
+    });
+
+    const chatTab = screen.getByRole("tab", { name: "聊天" });
+    fireEvent.mouseDown(chatTab);
+    fireEvent.click(chatTab);
+    fireEvent.click(
+      await screen.findByRole("button", { name: "带入记忆草稿" }),
+    );
+    const editorAfterReturn = (await screen.findByLabelText(
+      "Markdown 记忆正文",
+    )) as HTMLTextAreaElement;
+    await waitFor(() => {
+      expect(useBotsStore.getState().memoryLoadingByBot[botSuccess.id]).toBe(
+        false,
+      );
+      expect(editorAfterReturn.value).toContain("Bot Clear Success");
+    });
+
+    releaseClearSuccess();
+    await waitFor(() => {
+      expect(useBotsStore.getState().memorySavingByBot[botSuccess.id]).toBe(
+        false,
+      );
+    });
+    expect((await origGet(botSuccess.id)).markdown).toBe("");
+    expect(editorAfterReturn.value).toContain("Bot Clear Success");
+    expect(editorAfterReturn.value).not.toContain("OLD_MEMORY_SUCCESS");
+    expect(
+      useBotsStore.getState().memoryDraftFromResultByBot[botSuccess.id],
+    ).toBe(true);
+
+    fireEvent.click(screen.getByRole("button", { name: "保存记忆" }));
+    await waitFor(() => {
+      expect(useBotsStore.getState().memorySavingByBot[botSuccess.id]).toBe(
+        false,
+      );
+    });
+    const persisted = await origGet(botSuccess.id);
+    expect(persisted.markdown).toContain("Bot Clear Success");
+    expect(persisted.markdown).not.toContain("OLD_MEMORY_SUCCESS");
+    expect(
+      useBotsStore.getState().memoryDraftFromResultByBot[botSuccess.id],
+    ).toBe(false);
+
+    // Part 2: Clear fails (rejects) while excerpt was appended -> BOTH pre-clear
+    // OLD_MEMORY_FAIL AND the appended excerpt remain intact (preserving P2-11).
+    fireEvent.click(screen.getByRole("button", { name: /Bot Clear Fail/ }));
+    await screen.findByRole("heading", { level: 1, name: "Bot Clear Fail" });
+
+    const chatTab2 = screen.getByRole("tab", { name: "聊天" });
+    fireEvent.mouseDown(chatTab2);
+    fireEvent.click(chatTab2);
+    fireEvent.change(await screen.findByLabelText("委托目标"), {
+      target: { value: "Excerpt while clear fails" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "发起委托" }));
+    await screen.findByRole("button", { name: "带入记忆草稿" });
+
+    const memoryTab2 = screen.getByRole("tab", { name: "记忆" });
+    fireEvent.mouseDown(memoryTab2);
+    fireEvent.click(memoryTab2);
+    const failEditor = (await screen.findByLabelText(
+      "Markdown 记忆正文",
+    )) as HTMLTextAreaElement;
+    await waitFor(() => {
+      expect(useBotsStore.getState().memoryLoadingByBot[botFail.id]).toBe(
+        false,
+      );
+    });
+    expect(failEditor.value).toBe("OLD_MEMORY_FAIL");
+
+    let releaseClearFail!: () => void;
+    const clearFailGate = new Promise<void>((resolve) => {
+      releaseClearFail = resolve;
+    });
+    saveSpy.mockImplementationOnce(async () => {
+      await clearFailGate;
+      throw new Error("clear failed on disk");
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: "清空记忆" }));
+    const failDialog = await screen.findByRole("dialog");
+    fireEvent.click(
+      within(failDialog).getByRole("button", { name: "确认清空" }),
+    );
+    await waitFor(() => {
+      expect(useBotsStore.getState().memorySavingByBot[botFail.id]).toBe(true);
+    });
+    fireEvent.keyDown(document, { key: "Escape", code: "Escape" });
+    await waitFor(() => {
+      expect(screen.queryByRole("dialog")).toBeNull();
+    });
+
+    const chatTab3 = screen.getByRole("tab", { name: "聊天" });
+    fireEvent.mouseDown(chatTab3);
+    fireEvent.click(chatTab3);
+    fireEvent.click(
+      await screen.findByRole("button", { name: "带入记忆草稿" }),
+    );
+    const failEditorAfter = (await screen.findByLabelText(
+      "Markdown 记忆正文",
+    )) as HTMLTextAreaElement;
+    await waitFor(() => {
+      expect(useBotsStore.getState().memoryLoadingByBot[botFail.id]).toBe(
+        false,
+      );
+      expect(failEditorAfter.value).toContain("Bot Clear Fail");
+    });
+
+    releaseClearFail();
+    await waitFor(() => {
+      expect(useBotsStore.getState().memorySavingByBot[botFail.id]).toBe(false);
+    });
+    expect(failEditorAfter.value).toContain("OLD_MEMORY_FAIL");
+    expect(failEditorAfter.value).toContain("Bot Clear Fail");
+    expect(useBotsStore.getState().memoryDraftFromResultByBot[botFail.id]).toBe(
+      true,
+    );
+    expect(
+      useBotsStore.getState().memoryErrorByBot[botFail.id]?.message,
+    ).toContain("clear failed on disk");
+
+    // Part 3: Store-level !loaded clear path appends excerpt once without duplication.
+    let releaseUnloadedClear!: () => void;
+    const unloadedClearGate = new Promise<void>((resolve) => {
+      releaseUnloadedClear = resolve;
+    });
+    saveSpy.mockImplementationOnce(async (req) => {
+      await unloadedClearGate;
+      return origSave(req);
+    });
+
+    const unloadedClearPromise = useBotsStore
+      .getState()
+      .saveMemory(botUnloaded.id, "", v1Unloaded.revision, { clear: true });
+    useBotsStore
+      .getState()
+      .appendToMemoryDraft(botUnloaded.id, "SINGLE_UNLOADED_EXCERPT");
+    releaseUnloadedClear();
+    await unloadedClearPromise;
+
+    expect(useBotsStore.getState().memoryDraftByBot[botUnloaded.id]).toBe(
+      "SINGLE_UNLOADED_EXCERPT\n",
+    );
+    expect(
+      useBotsStore.getState().memoryDraftFromResultByBot[botUnloaded.id],
+    ).toBe(true);
+  });
+
+  test("WP-177 P2-15: stale in-flight loadMemory resolving after saveMemory conflict or error is ignored without marking stale V1 as conflict preview or clearing the save error", async () => {
+    let clock = 1_800_000_000_000;
+    const mock = createMockApi({
+      bots: { now: () => (clock += 1_000), seedDefault: false },
+    });
+    const workspaces = await mock.workspaceList();
+    const providers = await mock.providerList();
+
+    const botConflict = await mock.botSave({
+      id: null,
+      expectedRevision: null,
+      name: "Bot Conflict Read Race",
+      avatar: "bot",
+      purpose: "Invalidate stale V1 loadMemory after saveMemory conflict",
+      rules: "",
+      workspaceId: "ws-braid",
+      coordinator: { key: "coordinator", provider: "agy" },
+      workers: [{ key: "reviewer", provider: "codex" }],
+      limits: {
+        maxWorkers: 3,
+        maxParallel: 2,
+        timeoutMinutes: 30,
+        dailySteps: 20,
+        dailyTokens: null,
+      },
+      enabled: true,
+      archived: false,
+    });
+    const botFailure = await mock.botSave({
+      id: null,
+      expectedRevision: null,
+      name: "Bot Failure Read Race",
+      avatar: "bot",
+      purpose: "Invalidate stale V1 loadMemory after saveMemory error",
+      rules: "",
+      workspaceId: "ws-braid",
+      coordinator: { key: "coordinator", provider: "agy" },
+      workers: [{ key: "reviewer", provider: "codex" }],
+      limits: {
+        maxWorkers: 3,
+        maxParallel: 2,
+        timeoutMinutes: 30,
+        dailySteps: 20,
+        dailyTokens: null,
+      },
+      enabled: true,
+      archived: false,
+    });
+
+    const v1Conflict = await mock.botMemorySave({
+      botId: botConflict.id,
+      expectedRevision: botConflict.memoryRevision,
+      markdown: "STALE_V1_CONFLICT",
+    });
+    await mock.botMemorySave({
+      botId: botFailure.id,
+      expectedRevision: botFailure.memoryRevision,
+      markdown: "STALE_V1_FAILURE",
+    });
+
+    const origSave = mock.botMemorySave.bind(mock);
+    const origGet = mock.botMemoryGet.bind(mock);
+    const saveSpy = vi.spyOn(mock, "botMemorySave");
+    const getSpy = vi.spyOn(mock, "botMemoryGet");
+    useBotsStore.getState().setApi(mock);
+
+    // Part 1: Conflict mode — stale V1 loadMemory resolving after memoryConflict
+    // must NOT unlock Adopt with V1; explicit Reload fetches real EXTERNAL_V2.
+    render(
+      <MountedBotsWorkspace
+        initialBotId={botConflict.id}
+        workspaces={workspaces}
+        providers={providers}
+        onOpenTask={() => undefined}
+      />,
+    );
+
+    await screen.findByRole("heading", {
+      level: 1,
+      name: "Bot Conflict Read Race",
+    });
+    fireEvent.change(screen.getByLabelText("委托目标"), {
+      target: { value: "Conflict race excerpt" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "发起委托" }));
+    await screen.findByRole("button", { name: "带入记忆草稿" });
+
+    const memoryTab = screen.getByRole("tab", { name: "记忆" });
+    fireEvent.mouseDown(memoryTab);
+    fireEvent.click(memoryTab);
+    const conflictEditor = (await screen.findByLabelText(
+      "Markdown 记忆正文",
+    )) as HTMLTextAreaElement;
+    await waitFor(() => {
+      expect(useBotsStore.getState().memoryLoadingByBot[botConflict.id]).toBe(
+        false,
+      );
+    });
+
+    let releaseConflictSave!: () => void;
+    const conflictSaveGate = new Promise<void>((resolve) => {
+      releaseConflictSave = resolve;
+    });
+    saveSpy.mockImplementationOnce(async (req) => {
+      await conflictSaveGate;
+      return origSave(req);
+    });
+
+    fireEvent.change(conflictEditor, { target: { value: "my local changes" } });
+    fireEvent.click(screen.getByRole("button", { name: "保存记忆" }));
+    await waitFor(() => {
+      expect(useBotsStore.getState().memorySavingByBot[botConflict.id]).toBe(
+        true,
+      );
+    });
+
+    const chatTab = screen.getByRole("tab", { name: "聊天" });
+    fireEvent.mouseDown(chatTab);
+    fireEvent.click(chatTab);
+
+    let releaseStaleConflictRead!: () => void;
+    const staleConflictReadGate = new Promise<void>((resolve) => {
+      releaseStaleConflictRead = resolve;
+    });
+    getSpy.mockImplementationOnce(async (id) => {
+      const old = await origGet(id);
+      await staleConflictReadGate;
+      return old;
+    });
+
+    fireEvent.click(
+      await screen.findByRole("button", { name: "带入记忆草稿" }),
+    );
+    const conflictEditorAfter = (await screen.findByLabelText(
+      "Markdown 记忆正文",
+    )) as HTMLTextAreaElement;
+    await waitFor(() => {
+      expect(conflictEditorAfter.value).toContain("Bot Conflict Read Race");
+    });
+
+    await origSave({
+      botId: botConflict.id,
+      expectedRevision: v1Conflict.revision,
+      markdown: "EXTERNAL_V2",
+    });
+    releaseConflictSave();
+
+    await screen.findByTestId("bot-memory-conflict-panel");
+    expect(useBotsStore.getState().memoryLoadingByBot[botConflict.id]).toBe(
+      false,
+    );
+    expect(
+      useBotsStore.getState().memoryConflictServerLoadedByBot[botConflict.id],
+    ).toBe(false);
+
+    // Late stale V1 read resolves -> must be completely ignored!
+    releaseStaleConflictRead();
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(useBotsStore.getState().memoryLoadingByBot[botConflict.id]).toBe(
+      false,
+    );
+    expect(
+      useBotsStore.getState().memoryConflictServerLoadedByBot[botConflict.id],
+    ).toBe(false);
+    expect(
+      screen.queryByRole("button", { name: "采用最新版本替换草稿" }),
+    ).toBeNull();
+    expect(conflictEditorAfter.value).toContain("my local changes");
+    expect(conflictEditorAfter.value).toContain("Bot Conflict Read Race");
+
+    // Fresh Reload fetches real EXTERNAL_V2 and unlocks Adopt/Overwrite safely.
+    fireEvent.click(
+      screen.getByRole("button", { name: "加载最新版本（保留当前草稿）" }),
+    );
+    const serverPreview = await screen.findByTestId(
+      "bot-memory-conflict-server-preview",
+    );
+    expect(serverPreview.textContent).toContain("EXTERNAL_V2");
+    expect(
+      useBotsStore.getState().memoryConflictServerLoadedByBot[botConflict.id],
+    ).toBe(true);
+    fireEvent.click(
+      screen.getByRole("button", { name: "采用最新版本替换草稿" }),
+    );
+    expect(conflictEditorAfter.value).toBe("EXTERNAL_V2");
+
+    // Part 2: Ordinary save failure — stale V1 loadMemory resolving after save
+    // rejects must NOT clear the "save failed" error banner or stick loading.
+    fireEvent.click(
+      screen.getByRole("button", { name: /Bot Failure Read Race/ }),
+    );
+    await screen.findByRole("heading", {
+      level: 1,
+      name: "Bot Failure Read Race",
+    });
+
+    const chatTab2 = screen.getByRole("tab", { name: "聊天" });
+    fireEvent.mouseDown(chatTab2);
+    fireEvent.click(chatTab2);
+    fireEvent.change(await screen.findByLabelText("委托目标"), {
+      target: { value: "Failure race excerpt" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "发起委托" }));
+    await screen.findByRole("button", { name: "带入记忆草稿" });
+
+    const memoryTab2 = screen.getByRole("tab", { name: "记忆" });
+    fireEvent.mouseDown(memoryTab2);
+    fireEvent.click(memoryTab2);
+    const failureEditor = (await screen.findByLabelText(
+      "Markdown 记忆正文",
+    )) as HTMLTextAreaElement;
+    await waitFor(() => {
+      expect(useBotsStore.getState().memoryLoadingByBot[botFailure.id]).toBe(
+        false,
+      );
+    });
+
+    let releaseFailureSave!: () => void;
+    const failureSaveGate = new Promise<void>((resolve) => {
+      releaseFailureSave = resolve;
+    });
+    saveSpy.mockImplementationOnce(async () => {
+      await failureSaveGate;
+      throw new Error("save failed");
+    });
+
+    fireEvent.change(failureEditor, { target: { value: "draft to fail" } });
+    fireEvent.click(screen.getByRole("button", { name: "保存记忆" }));
+    await waitFor(() => {
+      expect(useBotsStore.getState().memorySavingByBot[botFailure.id]).toBe(
+        true,
+      );
+    });
+
+    const chatTab3 = screen.getByRole("tab", { name: "聊天" });
+    fireEvent.mouseDown(chatTab3);
+    fireEvent.click(chatTab3);
+
+    let releaseStaleFailureRead!: () => void;
+    const staleFailureReadGate = new Promise<void>((resolve) => {
+      releaseStaleFailureRead = resolve;
+    });
+    getSpy.mockImplementationOnce(async (id) => {
+      const old = await origGet(id);
+      await staleFailureReadGate;
+      return old;
+    });
+
+    fireEvent.click(
+      await screen.findByRole("button", { name: "带入记忆草稿" }),
+    );
+    const failureEditorAfter = (await screen.findByLabelText(
+      "Markdown 记忆正文",
+    )) as HTMLTextAreaElement;
+    await waitFor(() => {
+      expect(failureEditorAfter.value).toContain("Bot Failure Read Race");
+    });
+
+    releaseFailureSave();
+    await waitFor(() => {
+      expect(
+        useBotsStore.getState().memoryErrorByBot[botFailure.id]?.message,
+      ).toContain("save failed");
+    });
+    expect(useBotsStore.getState().memoryLoadingByBot[botFailure.id]).toBe(
+      false,
+    );
+
+    // Late stale V1 read resolves -> must NOT wipe out the save error!
+    releaseStaleFailureRead();
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(useBotsStore.getState().memoryLoadingByBot[botFailure.id]).toBe(
+      false,
+    );
+    expect(
+      useBotsStore.getState().memoryErrorByBot[botFailure.id]?.message ?? "",
+    ).toContain("save failed");
+    expect(failureEditorAfter.value).toContain("draft to fail");
+    expect(failureEditorAfter.value).toContain("Bot Failure Read Race");
+  });
+
+  test("WP-177 P3-02: manually reverting an appended excerpt back to baseline clears memoryDraftFromResultByBot and reloads external V2 cleanly without false conflict", async () => {
+    let clock = 1_800_000_000_000;
+    const mock = createMockApi({
+      bots: { now: () => (clock += 1_000), seedDefault: false },
+    });
+    const workspaces = await mock.workspaceList();
+    const providers = await mock.providerList();
+
+    const bot = await mock.botSave({
+      id: null,
+      expectedRevision: null,
+      name: "Bot Revert Hygiene",
+      avatar: "bot",
+      purpose: "Clear stale fromResult flag when reverted to exact baseline",
+      rules: "",
+      workspaceId: "ws-braid",
+      coordinator: { key: "coordinator", provider: "agy" },
+      workers: [{ key: "reviewer", provider: "codex" }],
+      limits: {
+        maxWorkers: 3,
+        maxParallel: 2,
+        timeoutMinutes: 30,
+        dailySteps: 20,
+        dailyTokens: null,
+      },
+      enabled: true,
+      archived: false,
+    });
+
+    const v1 = await mock.botMemorySave({
+      botId: bot.id,
+      expectedRevision: bot.memoryRevision,
+      markdown: "OLD_MEMORY_V1",
+    });
+    const origSave = mock.botMemorySave.bind(mock);
+    useBotsStore.getState().setApi(mock);
+
+    render(
+      <MountedBotsWorkspace
+        initialBotId={bot.id}
+        workspaces={workspaces}
+        providers={providers}
+        onOpenTask={() => undefined}
+      />,
+    );
+
+    await screen.findByRole("heading", {
+      level: 1,
+      name: "Bot Revert Hygiene",
+    });
+    fireEvent.change(screen.getByLabelText("委托目标"), {
+      target: { value: "Excerpt to revert" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "发起委托" }));
+    await screen.findByRole("button", { name: "带入记忆草稿" });
+
+    // Open Memory tab (V1), switch to Chat, bring excerpt, return to Memory.
+    const memoryTab = screen.getByRole("tab", { name: "记忆" });
+    fireEvent.mouseDown(memoryTab);
+    fireEvent.click(memoryTab);
+    await screen.findByLabelText("Markdown 记忆正文");
+    await waitFor(() => {
+      expect(useBotsStore.getState().memoryLoadingByBot[bot.id]).toBe(false);
+    });
+
+    const chatTab = screen.getByRole("tab", { name: "聊天" });
+    fireEvent.mouseDown(chatTab);
+    fireEvent.click(chatTab);
+    fireEvent.click(
+      await screen.findByRole("button", { name: "带入记忆草稿" }),
+    );
+    const editor = (await screen.findByLabelText(
+      "Markdown 记忆正文",
+    )) as HTMLTextAreaElement;
+    await waitFor(() => {
+      expect(useBotsStore.getState().memoryLoadingByBot[bot.id]).toBe(false);
+      expect(editor.value).toContain("Bot Revert Hygiene");
+    });
+    expect(useBotsStore.getState().memoryDraftFromResultByBot[bot.id]).toBe(
+      true,
+    );
+
+    // Manually delete the excerpt so editor matches V1 exactly -> fromResult
+    // clears immediately and Save button disables.
+    fireEvent.change(editor, { target: { value: v1.markdown } });
+    expect(useBotsStore.getState().memoryDraftFromResultByBot[bot.id]).toBe(
+      false,
+    );
+    expect(
+      (screen.getByRole("button", { name: "保存记忆" }) as HTMLButtonElement)
+        .disabled,
+    ).toBe(true);
+
+    // External update lands V2 -> Reload smoothly adopts V2 with zero conflict.
+    const v2 = await origSave({
+      botId: bot.id,
+      expectedRevision: v1.revision,
+      markdown: "EXTERNAL_V2",
+    });
+    fireEvent.click(screen.getByRole("button", { name: "重新加载" }));
+    await waitFor(() => {
+      expect(useBotsStore.getState().memoryByBot[bot.id]?.markdown).toBe(
+        "EXTERNAL_V2",
+      );
+    });
+    expect(editor.value).toBe("EXTERNAL_V2");
+    expect(useBotsStore.getState().memoryConflictByBot[bot.id]).toBe(false);
+    expect(screen.queryByTestId("bot-memory-conflict-panel")).toBeNull();
+    expect(useBotsStore.getState().memoryDraftFromResultByBot[bot.id]).toBe(
+      false,
+    );
+
+    // Defense-in-depth: even if memoryDraftFromResultByBot is stale true while
+    // draft === prevMemory.markdown, loadMemory still avoids a false conflict!
+    useBotsStore.setState((state) => ({
+      memoryDraftFromResultByBot: {
+        ...state.memoryDraftFromResultByBot,
+        [bot.id]: true,
+      },
+    }));
+    await origSave({
+      botId: bot.id,
+      expectedRevision: v2.revision,
+      markdown: "EXTERNAL_V3",
+    });
+    await act(async () => {
+      await useBotsStore.getState().loadMemory(bot.id, { preserveDraft: true });
+    });
+    expect(useBotsStore.getState().memoryByBot[bot.id]?.markdown).toBe(
+      "EXTERNAL_V3",
+    );
+    expect(useBotsStore.getState().memoryDraftByBot[bot.id]).toBe(
+      "EXTERNAL_V3",
+    );
+    expect(useBotsStore.getState().memoryConflictByBot[bot.id]).toBe(false);
+    expect(useBotsStore.getState().memoryDraftFromResultByBot[bot.id]).toBe(
+      false,
+    );
+  });
 });
