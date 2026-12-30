@@ -1471,11 +1471,80 @@ export const useBotsStore = create<BotsState>((set, get) => {
           return null;
         }
 
+        const pickFresherSummary = (
+          base: BotRunSummary,
+          candidate: BotRunSummary | undefined,
+        ): BotRunSummary => {
+          if (!candidate || candidate.id !== base.id) return base;
+          if (candidate.revision !== base.revision) {
+            return candidate.revision > base.revision ? candidate : base;
+          }
+          if (candidate.updatedAt !== base.updatedAt) {
+            return candidate.updatedAt > base.updatedAt ? candidate : base;
+          }
+          if (
+            isBotRunActiveStatus(base.status) &&
+            !isBotRunActiveStatus(candidate.status)
+          ) {
+            return candidate;
+          }
+          if (
+            !isBotRunActiveStatus(base.status) &&
+            isBotRunActiveStatus(candidate.status)
+          ) {
+            return base;
+          }
+          if (base.acceptedAt == null && candidate.acceptedAt != null) {
+            return candidate;
+          }
+          if (base.acceptedAt != null && candidate.acceptedAt == null) {
+            return base;
+          }
+          if (candidate.completedStepCount !== base.completedStepCount) {
+            return candidate.completedStepCount > base.completedStepCount
+              ? candidate
+              : base;
+          }
+          if (candidate.stepCount !== base.stepCount) {
+            return candidate.stepCount > base.stepCount ? candidate : base;
+          }
+          return base;
+        };
+
+        let reconciledPageItems = page.items;
         set((state) => {
           const current = state.runsPagesByBot[botId];
+          const currentById = new Map<BotRunId, BotRunSummary>();
+          for (const item of current?.items ?? []) {
+            currentById.set(item.id, item);
+          }
+          const summaryCurrentRun = state.summaries.find(
+            (item) => item.id === botId,
+          )?.currentRun;
+
+          reconciledPageItems = page.items.map((incoming) => {
+            let freshest = incoming;
+            freshest = pickFresherSummary(
+              freshest,
+              currentById.get(incoming.id),
+            );
+            freshest = pickFresherSummary(
+              freshest,
+              summaryCurrentRun ?? undefined,
+            );
+            const cachedRun = state.runsById[incoming.id];
+            if (cachedRun) {
+              freshest = pickFresherSummary(
+                freshest,
+                buildRunSummaryFromRun(cachedRun),
+              );
+            }
+            return freshest;
+          });
+
           const mergedItems = reset
-            ? sortRunSummariesDesc(page.items)
-            : mergeRunSummaryList(current?.items ?? [], page.items);
+            ? sortRunSummariesDesc(reconciledPageItems)
+            : mergeRunSummaryList(current?.items ?? [], reconciledPageItems);
           const nextPage: BotRunPageState = {
             items: mergedItems,
             nextCursor: page.nextCursor ?? null,
@@ -1499,7 +1568,10 @@ export const useBotsStore = create<BotsState>((set, get) => {
           };
         });
 
-        return page;
+        return {
+          ...page,
+          items: reconciledPageItems,
+        };
       } catch (error) {
         if (epoch === storeEpoch && runsListReqSeq.get(botId) === seq) {
           set((state) => {
@@ -1531,183 +1603,277 @@ export const useBotsStore = create<BotsState>((set, get) => {
     },
 
     loadRunDetail: (runId, options) => {
-      const epoch = storeEpoch;
-      const seq = (runDetailReqSeq.get(runId) ?? 0) + 1;
-      runDetailReqSeq.set(runId, seq);
-      const isBackground = Boolean(options?.background);
-      const targetFingerprint =
-        options?.targetFingerprint ?? selectRunSummaryFingerprint(get(), runId);
-      if (!isBackground) {
-        inflightSyncDetails.delete(runId);
-      }
+      const evaluateIncomingRunDetail = (
+        state: BotsState,
+        targetRunId: BotRunId,
+        run: BotRun,
+      ) => {
+        const cachedRun = state.runsById[targetRunId];
+        const botSummary = state.summaries.find(
+          (item) => item.id === run.botId,
+        );
+        const knownSummaries: BotRunSummary[] = [];
+        if (botSummary?.currentRun?.id === targetRunId) {
+          knownSummaries.push(botSummary.currentRun);
+        }
+        const summaryFromPage = state.runsPagesByBot[run.botId]?.items.find(
+          (item) => item.id === targetRunId,
+        );
+        if (summaryFromPage) {
+          knownSummaries.push(summaryFromPage);
+        }
+        const maxKnownRevision = knownSummaries.reduce(
+          (max, item) => Math.max(max, item.revision),
+          -Infinity,
+        );
+        const latestKnownUpdatedAt = knownSummaries.reduce(
+          (max, item) =>
+            item.revision === maxKnownRevision
+              ? Math.max(max, item.updatedAt)
+              : max,
+          -Infinity,
+        );
+        const authoritativeSummaries = knownSummaries.filter(
+          (item) =>
+            item.revision === maxKnownRevision &&
+            item.updatedAt === latestKnownUpdatedAt,
+        );
+        const exitedCurrentRun = Boolean(
+          botSummary &&
+            (botSummary.currentRun
+              ? botSummary.currentRun.id !== targetRunId &&
+                (Boolean(cachedRun) ||
+                  isBotRunActiveStatus(botSummary.currentRun.status) ||
+                  botSummary.currentRun.createdAt > run.createdAt)
+              : Boolean(cachedRun && isBotRunActiveStatus(cachedRun.status))),
+        );
+        const incomingSummary = buildRunSummaryFromRun(run);
+        const fresherThanCache =
+          !cachedRun ||
+          run.revision > cachedRun.revision ||
+          (run.revision === cachedRun.revision &&
+            isRunSummaryFresher(
+              buildRunSummaryFromRun(cachedRun),
+              incomingSummary,
+            ));
+        const satisfiesSummary =
+          (!exitedCurrentRun || !isBotRunActiveStatus(run.status)) &&
+          authoritativeSummaries.every(
+            (summary) =>
+              run.revision > summary.revision ||
+              (run.revision === summary.revision &&
+                !isRunSummaryFresher(incomingSummary, summary)),
+          );
+        return {
+          authoritativeSummaries,
+          fresherThanCache,
+          satisfiesSummary,
+        };
+      };
 
-      set((state) => {
-        if (isBackground) {
+      const runFetch = (
+        fetchRunId: BotRunId,
+        fetchOptions:
+          | {
+              background?: boolean;
+              targetFingerprint?: string;
+              staleReprobeDepth?: number;
+            }
+          | undefined,
+      ): Promise<BotRun | null> => {
+        const epoch = storeEpoch;
+        const seq = (runDetailReqSeq.get(fetchRunId) ?? 0) + 1;
+        runDetailReqSeq.set(fetchRunId, seq);
+        const isBackground = Boolean(fetchOptions?.background);
+        const targetFingerprint =
+          fetchOptions?.targetFingerprint ??
+          selectRunSummaryFingerprint(get(), fetchRunId);
+        if (!isBackground) {
+          inflightSyncDetails.delete(fetchRunId);
+        }
+
+        set((state) => {
+          if (isBackground) {
+            return {
+              runLoadingById: { ...state.runLoadingById, [fetchRunId]: true },
+              runLoadingTargetFingerprintById: {
+                ...state.runLoadingTargetFingerprintById,
+                [fetchRunId]: targetFingerprint,
+              },
+            };
+          }
+          let nextExhausted = state.runDetailRetryExhaustedById;
+          let nextExhaustedFp = state.runDetailExhaustedFingerprintById;
+          if (
+            nextExhausted[fetchRunId] ||
+            nextExhaustedFp[fetchRunId] !== undefined
+          ) {
+            const { [fetchRunId]: _cleared, ...rest } = nextExhausted;
+            const { [fetchRunId]: _clearedFp, ...restFp } = nextExhaustedFp;
+            nextExhausted = rest;
+            nextExhaustedFp = restFp;
+          }
           return {
-            runLoadingById: { ...state.runLoadingById, [runId]: true },
+            runLoadingById: { ...state.runLoadingById, [fetchRunId]: true },
             runLoadingTargetFingerprintById: {
               ...state.runLoadingTargetFingerprintById,
-              [runId]: targetFingerprint,
+              [fetchRunId]: targetFingerprint,
             },
+            runErrorById: { ...state.runErrorById, [fetchRunId]: null },
+            runDetailRetryExhaustedById: nextExhausted,
+            runDetailExhaustedFingerprintById: nextExhaustedFp,
+            manualDetailRefreshSeq: state.manualDetailRefreshSeq + 1,
+            manualDetailRefreshRunId: fetchRunId,
           };
-        }
-        let nextExhausted = state.runDetailRetryExhaustedById;
-        let nextExhaustedFp = state.runDetailExhaustedFingerprintById;
-        if (nextExhausted[runId] || nextExhaustedFp[runId] !== undefined) {
-          const { [runId]: _cleared, ...rest } = nextExhausted;
-          const { [runId]: _clearedFp, ...restFp } = nextExhaustedFp;
-          nextExhausted = rest;
-          nextExhaustedFp = restFp;
-        }
-        return {
-          runLoadingById: { ...state.runLoadingById, [runId]: true },
-          runLoadingTargetFingerprintById: {
-            ...state.runLoadingTargetFingerprintById,
-            [runId]: targetFingerprint,
-          },
-          runErrorById: { ...state.runErrorById, [runId]: null },
-          runDetailRetryExhaustedById: nextExhausted,
-          runDetailExhaustedFingerprintById: nextExhaustedFp,
-          manualDetailRefreshSeq: state.manualDetailRefreshSeq + 1,
-          manualDetailRefreshRunId: runId,
-        };
-      });
+        });
 
-      let settled = false;
-      const promise = (async (): Promise<BotRun | null> => {
-        try {
-          const run = await client.botRunGet(runId);
-          if (epoch !== storeEpoch) {
-            return null;
-          }
-          if (runDetailReqSeq.get(runId) !== seq) {
-            // Monotonic snapshot convergence: if a superseded fetch already
-            // carries a strictly fresher revision that satisfies the freshest
-            // known authoritative summary across BOTH `summaries[].currentRun`
-            // and `runsPagesByBot` (e.g. a post-stop manual open superseded by
-            // a hanging follow-up auto sync), converge immediately and cancel
-            // the redundant in-flight request. Obsolete snapshots lagging behind
-            // any known summary source remain strictly dropped.
-            const state = get();
-            const cachedRun = state.runsById[runId];
-            const botSummary = state.summaries.find(
-              (item) => item.id === run.botId,
-            );
-            const knownSummaries: BotRunSummary[] = [];
-            if (botSummary?.currentRun?.id === runId) {
-              knownSummaries.push(botSummary.currentRun);
+        let settled = false;
+        const promise = (async (): Promise<BotRun | null> => {
+          try {
+            const run = await client.botRunGet(fetchRunId);
+            if (epoch !== storeEpoch) {
+              return null;
             }
-            const summaryFromPage = state.runsPagesByBot[run.botId]?.items.find(
-              (item) => item.id === runId,
-            );
-            if (summaryFromPage) {
-              knownSummaries.push(summaryFromPage);
-            }
-            const maxKnownRevision = knownSummaries.reduce(
-              (max, item) => Math.max(max, item.revision),
-              -Infinity,
-            );
-            const latestKnownUpdatedAt = knownSummaries.reduce(
-              (max, item) =>
-                item.revision === maxKnownRevision
-                  ? Math.max(max, item.updatedAt)
-                  : max,
-              -Infinity,
-            );
-            const authoritativeSummaries = knownSummaries.filter(
-              (item) =>
-                item.revision === maxKnownRevision &&
-                item.updatedAt === latestKnownUpdatedAt,
-            );
-            const exitedCurrentRun = Boolean(
-              botSummary &&
-                (botSummary.currentRun
-                  ? botSummary.currentRun.id !== runId
-                  : Boolean(
-                      cachedRun && isBotRunActiveStatus(cachedRun.status),
-                    )),
-            );
-            const incomingSummary = buildRunSummaryFromRun(run);
-            const fresherThanCache =
-              !cachedRun ||
-              run.revision > cachedRun.revision ||
-              (run.revision === cachedRun.revision &&
-                isRunSummaryFresher(
-                  buildRunSummaryFromRun(cachedRun),
-                  incomingSummary,
-                ));
-            const satisfiesSummary =
-              (!exitedCurrentRun || !isBotRunActiveStatus(run.status)) &&
-              authoritativeSummaries.every(
-                (summary) =>
-                  run.revision > summary.revision ||
-                  (run.revision === summary.revision &&
-                    !isRunSummaryFresher(incomingSummary, summary)),
-              );
-            if (fresherThanCache && satisfiesSummary) {
-              applyRunSnapshot(run, false, { invalidateInflightDetail: true });
-              return get().runsById[runId] ?? run;
-            }
-            return null;
-          }
-          applyRunSnapshot(run, false, { invalidateInflightDetail: false });
-          if (epoch === storeEpoch && runDetailReqSeq.get(runId) === seq) {
-            set((state) => {
-              let nextExhausted = state.runDetailRetryExhaustedById;
-              let nextExhaustedFp = state.runDetailExhaustedFingerprintById;
-              if (
-                nextExhausted[runId] ||
-                nextExhaustedFp[runId] !== undefined
-              ) {
-                const { [runId]: _cleared, ...rest } = nextExhausted;
-                const { [runId]: _clearedFp, ...restFp } = nextExhaustedFp;
-                nextExhausted = rest;
-                nextExhaustedFp = restFp;
+            const {
+              authoritativeSummaries,
+              fresherThanCache,
+              satisfiesSummary,
+            } = evaluateIncomingRunDetail(get(), fetchRunId, run);
+
+            if (runDetailReqSeq.get(fetchRunId) !== seq) {
+              // Monotonic snapshot convergence: if a superseded fetch already
+              // carries a strictly fresher revision that satisfies the freshest
+              // known authoritative summary across BOTH `summaries[].currentRun`
+              // and `runsPagesByBot` (e.g. a post-stop manual open superseded by
+              // a hanging follow-up auto sync), converge immediately and cancel
+              // the redundant in-flight request. Obsolete snapshots lagging behind
+              // any known summary source remain strictly dropped.
+              if (fresherThanCache && satisfiesSummary) {
+                applyRunSnapshot(run, false, {
+                  invalidateInflightDetail: true,
+                });
+                return get().runsById[fetchRunId] ?? run;
               }
-              const { [runId]: _clearedLoadingFp, ...restLoadingFp } =
-                state.runLoadingTargetFingerprintById;
-              return {
-                runLoadingById: { ...state.runLoadingById, [runId]: false },
-                runLoadingTargetFingerprintById: restLoadingFp,
-                runErrorById: { ...state.runErrorById, [runId]: null },
-                runDetailRetryExhaustedById: nextExhausted,
-                runDetailExhaustedFingerprintById: nextExhaustedFp,
-              };
-            });
-          }
-          return get().runsById[runId] ?? run;
-        } catch (error) {
-          if (epoch === storeEpoch && runDetailReqSeq.get(runId) === seq) {
-            set((state) => {
-              const { [runId]: _clearedLoadingFp, ...restLoadingFp } =
-                state.runLoadingTargetFingerprintById;
-              return {
-                runLoadingById: { ...state.runLoadingById, [runId]: false },
-                runLoadingTargetFingerprintById: restLoadingFp,
-                runErrorById: {
-                  ...state.runErrorById,
-                  [runId]: parseBotError(error),
-                },
-              };
-            });
-          }
-          throw error;
-        } finally {
-          settled = true;
-          if (inflightRunDetails.get(runId)?.seq === seq) {
-            inflightRunDetails.delete(runId);
-          }
-        }
-      })();
+              return null;
+            }
 
-      if (
-        !settled &&
-        epoch === storeEpoch &&
-        runDetailReqSeq.get(runId) === seq
-      ) {
-        inflightRunDetails.set(runId, { seq, targetFingerprint, promise });
-      }
-      return promise;
+            if (!satisfiesSummary) {
+              // Active (un-superseded) response lags behind a fresher known
+              // summary across `summaries[].currentRun` or `runsPagesByBot`.
+              // Never regress `runsById` / `summaries`; clean up this request's
+              // loading/in-flight state and trigger at most one bounded
+              // background backfill to converge onto the latest version.
+              if (inflightRunDetails.get(fetchRunId)?.seq === seq) {
+                inflightRunDetails.delete(fetchRunId);
+              }
+              inflightSyncDetails.delete(fetchRunId);
+              set((state) => {
+                const { [fetchRunId]: _clearedLoadingFp, ...restLoadingFp } =
+                  state.runLoadingTargetFingerprintById;
+                return {
+                  runLoadingById: {
+                    ...state.runLoadingById,
+                    [fetchRunId]: false,
+                  },
+                  runLoadingTargetFingerprintById: restLoadingFp,
+                };
+              });
+              const reprobeDepth = fetchOptions?.staleReprobeDepth ?? 0;
+              if (
+                reprobeDepth < 1 &&
+                epoch === storeEpoch &&
+                runDetailReqSeq.get(fetchRunId) === seq
+              ) {
+                const reprobeFp = authoritativeSummaries[0]
+                  ? computeRunSummaryFingerprint(authoritativeSummaries[0])
+                  : selectRunSummaryFingerprint(get(), fetchRunId);
+                void runFetch(fetchRunId, {
+                  background: true,
+                  targetFingerprint: reprobeFp,
+                  staleReprobeDepth: reprobeDepth + 1,
+                }).catch(() => undefined);
+              }
+              return null;
+            }
+
+            applyRunSnapshot(run, false, { invalidateInflightDetail: false });
+            if (
+              epoch === storeEpoch &&
+              runDetailReqSeq.get(fetchRunId) === seq
+            ) {
+              set((state) => {
+                let nextExhausted = state.runDetailRetryExhaustedById;
+                let nextExhaustedFp = state.runDetailExhaustedFingerprintById;
+                if (
+                  nextExhausted[fetchRunId] ||
+                  nextExhaustedFp[fetchRunId] !== undefined
+                ) {
+                  const { [fetchRunId]: _cleared, ...rest } = nextExhausted;
+                  const { [fetchRunId]: _clearedFp, ...restFp } =
+                    nextExhaustedFp;
+                  nextExhausted = rest;
+                  nextExhaustedFp = restFp;
+                }
+                const { [fetchRunId]: _clearedLoadingFp, ...restLoadingFp } =
+                  state.runLoadingTargetFingerprintById;
+                return {
+                  runLoadingById: {
+                    ...state.runLoadingById,
+                    [fetchRunId]: false,
+                  },
+                  runLoadingTargetFingerprintById: restLoadingFp,
+                  runErrorById: { ...state.runErrorById, [fetchRunId]: null },
+                  runDetailRetryExhaustedById: nextExhausted,
+                  runDetailExhaustedFingerprintById: nextExhaustedFp,
+                };
+              });
+            }
+            return get().runsById[fetchRunId] ?? run;
+          } catch (error) {
+            if (
+              epoch === storeEpoch &&
+              runDetailReqSeq.get(fetchRunId) === seq
+            ) {
+              set((state) => {
+                const { [fetchRunId]: _clearedLoadingFp, ...restLoadingFp } =
+                  state.runLoadingTargetFingerprintById;
+                return {
+                  runLoadingById: {
+                    ...state.runLoadingById,
+                    [fetchRunId]: false,
+                  },
+                  runLoadingTargetFingerprintById: restLoadingFp,
+                  runErrorById: {
+                    ...state.runErrorById,
+                    [fetchRunId]: parseBotError(error),
+                  },
+                };
+              });
+            }
+            throw error;
+          } finally {
+            settled = true;
+            if (inflightRunDetails.get(fetchRunId)?.seq === seq) {
+              inflightRunDetails.delete(fetchRunId);
+            }
+          }
+        })();
+
+        if (
+          !settled &&
+          epoch === storeEpoch &&
+          runDetailReqSeq.get(fetchRunId) === seq
+        ) {
+          inflightRunDetails.set(fetchRunId, {
+            seq,
+            targetFingerprint,
+            promise,
+          });
+        }
+        return promise;
+      };
+
+      return runFetch(runId, options);
     },
 
     saveBot: async (input) => {
