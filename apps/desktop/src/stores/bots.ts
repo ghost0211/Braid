@@ -879,11 +879,15 @@ export const useBotsStore = create<BotsState>((set, get) => {
     const promise = client
       .botList(includeArchived)
       .then((list) => {
-        if (epoch !== storeEpoch || seq < latestAppliedSummariesSeq) {
-          return get().summaries;
-        }
-        // If a newer request already started after this one, let the newer one win.
-        if (seq !== summariesReqSeq) {
+        // Apply any botList response whose generation and archive filter still
+        // match and that has not been overtaken by an already-applied newer
+        // response, even if a later botList started and failed or is pending.
+        if (
+          epoch !== storeEpoch ||
+          seq < latestAppliedSummariesSeq ||
+          genAtStart < mutationGeneration ||
+          includeArchived !== get().includeArchived
+        ) {
           return get().summaries;
         }
         latestAppliedSummariesSeq = seq;
@@ -1054,7 +1058,8 @@ export const useBotsStore = create<BotsState>((set, get) => {
             runDetailExhaustedFingerprintById:
               nextRunDetailExhaustedFingerprintById,
             summariesReady: true,
-            summariesLoading: false,
+            summariesLoading:
+              seq === summariesReqSeq ? false : state.summariesLoading,
             summariesError: null,
           };
         });
@@ -1514,7 +1519,53 @@ export const useBotsStore = create<BotsState>((set, get) => {
       const promise = (async (): Promise<BotRun | null> => {
         try {
           const run = await client.botRunGet(runId);
-          if (epoch !== storeEpoch || runDetailReqSeq.get(runId) !== seq) {
+          if (epoch !== storeEpoch) {
+            return null;
+          }
+          if (runDetailReqSeq.get(runId) !== seq) {
+            // Monotonic snapshot convergence: if a superseded fetch already
+            // carries a strictly fresher revision that satisfies the current
+            // authoritative summary (e.g. a post-stop manual open superseded by
+            // a hanging follow-up auto sync), converge immediately and cancel
+            // the redundant in-flight request. Obsolete snapshots remain dropped.
+            const state = get();
+            const cachedRun = state.runsById[runId];
+            const botSummary = state.summaries.find(
+              (item) => item.id === run.botId,
+            );
+            const currentSummary =
+              botSummary?.currentRun?.id === runId
+                ? botSummary.currentRun
+                : state.runsPagesByBot[run.botId]?.items.find(
+                    (item) => item.id === runId,
+                  );
+            const exitedCurrentRun = Boolean(
+              botSummary &&
+                (botSummary.currentRun
+                  ? botSummary.currentRun.id !== runId
+                  : Boolean(
+                      cachedRun && isBotRunActiveStatus(cachedRun.status),
+                    )),
+            );
+            const incomingSummary = buildRunSummaryFromRun(run);
+            const fresherThanCache =
+              !cachedRun ||
+              run.revision > cachedRun.revision ||
+              (run.revision === cachedRun.revision &&
+                isRunSummaryFresher(
+                  buildRunSummaryFromRun(cachedRun),
+                  incomingSummary,
+                ));
+            const satisfiesSummary =
+              (!exitedCurrentRun || !isBotRunActiveStatus(run.status)) &&
+              (!currentSummary ||
+                run.revision > currentSummary.revision ||
+                (run.revision === currentSummary.revision &&
+                  !isRunSummaryFresher(incomingSummary, currentSummary)));
+            if (fresherThanCache && satisfiesSummary) {
+              applyRunSnapshot(run, false, { invalidateInflightDetail: true });
+              return get().runsById[runId] ?? run;
+            }
             return null;
           }
           applyRunSnapshot(run, false, { invalidateInflightDetail: false });
@@ -2544,6 +2595,36 @@ export const useBotsStore = create<BotsState>((set, get) => {
           const reqSeqAtStop = new Map<BotRunId, number>(
             affectedIds.map((id) => [id, runDetailReqSeq.get(id) ?? 0]),
           );
+          const recoverUncoveredAffectedRuns = (
+            onlyMissingFromSummaries: boolean,
+          ) => {
+            if (epoch !== storeEpoch || affectedIds.length === 0) return;
+            const stateAfter = get();
+            const summaryBotIds = onlyMissingFromSummaries
+              ? new Set(stateAfter.summaries.map((summary) => summary.id))
+              : null;
+            for (const id of affectedIds) {
+              const cached = stateAfter.runsById[id];
+              if (onlyMissingFromSummaries) {
+                if (!cached || !isBotRunActiveStatus(cached.status)) continue;
+                if (summaryBotIds?.has(cached.botId)) continue;
+              } else if (cached && !isBotRunActiveStatus(cached.status)) {
+                continue;
+              }
+              const currentSeq = runDetailReqSeq.get(id) ?? 0;
+              if (
+                currentSeq > (reqSeqAtStop.get(id) ?? 0) &&
+                (inflightSyncDetails.has(id) ||
+                  inflightRunDetails.has(id) ||
+                  stateAfter.runLoadingById[id])
+              ) {
+                continue;
+              }
+              void stateAfter
+                .loadRunDetail(id, { background: true })
+                .catch(() => undefined);
+            }
+          };
           mutationGeneration += 1;
           const summariesPromise = fetchSummariesInternal(
             get().includeArchived,
@@ -2554,48 +2635,19 @@ export const useBotsStore = create<BotsState>((set, get) => {
           void summariesPromise
             .then(() => {
               if (epoch !== storeEpoch) return;
-              if (latestAppliedSummariesSeq < expectedSummariesSeq) return;
-              if (affectedIds.length === 0) return;
-              const stateAfter = get();
-              const summaryBotIds = new Set(
-                stateAfter.summaries.map((summary) => summary.id),
-              );
-              for (const id of affectedIds) {
-                const cached = stateAfter.runsById[id];
-                if (!cached || !isBotRunActiveStatus(cached.status)) continue;
-                if (summaryBotIds.has(cached.botId)) continue;
-                const currentSeq = runDetailReqSeq.get(id) ?? 0;
-                if (
-                  currentSeq > (reqSeqAtStop.get(id) ?? 0) &&
-                  (inflightSyncDetails.has(id) ||
-                    inflightRunDetails.has(id) ||
-                    stateAfter.runLoadingById[id])
-                ) {
-                  continue;
-                }
-                void stateAfter
-                  .loadRunDetail(id, { background: true })
-                  .catch(() => undefined);
+              if (latestAppliedSummariesSeq >= expectedSummariesSeq) {
+                recoverUncoveredAffectedRuns(true);
+              } else {
+                recoverUncoveredAffectedRuns(false);
               }
             })
             .catch(() => {
               if (epoch !== storeEpoch) return;
-              if (latestAppliedSummariesSeq >= expectedSummariesSeq) return;
-              const stateAfter = get();
-              for (const id of affectedIds) {
-                const cached = stateAfter.runsById[id];
-                if (cached && !isBotRunActiveStatus(cached.status)) continue;
-                const currentSeq = runDetailReqSeq.get(id) ?? 0;
-                if (
-                  currentSeq > (reqSeqAtStop.get(id) ?? 0) &&
-                  (inflightSyncDetails.has(id) || inflightRunDetails.has(id))
-                ) {
-                  continue;
-                }
-                void stateAfter
-                  .loadRunDetail(id, { background: true })
-                  .catch(() => undefined);
+              if (latestAppliedSummariesSeq >= expectedSummariesSeq) {
+                recoverUncoveredAffectedRuns(true);
+                return;
               }
+              recoverUncoveredAffectedRuns(false);
             });
           return report;
         })
