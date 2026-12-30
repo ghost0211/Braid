@@ -1,0 +1,11 @@
+{
+  "version": "0.9.0",
+  "notes": "### 新功能：Braid Bots 个人项目助手（契约 v1.66–v1.67）\n- **项目级个人 Bot 与四页签工作区**：左侧应用栏新增「我的 Bots」入口，支持为本机或 SSH 项目创建专属 Bot，在「对话委托 / 任务记录 / 记忆 / 设置」四页签中集中发起委托、回看完整分页历史、查看底层会话与双向跳转。\n- **直接执行与先规划再并行派发**：支持单轮直接委托及「先生成计划 → 人工确认 → 按并发上限并行派发」两种模式；计划模式严格校验计划结构并展示确认卡片，Worker 在固定提交的隔离 Git Worktree 中运行，避免污染主工作目录。\n- **独立持久化记忆（`MEMORY.md`）与防覆盖冲突保护**：每个 Bot 拥有独立 16 KiB UTF-8 长期记忆，支持从委托结果一键带入记忆草稿；读写全程校验软/硬链接与跨平台文件身份，遇到外部修改自动锁定普通保存并引导预览后显式二选一，杜绝静默覆盖草稿或磁盘内容。\n- **安全脱敏、统一待办与异常待核实恢复**：全链路拦截与脱敏疑似凭证和密钥（覆盖持久化与 IPC 全字段），默认遵循统一审批/提问待办并自动去重；遇到重启、关联任务删除/接管或 SSH 断连进入「待核实」状态，支持重新核实、跳转原会话排查及带存活检查的人工确认释放执行槽。\n\n### 桌面窗口化布局优化（WP-194）\n- **窗口化右侧栏并排展示、不再遮挡主会话**：将右侧面板并排阈值调整为 `660px`（`≥ 1020px` 三栏并排，`860–1019px` 打开右面板时自动临时收起左侧栏且可随时按需呼出），彻底解决窗口化时右侧栏盖住主会话的问题；同步优化窄宽主会话头部与输入框自适应排版。\n- **极窄窗口玻璃皮肤抽屉不透字**：窗口宽度小于 `660px` 切换为抽屉模式时，右侧面板在毛玻璃壁纸皮肤下改为不透明高对比底色，彻底消除与底层对话文字透底重叠的问题。\n\n完整更新说明见 GitHub Release：https://github.com/ghost0211/Braid/releases/tag/v0.9.0",
+  "pub_date": "2026-12-30T07:19:09Z",
+  "platforms": {
+    "windows-x86_64": {
+      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVTbk9aaTJSb2JvZkFESVoySk8yUFRudm5jYXJTQ1dlNzEzTEZicHlpRkUxL2N5Vmg5RmRuZWFpeUxKaVppYXByWWdUWUlqYk1nUitDYnd5K2RkaUpvb0RROHg5N0JLcEFvPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk4NjE1MDEyCWZpbGU6QnJhaWRfMC45LjBfeDY0LXNldHVwLmV4ZQl2ZXJzaW9uOjAuOS4wCmxmYWZxNnd3SE00ZUV0MDRzV3FyYlMrMDljbU00K1kyVTQzMEFKei90TVNOTDZhT0tOb251dHRMUnZSbFljZnMzTCt1TGtSTDZWYTFzdC84MVNsZ0NRPT0K",
+      "url": "https://github.com/ghost0211/Braid/releases/download/v0.9.0/Braid-v0.9.0-windows-x64-setup.exe"
+    }
+  }
+}
