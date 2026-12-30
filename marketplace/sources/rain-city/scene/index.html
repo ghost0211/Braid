@@ -1,0 +1,226 @@
+<!doctype html>
+<html>
+<head>
+<style>
+html,body{margin:0;padding:0;width:100%;height:100%;overflow:hidden;background:transparent;color-scheme:light;}
+#rain{display:block;width:100%;height:100%;background:transparent;}
+</style>
+</head>
+<body>
+<canvas id="rain"></canvas>
+<script>
+(() => {
+  "use strict";
+  const { min, max, round, clamp: _c, PI } = Math;
+  const clamp = (n, lo, hi) => max(lo, min(hi, n));
+  const rand = (lo, hi) => lo + (hi - lo) * Math.random();
+  const TAU = 2 * PI;
+
+  const canvas = document.getElementById("rain");
+  const ctx = canvas && canvas.getContext("2d");
+  if (!canvas || !ctx) return;
+
+  const H = 900;
+  let sceneWidth = 1600;
+
+  // Two parallax layers of fine slanted night rain streaks.
+  const farDrops = Array.from({ length: 72 }, () => ({
+    x: Math.random() * 1800,
+    y: Math.random() * H,
+    len: rand(16, 28),
+    vy: rand(420, 560),
+    alpha: rand(0.08, 0.17),
+    width: rand(0.7, 1.0),
+  }));
+
+  const nearDrops = Array.from({ length: 42 }, () => ({
+    x: Math.random() * 1800,
+    y: Math.random() * H,
+    len: rand(30, 48),
+    vy: rand(680, 900),
+    alpha: rand(0.14, 0.28),
+    width: rand(1.0, 1.45),
+  }));
+
+  // Subtle foreshortened perspective raindrop splashes strictly on the wet stone terrace floor (y > 0.78*H).
+  const splashes = Array.from({ length: 14 }, () => ({
+    x: rand(0.12, 0.92),
+    y: rand(0.79, 0.97),
+    age: Math.random(),
+    life: rand(0.55, 1.05),
+    maxRx: rand(11, 22),
+    warm: Math.random() > 0.55,
+  }));
+
+  function resetDrop(d, width, topBand) {
+    d.x = rand(-120, width + 180);
+    d.y = topBand ? rand(-d.len - 60, -8) : rand(0, H);
+  }
+
+  function drawScene(dt, width, intensity) {
+    ctx.clearRect(0, 0, width, H);
+    const k = clamp(intensity, 0.1, 1);
+    const windRatio = -0.17; // Gentle diagonal drift matching rain-city.webp rain streaks.
+
+    ctx.lineCap = "round";
+
+    // Far fine rain mist
+    ctx.strokeStyle = `rgba(186, 224, 255, ${(0.85 * k).toFixed(3)})`;
+    for (let i = 0; i < farDrops.length; i += 1) {
+      const d = farDrops[i];
+      if (dt > 0) {
+        d.y += d.vy * dt;
+        d.x += d.vy * windRatio * dt;
+        if (d.y - d.len > H || d.x < -140) resetDrop(d, width, true);
+      }
+      ctx.globalAlpha = d.alpha * k;
+      ctx.lineWidth = d.width;
+      ctx.beginPath();
+      ctx.moveTo(d.x, d.y);
+      ctx.lineTo(d.x + d.len * windRatio, d.y + d.len);
+      ctx.stroke();
+    }
+
+    // Near sharper streaks
+    ctx.strokeStyle = `rgba(216, 238, 255, ${(0.95 * k).toFixed(3)})`;
+    for (let i = 0; i < nearDrops.length; i += 1) {
+      const d = nearDrops[i];
+      if (dt > 0) {
+        d.y += d.vy * dt;
+        d.x += d.vy * windRatio * dt;
+        if (d.y - d.len > H || d.x < -160) resetDrop(d, width, true);
+      }
+      ctx.globalAlpha = d.alpha * k;
+      ctx.lineWidth = d.width;
+      ctx.beginPath();
+      ctx.moveTo(d.x, d.y);
+      ctx.lineTo(d.x + d.len * windRatio, d.y + d.len);
+      ctx.stroke();
+    }
+
+    // Foreshortened wet-terrace puddle splashes (strictly grounded on the lower terrace floor)
+    for (let i = 0; i < splashes.length; i += 1) {
+      const s = splashes[i];
+      if (dt > 0) {
+        s.age += dt / s.life;
+        if (s.age >= 1) {
+          s.age = 0;
+          s.x = rand(0.14, 0.9);
+          s.y = rand(0.79, 0.97);
+          s.life = rand(0.55, 1.05);
+          s.maxRx = rand(11, 22);
+          s.warm = s.x > 0.7 || Math.random() > 0.62;
+        }
+      }
+      const p = clamp(s.age, 0, 1);
+      const ease = 1 - (1 - p) * (1 - p);
+      const rx = 2.5 + s.maxRx * ease;
+      const ry = rx * 0.26;
+      const alpha = (1 - p) * (1 - p) * 0.28 * k;
+      if (alpha < 0.01) continue;
+      ctx.globalAlpha = alpha;
+      ctx.lineWidth = 1.0;
+      ctx.strokeStyle = s.warm ? "rgba(255, 214, 140, 1)" : "rgba(148, 228, 255, 1)";
+      ctx.beginPath();
+      ctx.ellipse(s.x * width, s.y * H, rx, ry, 0, 0, TAU);
+      ctx.stroke();
+    }
+
+    ctx.globalAlpha = 1;
+  }
+
+  let state = {
+    speed: 1,
+    intensity: 0.75,
+    fpsCap: 30,
+    paused: true,
+    viewport: { width: 1280, height: 720, dpr: 1 },
+  };
+  let rafId = 0;
+  let lastDrawAt = performance.now();
+  let nextFrameAt = lastDrawAt;
+
+  function resizeCanvas() {
+    const cssW = max(1, canvas.clientWidth || window.innerWidth || (state.viewport && state.viewport.width) || 1280);
+    const cssH = max(1, canvas.clientHeight || window.innerHeight || (state.viewport && state.viewport.height) || 720);
+    const dpr = clamp((state.viewport && state.viewport.dpr) || window.devicePixelRatio || 1, 1, 2);
+    const scale = max(0.5, min(dpr, 1920 / cssW, 1080 / cssH));
+    const pw = max(1, round(cssW * scale));
+    const ph = max(1, round(cssH * scale));
+    sceneWidth = (H * cssW) / cssH;
+    if (canvas.width !== pw || canvas.height !== ph) {
+      canvas.width = pw;
+      canvas.height = ph;
+    }
+    ctx.setTransform(canvas.width / sceneWidth, 0, 0, canvas.height / H, 0, 0);
+  }
+
+  function stopLoop() {
+    if (rafId) {
+      cancelAnimationFrame(rafId);
+      rafId = 0;
+    }
+  }
+
+  function scheduleLoop() {
+    if (!rafId && !state.paused) rafId = requestAnimationFrame(tick);
+  }
+
+  function tick(now) {
+    rafId = 0;
+    if (state.paused) return;
+    const interval = 1000 / clamp(Number(state.fpsCap) || 30, 10, 60);
+    if (now + 0.5 >= nextFrameAt) {
+      const rawDt = clamp((now - lastDrawAt) / 1000, 0, 0.08);
+      lastDrawAt = now;
+      nextFrameAt = max(nextFrameAt + interval, now + interval * 0.5);
+      const speed = clamp(Number(state.speed) || 1, 0.25, 2);
+      const intensity = clamp(Number(state.intensity) || 0.75, 0.1, 1);
+      drawScene(rawDt * speed, sceneWidth, intensity);
+    }
+    scheduleLoop();
+  }
+
+  function applyState(next) {
+    if (!next || typeof next !== "object") return;
+    const wasPaused = Boolean(state.paused);
+    state = { ...state, ...next };
+    resizeCanvas();
+    if (state.paused) {
+      stopLoop();
+      drawScene(0, sceneWidth, clamp(Number(state.intensity) || 0.75, 0.1, 1));
+    } else {
+      if (wasPaused) {
+        lastDrawAt = performance.now();
+        nextFrameAt = lastDrawAt;
+      }
+      scheduleLoop();
+    }
+  }
+
+  resizeCanvas();
+  drawScene(0, sceneWidth, state.intensity);
+
+  if (typeof ResizeObserver === "function") {
+    new ResizeObserver(() => {
+      resizeCanvas();
+      if (state.paused) drawScene(0, sceneWidth, clamp(Number(state.intensity) || 0.75, 0.1, 1));
+    }).observe(canvas);
+  }
+  window.addEventListener("resize", () => {
+    resizeCanvas();
+    if (state.paused) drawScene(0, sceneWidth, clamp(Number(state.intensity) || 0.75, 0.1, 1));
+  });
+
+  if (window.BraidScene && typeof window.BraidScene.onState === "function") {
+    window.BraidScene.onState(applyState);
+  } else {
+    state.paused = false;
+    lastDrawAt = performance.now();
+    nextFrameAt = lastDrawAt;
+    scheduleLoop();
+  }
+})();
+</script>
+</body>
+</html>

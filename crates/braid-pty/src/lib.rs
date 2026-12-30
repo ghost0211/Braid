@@ -54,6 +54,19 @@ pub enum PtyError {
     Worker(String),
 }
 
+/// Parameters for launching a specific command inside a managed PTY.
+#[derive(Debug, Clone)]
+pub struct PtyCommandSpec {
+    pub program: PathBuf,
+    pub args: Vec<String>,
+    pub cwd: PathBuf,
+    pub env: Vec<(String, String)>,
+    pub env_remove: Vec<String>,
+}
+
+/// Callback invoked when a PTY command exits naturally (after output drains).
+pub type PtyExitCallback = Box<dyn FnOnce(Option<i32>, bool) + Send + 'static>;
+
 /// Creates and tracks local shell processes for integrated terminals.
 ///
 /// The manager is cheap to clone; all clones share the same sessions.
@@ -76,6 +89,7 @@ struct Session {
     killer: Mutex<Box<dyn ChildKiller + Send + Sync>>,
     pid: Option<u32>,
     exited: Mutex<bool>,
+    exit_status: Mutex<Option<(Option<i32>, bool)>>,
     exit_cv: Condvar,
     close_requested: AtomicBool,
     exit_announced: AtomicBool,
@@ -149,12 +163,50 @@ impl PtyManager {
         rows: u16,
         on_output: Box<dyn Fn(String) + Send + Sync>,
     ) -> Result<TerminalId, PtyError> {
-        if !cwd.is_dir() {
-            return Err(PtyError::InvalidCwd(cwd.display().to_string()));
+        let (program, args) = resolve_shell();
+        self.open_internal(
+            task_id.into(),
+            PtyCommandSpec {
+                program,
+                args,
+                cwd,
+                env: Vec::new(),
+                env_remove: Vec::new(),
+            },
+            cols,
+            rows,
+            on_output,
+            None,
+        )
+    }
+
+    /// Spawns a specific interactive command inside a managed PTY and invokes `on_exit`
+    /// once output has drained (unless closed early via [`close`](Self::close)).
+    pub fn open_command(
+        &self,
+        owner_id: impl Into<String>,
+        spec: PtyCommandSpec,
+        cols: u16,
+        rows: u16,
+        on_output: Box<dyn Fn(String) + Send + Sync>,
+        on_exit: Option<PtyExitCallback>,
+    ) -> Result<TerminalId, PtyError> {
+        self.open_internal(owner_id.into(), spec, cols, rows, on_output, on_exit)
+    }
+
+    fn open_internal(
+        &self,
+        task_id: String,
+        spec: PtyCommandSpec,
+        cols: u16,
+        rows: u16,
+        on_output: Box<dyn Fn(String) + Send + Sync>,
+        on_exit: Option<PtyExitCallback>,
+    ) -> Result<TerminalId, PtyError> {
+        if !spec.cwd.is_dir() {
+            return Err(PtyError::InvalidCwd(spec.cwd.display().to_string()));
         }
 
-        let task_id = task_id.into();
-        let (program, args) = resolve_shell();
         let size = pty_size(cols, rows);
         let pty_system = native_pty_system();
         let pair = pty_system
@@ -172,14 +224,20 @@ impl PtyManager {
         let master = pair.master;
         let slave = pair.slave;
 
-        let mut command = CommandBuilder::new(&program);
-        for arg in &args {
+        let mut command = CommandBuilder::new(&spec.program);
+        for arg in &spec.args {
             command.arg(arg);
         }
-        command.cwd(&cwd);
+        command.cwd(&spec.cwd);
         command.env("TERM", "xterm-256color");
         command.env("COLORTERM", "truecolor");
         command.env("BRAID_TERMINAL", "1");
+        for key in &spec.env_remove {
+            command.env_remove(key);
+        }
+        for (key, value) in &spec.env {
+            command.env(key, value);
+        }
 
         let mut child = match slave.spawn_command(command) {
             Ok(child) => child,
@@ -202,6 +260,7 @@ impl PtyManager {
             killer: Mutex::new(killer),
             pid,
             exited: Mutex::new(false),
+            exit_status: Mutex::new(None),
             exit_cv: Condvar::new(),
             close_requested: AtomicBool::new(false),
             exit_announced: AtomicBool::new(false),
@@ -212,12 +271,58 @@ impl PtyManager {
         // nothing and leave a zombie session behind.
         lock(&self.inner.sessions).insert(id.clone(), Arc::clone(&session));
 
+        // Start the reader BEFORE the exit waiter so the PTY output pipe is
+        // actively drained before `ClosePseudoConsole` can flush it on Windows
+        // ConPTY when a short-lived command exits immediately.
+        let output: Arc<dyn Fn(String) + Send + Sync> = Arc::from(on_output);
+        let reader_session = Arc::clone(&session);
+        let reader_output = Arc::clone(&output);
+        let inner = Arc::clone(&self.inner);
+        let reader_result =
+            thread::Builder::new()
+                .name(format!("pty-read-{id}"))
+                .spawn(move || {
+                    read_output(reader, reader_output);
+                    let closed_early = reader_session.close_requested.load(Ordering::Acquire);
+                    if !closed_early {
+                        reader_session.wait_for_exit(Duration::from_secs(2));
+                    }
+                    inner.remove_if_same(&reader_session);
+                    if !reader_session.close_requested.load(Ordering::Acquire)
+                        && !reader_session.exit_announced.swap(true, Ordering::AcqRel)
+                    {
+                        if on_exit.is_none() {
+                            (output)(EXIT_NOTICE.to_string());
+                        }
+                        if let Some(callback) = on_exit {
+                            let (code, ok) =
+                                lock(&reader_session.exit_status).unwrap_or((None, false));
+                            callback(code, ok);
+                        }
+                    }
+                });
+        if let Err(error) = reader_result {
+            self.inner.remove_if_same(&session);
+            session.close_requested.store(true, Ordering::Release);
+            let _ = child.kill();
+            drop(lock(&session.writer).take());
+            drop(lock(&session.master).take());
+            return Err(PtyError::Worker(error.to_string()));
+        }
+
         let waiter_session = Arc::clone(&session);
         let waiter_result =
             thread::Builder::new()
                 .name(format!("pty-wait-{id}"))
                 .spawn(move || {
                     let status = child.wait();
+                    let parsed_status = match &status {
+                        Ok(exit) => (Some(exit.exit_code() as i32), exit.success()),
+                        Err(_) => (None, false),
+                    };
+                    if let Ok(mut slot) = waiter_session.exit_status.lock() {
+                        *slot = Some(parsed_status);
+                    }
                     // ConPTY keeps its output pipe open until the pseudoconsole
                     // handles are closed, so drop them before signalling exit.
                     // The reader thread will then observe EOF, flush the tail and
@@ -234,42 +339,33 @@ impl PtyManager {
                     debug!(
                         terminal_id = %waiter_session.id,
                         ?status,
-                        "PTY shell exited"
+                        "PTY process exited"
                     );
                 });
         if let Err(error) = waiter_result {
             self.inner.remove_if_same(&session);
-            session.terminate(Duration::from_millis(200));
-            return Err(PtyError::Worker(error.to_string()));
-        }
-
-        let output: Arc<dyn Fn(String) + Send + Sync> = Arc::from(on_output);
-        let reader_session = Arc::clone(&session);
-        let reader_output = Arc::clone(&output);
-        let inner = Arc::clone(&self.inner);
-        let reader_result =
-            thread::Builder::new()
-                .name(format!("pty-read-{id}"))
-                .spawn(move || {
-                    read_output(reader, reader_output);
-                    if !reader_session.close_requested.load(Ordering::Acquire)
-                        && !reader_session.exit_announced.swap(true, Ordering::AcqRel)
-                    {
-                        (output)(EXIT_NOTICE.to_string());
-                    }
-                    inner.remove_if_same(&reader_session);
-                });
-        if let Err(error) = reader_result {
-            self.inner.remove_if_same(&session);
-            session.terminate(Duration::from_millis(200));
+            session.close_requested.store(true, Ordering::Release);
+            #[cfg(windows)]
+            if let Some(pid) = session.pid {
+                kill_process_tree(pid);
+            }
+            if let Ok(mut killer) = session.killer.lock() {
+                let _ = killer.kill();
+            }
+            drop(lock(&session.writer).take());
+            drop(lock(&session.master).take());
+            if let Ok(mut exited) = session.exited.lock() {
+                *exited = true;
+            }
+            session.exit_cv.notify_all();
             return Err(PtyError::Worker(error.to_string()));
         }
 
         debug!(
             terminal_id = %id,
             task_id = %task_id,
-            shell = %program.display(),
-            cwd = %cwd.display(),
+            program = %spec.program.display(),
+            cwd = %spec.cwd.display(),
             cols,
             rows,
             "Opened PTY terminal"
@@ -662,5 +758,102 @@ mod tests {
     fn resolves_the_platform_shell() {
         let (program, _args) = resolve_shell();
         assert!(program.is_absolute() || find_program(&program.to_string_lossy()).is_some());
+    }
+
+    #[test]
+    fn open_command_streams_output_and_notifies_exit() {
+        use std::sync::mpsc;
+
+        struct OutputCapture {
+            buffer: String,
+            dsr_answered: usize,
+            dsr_target: Option<(PtyManager, String)>,
+        }
+
+        let manager = PtyManager::new();
+        let capture = Arc::new(Mutex::new(OutputCapture {
+            buffer: String::new(),
+            dsr_answered: 0,
+            dsr_target: None,
+        }));
+        let capture_for_output = Arc::clone(&capture);
+        let (tx, rx) = mpsc::channel();
+
+        #[cfg(windows)]
+        let spec = PtyCommandSpec {
+            program: PathBuf::from("cmd.exe"),
+            args: vec!["/C".into(), "echo".into(), "braid-auth-pty-ok".into()],
+            cwd: std::env::temp_dir(),
+            env: vec![],
+            env_remove: vec![],
+        };
+        #[cfg(not(windows))]
+        let spec = PtyCommandSpec {
+            program: PathBuf::from("sh"),
+            args: vec!["-c".into(), "echo braid-auth-pty-ok".into()],
+            cwd: std::env::temp_dir(),
+            env: vec![],
+            env_remove: vec![],
+        };
+
+        let id = manager
+            .open_command(
+                "auth-test",
+                spec,
+                80,
+                24,
+                Box::new(move |chunk| {
+                    let reply = {
+                        let mut guard = capture_for_output.lock().unwrap();
+                        guard.buffer.push_str(&chunk);
+                        let total = guard.buffer.matches("\x1b[6n").count();
+                        let unanswered = total.saturating_sub(guard.dsr_answered);
+                        if unanswered > 0
+                            && let Some((mgr, tid)) = guard.dsr_target.clone()
+                        {
+                            guard.dsr_answered = total;
+                            Some((mgr, tid, unanswered))
+                        } else {
+                            None
+                        }
+                    };
+                    if let Some((mgr, tid, count)) = reply {
+                        for _ in 0..count {
+                            let _ = mgr.write(&tid, "\x1b[1;1R");
+                        }
+                    }
+                }),
+                Some(Box::new(move |code, ok| {
+                    let _ = tx.send((code, ok));
+                })),
+            )
+            .expect("open_command succeeds");
+
+        // Answer ConPTY's initial Device Status Report (`ESC[6n`) query just like
+        // xterm.js does in the desktop UI. Headless Windows Server runners block
+        // ConPTY I/O until this initial cursor query is answered.
+        let pending_dsr = {
+            let mut guard = capture.lock().unwrap();
+            guard.dsr_target = Some((manager.clone(), id.clone()));
+            let total = guard.buffer.matches("\x1b[6n").count();
+            let unanswered = total.saturating_sub(guard.dsr_answered);
+            guard.dsr_answered = total;
+            unanswered
+        };
+        for _ in 0..pending_dsr {
+            let _ = manager.write(&id, "\x1b[1;1R");
+        }
+
+        let (code, ok) = rx
+            .recv_timeout(Duration::from_secs(15))
+            .expect("on_exit should fire");
+        assert_eq!(code, Some(0));
+        assert!(ok);
+        assert_eq!(manager.session_count(), 0);
+        let output = &capture.lock().unwrap().buffer;
+        assert!(
+            output.contains("braid-auth-pty-ok"),
+            "expected output to contain marker, got: {output:?}"
+        );
     }
 }

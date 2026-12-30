@@ -1,6 +1,12 @@
 import { jumpToNextAttentionTask } from "../features/approvals/inbox-items";
 import { NEXT_ATTENTION_SHORTCUT } from "../features/approvals/shortcuts";
+import {
+  openBotWorkspace,
+  openCreateBot,
+  stopAllBotsWithFeedback,
+} from "../features/bot-shell/navigation";
 import { bilingualTerms, type Locale, type MessageKey, t, zhCN } from "../i18n";
+import { commandSearchSynonyms } from "../i18n/search-keywords";
 
 export type Command = {
   id: string;
@@ -61,6 +67,56 @@ export function getCommands() {
 }
 
 export const NEXT_ATTENTION_COMMAND_ID = "attention.next";
+export const BOTS_OPEN_COMMAND_ID = "bots.open";
+export const BOTS_NEW_COMMAND_ID = "bots.new";
+export const BOTS_STOP_ALL_COMMAND_ID = "bots.stopAll";
+
+/** Command definitions for opening My Bots, creating a Bot, and stopping active Bot runs. */
+export const botCommands: readonly Command[] = [
+  {
+    id: BOTS_OPEN_COMMAND_ID,
+    title: zhCN["command.botsOpen"],
+    titleKey: "command.botsOpen",
+    keywords: [
+      ...commandSearchSynonyms.botsOpen,
+      ...bilingualTerms("bots.title"),
+    ],
+    run: () => openBotWorkspace(),
+  },
+  {
+    id: BOTS_NEW_COMMAND_ID,
+    title: zhCN["command.botsNew"],
+    titleKey: "command.botsNew",
+    keywords: [
+      ...commandSearchSynonyms.botsNew,
+      ...bilingualTerms("bots.newBot"),
+    ],
+    run: () => openCreateBot(null),
+  },
+  {
+    id: BOTS_STOP_ALL_COMMAND_ID,
+    title: zhCN["command.botsStopAll"],
+    titleKey: "command.botsStopAll",
+    keywords: [
+      ...commandSearchSynonyms.botsStopAll,
+      ...bilingualTerms("bots.stopAll"),
+    ],
+    run: () => stopAllBotsWithFeedback(),
+  },
+];
+
+/** Registers the global Bot shell commands in the command palette and returns a single cleanup. */
+export function registerBotCommands(): () => void {
+  const disposers: Array<() => void> = [];
+  for (const command of botCommands) {
+    if (!commands.has(command.id)) {
+      disposers.push(registerCommand(command));
+    }
+  }
+  return () => {
+    for (const dispose of disposers) dispose();
+  };
+}
 
 /** Command definition for jumping to the next highest-priority task needing attention. */
 export const nextAttentionCommand: Command = {

@@ -25,7 +25,7 @@ use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::process::Command;
 use tracing::debug;
 
-use crate::models::convert_codex_models;
+use crate::models::{build_custom_codex_models, convert_codex_models};
 use crate::types::{GetAccountRateLimitsResponse, GetAccountResponse, ModelListResponse};
 use crate::usage::{now_epoch_ms, response_to_provider_usage};
 use crate::{CodexConfig, DISPLAY_NAME, PROVIDER_ID};
@@ -94,6 +94,7 @@ pub struct ProbeOutcome {
     pub info: ProviderInfo,
     pub models: Option<Vec<ModelInfo>>,
     pub usage: Option<ProviderUsage>,
+    pub auth_source: Option<String>,
 }
 
 /// Resolves the `codex` executable path.
@@ -305,13 +306,20 @@ async fn run_codex_cli(
     timeout: Duration,
 ) -> std::result::Result<CliOutput, CliRunError> {
     if let (Some(ssh), Some(program)) = (&config.remote, config.ssh_program()) {
-        let output = match tokio::time::timeout(timeout, ssh.agent_output(program, args)).await {
-            Ok(Ok(output)) if output.status.code() == Some(127) => {
+        let setup = crate::build_remote_env_setup(&config.env);
+        let result = if setup.is_empty() {
+            ssh.agent_output_with_timeout(program, args, timeout).await
+        } else {
+            ssh.agent_output_with_setup(program, args, &setup, timeout)
+                .await
+        };
+        let output = match result {
+            Ok(output) if output.status.code() == Some(127) => {
                 return Err(CliRunError::NotFound);
             }
-            Ok(Ok(output)) => output,
-            Ok(Err(error)) => return Err(CliRunError::Spawn(io::Error::other(error))),
-            Err(_) => return Err(CliRunError::Timeout(timeout)),
+            Ok(output) => output,
+            Err(braid_core::ssh::SshError::Timeout) => return Err(CliRunError::Timeout(timeout)),
+            Err(error) => return Err(CliRunError::Spawn(io::Error::other(error))),
         };
         return Ok(CliOutput {
             exit_code: output.status.code(),
@@ -371,6 +379,7 @@ pub async fn probe_codex(config: &CodexConfig) -> ProbeOutcome {
             info: build_provider_info(ProviderStatus::NotInstalled, None, None, Some(detail)),
             models: None,
             usage: None,
+            auth_source: None,
         };
     };
 
@@ -391,6 +400,7 @@ pub async fn probe_codex(config: &CodexConfig) -> ProbeOutcome {
                 ),
                 models: None,
                 usage: None,
+                auth_source: None,
             };
         }
         Err(CliRunError::NotFound) => {
@@ -403,6 +413,7 @@ pub async fn probe_codex(config: &CodexConfig) -> ProbeOutcome {
                 ),
                 models: None,
                 usage: None,
+                auth_source: None,
             };
         }
         Err(CliRunError::Timeout(dur)) => {
@@ -418,6 +429,7 @@ pub async fn probe_codex(config: &CodexConfig) -> ProbeOutcome {
                 ),
                 models: None,
                 usage: None,
+                auth_source: None,
             };
         }
         Err(CliRunError::Spawn(err)) => {
@@ -430,6 +442,7 @@ pub async fn probe_codex(config: &CodexConfig) -> ProbeOutcome {
                 ),
                 models: None,
                 usage: None,
+                auth_source: None,
             };
         }
     };
@@ -448,6 +461,7 @@ pub async fn probe_codex(config: &CodexConfig) -> ProbeOutcome {
                 ),
                 models: None,
                 usage: None,
+                auth_source: None,
             };
         }
         None => {
@@ -462,6 +476,7 @@ pub async fn probe_codex(config: &CodexConfig) -> ProbeOutcome {
                 ),
                 models: None,
                 usage: None,
+                auth_source: None,
             };
         }
     }
@@ -476,11 +491,17 @@ pub async fn probe_codex(config: &CodexConfig) -> ProbeOutcome {
             ),
             models: None,
             usage: None,
+            auth_source: None,
         },
-        Ok(AppServerProbeResult::Ready { models, usage }) => ProbeOutcome {
+        Ok(AppServerProbeResult::Ready {
+            models,
+            usage,
+            auth_source,
+        }) => ProbeOutcome {
             info: build_provider_info(ProviderStatus::Ready, version, Some(exe_str), None),
             models: Some(models),
             usage,
+            auth_source,
         },
         Err(err) => {
             let (status, detail) = classify_probe_error(&err.message);
@@ -488,6 +509,7 @@ pub async fn probe_codex(config: &CodexConfig) -> ProbeOutcome {
                 info: build_provider_info(status, version, Some(exe_str), Some(detail)),
                 models: None,
                 usage: None,
+                auth_source: None,
             }
         }
     }
@@ -513,6 +535,9 @@ pub async fn fetch_codex_models(config: &CodexConfig) -> Result<Vec<ModelInfo>> 
 /// Returns `Ok(None)` when the active provider does not require OpenAI auth or exposes
 /// no rate-limit buckets.
 pub async fn fetch_codex_usage(config: &CodexConfig) -> Result<Option<ProviderUsage>> {
+    if config.endpoint_label.is_some() {
+        return Ok(None);
+    }
     let executable = config
         .resolved_executable()
         .ok_or_else(|| BraidError::new(BraidError::PROVIDER_UNAVAILABLE, INSTALL_GUIDANCE))?;
@@ -552,6 +577,7 @@ enum AppServerProbeResult {
     Ready {
         models: Vec<ModelInfo>,
         usage: Option<ProviderUsage>,
+        auth_source: Option<String>,
     },
 }
 
@@ -578,18 +604,24 @@ async fn query_app_server_probe(
             return Ok(AppServerProbeResult::NotLoggedIn);
         }
 
-        let models = client.list_all_models().await?;
-        if models.is_empty() {
-            if account.requires_openai_auth && account.account.is_none() {
-                return Ok(AppServerProbeResult::NotLoggedIn);
+        let models = if !config.custom_models.is_empty() {
+            build_custom_codex_models(&config.custom_models)
+        } else {
+            let listed = client.list_all_models().await?;
+            if listed.is_empty() {
+                if account.requires_openai_auth && account.account.is_none() {
+                    return Ok(AppServerProbeResult::NotLoggedIn);
+                }
+                return Err(BraidError::new(
+                    BraidError::PROVIDER_UNAVAILABLE,
+                    "`codex app-server` 的 `model/list` 返回为空，请检查 Codex 模型配置或登录状态。",
+                ));
             }
-            return Err(BraidError::new(
-                BraidError::PROVIDER_UNAVAILABLE,
-                "`codex app-server` 的 `model/list` 返回为空，请检查 Codex 模型配置或登录状态。",
-            ));
-        }
+            listed
+        };
 
-        let usage = if include_usage && account.account.is_some() {
+        let usage = if include_usage && config.endpoint_label.is_none() && account.account.is_some()
+        {
             match client.request("account/rateLimits/read", json!({})).await {
                 Ok(val) => serde_json::from_value::<GetAccountRateLimitsResponse>(val)
                     .ok()
@@ -603,7 +635,17 @@ async fn query_app_server_probe(
             None
         };
 
-        Ok(AppServerProbeResult::Ready { models, usage })
+        let auth_source = config
+            .endpoint_label
+            .as_deref()
+            .map(|label| format!("第三方网关 · {label}"))
+            .or_else(|| crate::auth::format_codex_auth_source(&account));
+
+        Ok(AppServerProbeResult::Ready {
+            models,
+            usage,
+            auth_source,
+        })
     }
     .await;
 
@@ -616,7 +658,7 @@ async fn query_app_server_probe(
 /// Spawns `codex app-server --stdio -c mcp_servers={}` via [`spawn_agent_with_options`]
 /// so Windows `CREATE_NO_WINDOW` and Job Object tree cleanup are always enforced and
 /// user MCP servers are not launched just to inspect version/login/models.
-struct ProbeAppServerClient {
+pub(crate) struct ProbeAppServerClient {
     process: braid_core::process::AgentProcess,
     stdin: tokio::process::ChildStdin,
     stdout: BufReader<tokio::process::ChildStdout>,
@@ -624,7 +666,7 @@ struct ProbeAppServerClient {
 }
 
 impl ProbeAppServerClient {
-    async fn spawn(executable: &Path, config: &CodexConfig) -> Result<Self> {
+    pub(crate) async fn spawn(executable: &Path, config: &CodexConfig) -> Result<Self> {
         let mut args = vec![
             "app-server".to_string(),
             "--stdio".to_string(),
@@ -635,12 +677,14 @@ impl ProbeAppServerClient {
 
         let (program, args, env) = match (&config.remote, config.ssh_program()) {
             (Some(ssh), Some(program)) => {
+                let setup = crate::build_remote_env_setup(&config.env);
                 let args = args.iter().map(String::as_str).collect::<Vec<_>>();
-                (
-                    ssh.executable().to_path_buf(),
-                    ssh.agent_argv(program, &args),
-                    Vec::new(),
-                )
+                let ssh_argv = if setup.is_empty() {
+                    ssh.agent_argv(program, &args)
+                } else {
+                    ssh.agent_argv_with_setup(program, &args, &setup)
+                };
+                (ssh.executable().to_path_buf(), ssh_argv, Vec::new())
             }
             _ => (executable.to_path_buf(), args, config.env.clone()),
         };
@@ -661,7 +705,7 @@ impl ProbeAppServerClient {
         })
     }
 
-    async fn initialize(&mut self) -> Result<()> {
+    pub(crate) async fn initialize(&mut self) -> Result<()> {
         let _ = self
             .request(
                 "initialize",
@@ -734,7 +778,7 @@ impl ProbeAppServerClient {
         Ok(())
     }
 
-    async fn request(&mut self, method: &str, params: Value) -> Result<Value> {
+    pub(crate) async fn request(&mut self, method: &str, params: Value) -> Result<Value> {
         let id = self.next_id;
         self.next_id += 1;
 
@@ -836,7 +880,50 @@ impl ProbeAppServerClient {
         }
     }
 
-    async fn shutdown(mut self) {
+    pub(crate) async fn read_next_json_message(
+        &mut self,
+        timeout: Duration,
+    ) -> Result<Option<Value>> {
+        let deadline = tokio::time::Instant::now() + timeout;
+        let mut buf = Vec::new();
+        loop {
+            let rem = deadline.saturating_duration_since(tokio::time::Instant::now());
+            if rem.is_zero() {
+                return Err(BraidError::new(
+                    BraidError::PROVIDER_UNAVAILABLE,
+                    "等待 `codex app-server` 消息超时。",
+                ));
+            }
+            buf.clear();
+            match tokio::time::timeout(rem, self.stdout.read_until(b'\n', &mut buf)).await {
+                Ok(Ok(0)) => return Ok(None),
+                Ok(Ok(_)) => {
+                    let text = String::from_utf8_lossy(&buf);
+                    let trimmed = text.trim();
+                    if trimmed.is_empty() {
+                        continue;
+                    }
+                    if let Ok(val) = serde_json::from_str::<Value>(trimmed) {
+                        return Ok(Some(val));
+                    }
+                }
+                Ok(Err(err)) => {
+                    return Err(BraidError::new(
+                        BraidError::PROVIDER_UNAVAILABLE,
+                        format!("读取 `codex app-server` 输出失败：{err}"),
+                    ));
+                }
+                Err(_) => {
+                    return Err(BraidError::new(
+                        BraidError::PROVIDER_UNAVAILABLE,
+                        "等待 `codex app-server` 消息超时。",
+                    ));
+                }
+            }
+        }
+    }
+
+    pub(crate) async fn shutdown(mut self) {
         let _ = self.stdin.shutdown().await;
         drop(self.stdin);
         let _ = self.process.shutdown(PROBE_SHUTDOWN_GRACE).await;

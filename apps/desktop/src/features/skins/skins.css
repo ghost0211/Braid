@@ -37,21 +37,52 @@
   opacity: var(--skin-bg-app-scrim-opacity);
 }
 
-:root[data-skin-bg-app="true"] .titlebar,
-:root[data-skin-bg-app="true"] .shell-body,
-:root[data-skin-bg-app="true"] .app-rail,
-:root[data-skin-bg-app="true"] .sidebar {
-  background: transparent;
-}
-
 :root[data-skin-bg-app="true"] .shell-body {
   z-index: 1;
+  background: transparent;
 }
 
 :root[data-skin-bg-sidebar="true"] .sidebar {
   position: relative;
   isolation: isolate;
   overflow: hidden;
+}
+
+/* Older wallpapers have no sidebar layer. Keep navigation legible even
+   when the artwork is much brighter or darker than the selected theme. */
+:root[data-skin-bg-app="true"] .titlebar,
+:root[data-skin-bg-app="true"] .app-rail,
+:root[data-skin-bg-app="true"] .sidebar {
+  background: color-mix(
+    in srgb,
+    var(--bg-app) calc(var(--skin-panel-opacity, 0.65) * 100%),
+    transparent
+  );
+}
+
+:root[data-skin-bg-app="true"][data-skin-bg-sidebar="true"] .sidebar {
+  background: transparent;
+}
+
+/* Drawers overlay conversation text, so the wallpaper alone is insufficient. */
+:root[data-skin-bg-app="true"] .sidebar-frame--mobile > .sidebar {
+  background: var(--bg-elevated);
+}
+
+/* A painted sidebar shares the workspace frame. Drawers already have their own frame. */
+:root[data-skin-bg-sidebar="true"]
+  .sidebar-frame:not(.sidebar-frame--mobile)
+  > .sidebar {
+  margin-bottom: var(--shell-frame-gap);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-frame);
+  box-shadow: var(--shadow-frame);
+}
+
+:root[data-skin-bg-sidebar="true"]
+  .sidebar-frame:has(> .sidebar)
+  + .shell-workspace {
+  padding-left: var(--shell-frame-gap);
 }
 
 :root[data-skin-bg-sidebar="true"] .sidebar::before,
@@ -76,12 +107,6 @@
 :root[data-skin-bg-sidebar="true"] .sidebar::after {
   background: var(--bg-sidebar);
   opacity: var(--skin-bg-sidebar-scrim-opacity);
-}
-
-:root[data-skin-bg-app="true"][data-theme="light"] .titlebar,
-:root[data-skin-bg-app="true"][data-theme="light"] .app-rail,
-:root[data-skin-bg-app="true"][data-theme="light"] .sidebar {
-  background: color-mix(in srgb, var(--bg-app) 58%, transparent);
 }
 
 :root[data-skin-bg-conversation="true"] .conversation-content {
@@ -124,6 +149,13 @@
   -webkit-backdrop-filter: blur(var(--skin-panel-blur));
 }
 
+/* Ultra-narrow right-panel drawers overlay conversation text, so disable translucency. */
+:root[data-skin-glass="true"] .shell-body[data-drawer="true"] .right-panel {
+  background: var(--bg-elevated);
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+}
+
 :root[data-skin-glass="true"] .conversation-view,
 :root[data-skin-glass="true"] .conversation-composer,
 :root[data-skin-glass="true"] .settings-page,
@@ -138,6 +170,41 @@
 :root[data-skin-glass="true"] .terminal-toolbar,
 :root[data-skin-bg-conversation="true"] .conversation-view {
   background: transparent;
+}
+
+/* Decorative clipped surface inside .prompt-editor so visual effects never clip .prompt-suggestions. */
+.prompt-editor-fx {
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  overflow: hidden;
+  pointer-events: none;
+  z-index: 0;
+}
+
+.prompt-editor > :not(.prompt-editor-fx):not(.prompt-suggestions) {
+  position: relative;
+  z-index: 1;
+}
+
+:root[data-skin-composer-glass="true"] .prompt-editor {
+  background: color-mix(
+    in srgb,
+    var(--bg-elevated) calc(var(--skin-composer-opacity, 1) * 100%),
+    transparent
+  );
+  backdrop-filter: blur(var(--skin-composer-blur, 0px));
+  -webkit-backdrop-filter: blur(var(--skin-composer-blur, 0px));
+  border-color: color-mix(in srgb, var(--border-strong) 72%, transparent);
+}
+
+:root[data-skin-composer-glass="true"]
+  .prompt-editor
+  .prompt-plus-btn:hover:not(:disabled),
+:root[data-skin-composer-glass="true"]
+  .prompt-editor
+  .prompt-ghost-trigger:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--bg-hover) 72%, transparent);
 }
 
 /* --- 2. Custom SkinIcon Slot Helpers --- */
@@ -1200,12 +1267,8 @@
 /* --- 7. WP-129 Expressive Runtime: Running Effects, Folders, Dock, Dynamic Backdrop --- */
 
 /* 7.1 Running indicator effects (driven by root data-skin-running-effect) */
-:root[data-skin-running-effect]
-  .ui-status[data-status="running"][data-running-custom="true"]
-  > .skin-icon,
-.ui-status[data-status="running"][data-running-custom="true"] > img {
-  width: auto;
-  height: auto;
+.ui-status[data-custom-icon="true"] > .skin-icon,
+.task-row-status-dot[data-custom-icon="true"] > .skin-icon {
   border: 0;
   border-radius: 0;
   background: transparent;
@@ -1213,12 +1276,19 @@
   animation: none;
 }
 
+.ui-status[data-custom-icon="true"] > .skin-icon--img,
+.task-row-status-dot[data-custom-icon="true"] > .skin-icon--img {
+  width: 13px;
+  height: 13px;
+  object-fit: contain;
+}
+
 :root[data-skin-running-effect="pulse"]
   .ui-status[data-status="running"]
-  > span,
+  > span:not(.skin-icon),
 :root[data-skin-running-effect="pulse"]
   .task-row-status-dot[data-kind="running"]
-  > span {
+  > span:not(.skin-icon) {
   width: 9px;
   height: 9px;
   border: 0;
@@ -1231,10 +1301,10 @@
 
 :root[data-skin-running-effect="orbit"]
   .ui-status[data-status="running"]
-  > span,
+  > span:not(.skin-icon),
 :root[data-skin-running-effect="orbit"]
   .task-row-status-dot[data-kind="running"]
-  > span {
+  > span:not(.skin-icon) {
   position: relative;
   width: 12px;
   height: 12px;
@@ -1246,16 +1316,16 @@
 
 :root[data-skin-running-effect="orbit"]
   .ui-status[data-status="running"]
-  > span::before,
+  > span:not(.skin-icon)::before,
 :root[data-skin-running-effect="orbit"]
   .ui-status[data-status="running"]
-  > span::after,
+  > span:not(.skin-icon)::after,
 :root[data-skin-running-effect="orbit"]
   .task-row-status-dot[data-kind="running"]
-  > span::before,
+  > span:not(.skin-icon)::before,
 :root[data-skin-running-effect="orbit"]
   .task-row-status-dot[data-kind="running"]
-  > span::after {
+  > span:not(.skin-icon)::after {
   content: "";
   position: absolute;
   left: 50%;
@@ -1269,19 +1339,21 @@
 
 :root[data-skin-running-effect="orbit"]
   .ui-status[data-status="running"]
-  > span::after,
+  > span:not(.skin-icon)::after,
 :root[data-skin-running-effect="orbit"]
   .task-row-status-dot[data-kind="running"]
-  > span::after {
+  > span:not(.skin-icon)::after {
   top: auto;
   bottom: -2px;
   background: var(--accent);
 }
 
-:root[data-skin-running-effect="wave"] .ui-status[data-status="running"] > span,
+:root[data-skin-running-effect="wave"]
+  .ui-status[data-status="running"]
+  > span:not(.skin-icon),
 :root[data-skin-running-effect="wave"]
   .task-row-status-dot[data-kind="running"]
-  > span {
+  > span:not(.skin-icon) {
   position: relative;
   width: 12px;
   height: 10px;
@@ -1295,16 +1367,16 @@
 
 :root[data-skin-running-effect="wave"]
   .ui-status[data-status="running"]
-  > span::before,
+  > span:not(.skin-icon)::before,
 :root[data-skin-running-effect="wave"]
   .ui-status[data-status="running"]
-  > span::after,
+  > span:not(.skin-icon)::after,
 :root[data-skin-running-effect="wave"]
   .task-row-status-dot[data-kind="running"]
-  > span::before,
+  > span:not(.skin-icon)::before,
 :root[data-skin-running-effect="wave"]
   .task-row-status-dot[data-kind="running"]
-  > span::after {
+  > span:not(.skin-icon)::after {
   content: "";
   position: absolute;
   top: 0;
@@ -1317,28 +1389,30 @@
 
 :root[data-skin-running-effect="wave"]
   .ui-status[data-status="running"]
-  > span::before,
+  > span:not(.skin-icon)::before,
 :root[data-skin-running-effect="wave"]
   .task-row-status-dot[data-kind="running"]
-  > span::before {
+  > span:not(.skin-icon)::before {
   left: 0;
   animation-delay: -250ms;
 }
 
 :root[data-skin-running-effect="wave"]
   .ui-status[data-status="running"]
-  > span::after,
+  > span:not(.skin-icon)::after,
 :root[data-skin-running-effect="wave"]
   .task-row-status-dot[data-kind="running"]
-  > span::after {
+  > span:not(.skin-icon)::after {
   right: 0;
   animation-delay: -500ms;
 }
 
-:root[data-skin-running-effect="beam"] .ui-status[data-status="running"] > span,
+:root[data-skin-running-effect="beam"]
+  .ui-status[data-status="running"]
+  > span:not(.skin-icon),
 :root[data-skin-running-effect="beam"]
   .task-row-status-dot[data-kind="running"]
-  > span {
+  > span:not(.skin-icon) {
   position: relative;
   width: 14px;
   height: 3px;
@@ -1351,10 +1425,10 @@
 
 :root[data-skin-running-effect="beam"]
   .ui-status[data-status="running"]
-  > span::after,
+  > span:not(.skin-icon)::after,
 :root[data-skin-running-effect="beam"]
   .task-row-status-dot[data-kind="running"]
-  > span::after {
+  > span:not(.skin-icon)::after {
   content: "";
   position: absolute;
   inset: 0;
@@ -1365,10 +1439,10 @@
 
 :root[data-skin-running-effect="sparkle"]
   .ui-status[data-status="running"]
-  > span,
+  > span:not(.skin-icon),
 :root[data-skin-running-effect="sparkle"]
   .task-row-status-dot[data-kind="running"]
-  > span {
+  > span:not(.skin-icon) {
   position: relative;
   width: 13px;
   height: 13px;
@@ -1380,16 +1454,16 @@
 
 :root[data-skin-running-effect="sparkle"]
   .ui-status[data-status="running"]
-  > span::before,
+  > span:not(.skin-icon)::before,
 :root[data-skin-running-effect="sparkle"]
   .ui-status[data-status="running"]
-  > span::after,
+  > span:not(.skin-icon)::after,
 :root[data-skin-running-effect="sparkle"]
   .task-row-status-dot[data-kind="running"]
-  > span::before,
+  > span:not(.skin-icon)::before,
 :root[data-skin-running-effect="sparkle"]
   .task-row-status-dot[data-kind="running"]
-  > span::after {
+  > span:not(.skin-icon)::after {
   content: "";
   position: absolute;
   inset: 0;
@@ -1408,13 +1482,102 @@
 
 :root[data-skin-running-effect="sparkle"]
   .ui-status[data-status="running"]
-  > span::after,
+  > span:not(.skin-icon)::after,
 :root[data-skin-running-effect="sparkle"]
   .task-row-status-dot[data-kind="running"]
-  > span::after {
+  > span:not(.skin-icon)::after {
   transform: rotate(45deg) scale(0.58);
   background: var(--accent);
   opacity: 0.72;
+}
+
+/* Keep the existing 10px status slot. The tail extends into the left gutter.
+   Match the default spinner only so a custom running effect takes precedence. */
+:root[data-skin="coral-aquarium"]:where([data-skin-running-effect="spinner"])
+  .task-row-status-dot[data-kind="running"]
+  > span:not(.skin-icon) {
+  position: relative;
+  left: -1px;
+  width: 12px;
+  height: 9px;
+  border: 0;
+  border-radius: 55% 65% 65% 55% / 50%;
+  background:
+    radial-gradient(circle at 76% 43%, var(--bg-app) 1px, transparent 1.3px),
+    linear-gradient(
+      105deg,
+      transparent 32%,
+      var(--text-primary) 34% 48%,
+      transparent 50%
+    ),
+    var(--status-running);
+  animation: reef-swim 1.8s ease-in-out infinite;
+}
+
+:root[data-skin="coral-aquarium"]:where([data-skin-running-effect="spinner"])
+  .task-row-status-dot[data-kind="running"]
+  > span:not(.skin-icon)::before {
+  content: "";
+  position: absolute;
+  top: 0;
+  right: 88%;
+  width: 6px;
+  height: 100%;
+  background: var(--status-running);
+  clip-path: polygon(0 0, 100% 40%, 100% 60%, 0 100%, 18% 50%);
+  transform-origin: right center;
+  animation: reef-tail 450ms ease-in-out infinite alternate;
+}
+
+:root[data-skin="coral-aquarium"]:where([data-skin-running-effect="spinner"])
+  .task-row-status-dot[data-kind="running"]
+  > span:not(.skin-icon)::after {
+  content: "";
+  position: absolute;
+  left: 100%;
+  top: 2px;
+  width: 3px;
+  height: 3px;
+  border: 1px solid var(--status-running);
+  border-radius: 50%;
+  opacity: 0;
+  animation: reef-bubble 1.8s ease-out infinite;
+}
+
+@keyframes reef-swim {
+  0%,
+  100% {
+    transform: translate(-1px, 1px) rotate(5deg);
+  }
+  45% {
+    transform: translate(1px, -1px) rotate(-8deg);
+  }
+}
+
+@keyframes reef-tail {
+  from {
+    transform: rotate(-22deg);
+  }
+  50% {
+    transform: scaleX(0.68);
+  }
+  to {
+    transform: rotate(22deg);
+  }
+}
+
+@keyframes reef-bubble {
+  0% {
+    transform: scale(0.5);
+  }
+  15% {
+    opacity: 1;
+  }
+  65%,
+  100% {
+    opacity: 0;
+    transform: translate(1px, -9px);
+  }
 }
 
 @keyframes skin-running-pulse {
@@ -1836,7 +1999,6 @@
   box-shadow: 0 0 10px color-mix(in srgb, var(--accent) 20%, transparent);
 }
 
-/* biome-ignore lint/style/noDescendingSpecificity: dock style variants intentionally follow earlier background rules */
 :root[data-skin-dock-style="floating"] .app-rail {
   background: transparent;
   padding-inline: 4px;
@@ -1885,10 +2047,52 @@
 }
 
 .skin-motion-layer {
+  /* A bright edge stays visible when the light theme uses dark accents on dark artwork. */
+  --skin-motion-highlight: var(--text-primary);
   position: absolute;
   inset: 0;
   pointer-events: none;
   opacity: var(--skin-motion-opacity, 0.26);
+}
+
+:root[data-theme="light"] .skin-motion-layer {
+  --skin-motion-highlight: var(--bg-panel);
+}
+
+.skin-live-canvas {
+  width: 100%;
+  height: 100%;
+}
+
+:root[data-skin-bg-app="true"] .skin-live-canvas {
+  opacity: calc(
+    var(--skin-motion-opacity) *
+    var(--skin-bg-app-opacity) *
+    (1 - var(--skin-bg-app-scrim-opacity))
+  );
+}
+
+.skin-scene-sandbox {
+  /* Explicitly match the transparent outer and inner srcdoc documents' `light`
+     color-scheme across Chromium/WebView2/WebKit so dark-mode host frames never
+     paint an opaque white backing canvas behind the sandbox. */
+  color-scheme: light;
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  border: 0;
+  background: transparent;
+  pointer-events: none;
+  opacity: var(--skin-sandbox-opacity, 1);
+}
+
+:root[data-skin-bg-app="true"] .skin-scene-sandbox {
+  opacity: calc(
+    var(--skin-sandbox-opacity, 1) *
+    var(--skin-bg-app-opacity, 1) *
+    (1 - var(--skin-bg-app-scrim-opacity, 0))
+  );
 }
 
 .skin-motion-layer--snow {
@@ -1912,8 +2116,47 @@
   display: block;
   object-fit: cover;
   object-position: var(--skin-bg-app-position, center);
+}
+
+/* Opacity and blur apply to the wallpaper as a group, so layers painted over
+   the video (windmill sails) blend as if they were part of it. */
+.skin-video-media {
+  position: absolute;
+  inset: 0;
   opacity: var(--skin-bg-app-opacity, 1);
   filter: blur(var(--skin-bg-app-blur, 0px));
+}
+
+/* Live windmill sails (WP-150). Canvases are painted once and turned by the compositor. */
+.skin-windmill,
+.skin-windmill-shadow-clip,
+.skin-windmill-still {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+}
+
+.skin-windmill-still {
+  opacity: calc(
+    var(--skin-bg-app-opacity, 1) *
+    (1 - var(--skin-bg-app-scrim-opacity, 0))
+  );
+}
+
+.skin-windmill-rotor,
+.skin-windmill-shadow,
+.skin-windmill-hub {
+  position: absolute;
+  display: block;
+}
+
+.skin-windmill-rotor,
+.skin-windmill-shadow {
+  will-change: transform;
+}
+
+.skin-windmill-shadow {
+  opacity: 0.33;
 }
 
 .skin-video-backdrop::after {
@@ -1935,6 +2178,37 @@
 .skin-scene-stage {
   position: absolute;
   pointer-events: none;
+}
+
+.skin-scene-layer-clip {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+}
+
+.skin-scene-layer-anchor {
+  position: absolute;
+  pointer-events: none;
+}
+
+.skin-scene-layer-mover {
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+  will-change: transform, opacity;
+}
+
+.skin-scene-layer-media {
+  display: block;
+  width: 100%;
+  height: auto;
+  user-select: none;
+  pointer-events: none;
+}
+
+.skin-scene-layer-anchor[data-fixed-height="true"] .skin-scene-layer-media {
+  height: 100%;
+  object-fit: contain;
 }
 
 .skin-scene-effect {
@@ -2540,10 +2814,10 @@
   height: 62%;
   border-radius: 50%;
   filter: blur(48px);
-  opacity: calc(var(--skin-motion-intensity, 0.5) * 0.82);
+  opacity: 0.82;
   mix-blend-mode: screen;
   will-change: transform, opacity;
-  animation: skin-motion-aurora-drift var(--skin-motion-slow, 20000ms)
+  animation: skin-motion-aurora-drift var(--skin-motion-medium, 14000ms)
     ease-in-out infinite;
 }
 
@@ -2565,7 +2839,7 @@
     color-mix(in srgb, var(--status-running) 62%, transparent),
     transparent 68%
   );
-  animation-delay: calc(var(--skin-motion-fast, 9000ms) * -1);
+  animation-delay: calc(var(--skin-motion-medium, 14000ms) * -0.25);
 }
 
 .skin-motion-aurora--3 {
@@ -2578,7 +2852,7 @@
     color-mix(in srgb, var(--status-done) 44%, transparent),
     transparent 66%
   );
-  animation-delay: calc(var(--skin-motion-medium, 14000ms) * -1);
+  animation-delay: calc(var(--skin-motion-medium, 14000ms) * -0.5);
 }
 
 .skin-motion-aurora--4 {
@@ -2591,18 +2865,18 @@
     color-mix(in srgb, var(--status-approval) 34%, transparent),
     transparent 68%
   );
-  animation-delay: calc(var(--skin-motion-slow, 20000ms) * -0.5);
+  animation-delay: calc(var(--skin-motion-medium, 14000ms) * -0.75);
 }
 
 @keyframes skin-motion-aurora-drift {
   0%,
   100% {
-    transform: translate3d(-8%, -4%, 0) scale(1);
-    opacity: calc(var(--skin-motion-intensity, 0.5) * 0.68);
+    transform: translate3d(-16%, -9%, 0) scale(1);
+    opacity: 0.36;
   }
   50% {
-    transform: translate3d(10%, 8%, 0) scale(1.18);
-    opacity: calc(var(--skin-motion-intensity, 0.5) * 0.95);
+    transform: translate3d(20%, 14%, 0) scale(1.18);
+    opacity: 0.95;
   }
 }
 
@@ -2610,16 +2884,19 @@
   position: absolute;
   left: var(--skin-motion-x, 50%);
   top: var(--skin-motion-y, 50%);
-  width: 4px;
-  height: 4px;
+  width: 7px;
+  height: 7px;
   border-radius: 50%;
-  background: var(--accent);
-  opacity: calc(var(--skin-motion-intensity, 0.5) * 0.95);
-  box-shadow: 0 0 6px color-mix(in srgb, var(--accent) 55%, transparent);
+  background: var(--skin-motion-highlight);
+  opacity: 0.95;
+  box-shadow: 0 0 9px 3px color-mix(in srgb, var(--accent) 60%, transparent);
   transform: scale(var(--skin-motion-scale, 1));
-  animation: skin-motion-particle-float var(--skin-motion-medium, 14000ms)
+  animation: skin-motion-particle-float var(--skin-motion-fast, 9000ms)
     ease-in-out infinite;
-  animation-delay: var(--skin-motion-delay, 0ms);
+  animation-delay: calc(
+    var(--skin-motion-fast, 9000ms) *
+    var(--skin-motion-phase)
+  );
   will-change: transform, opacity;
 }
 
@@ -2627,33 +2904,36 @@
   0%,
   100% {
     transform: translate3d(0, 0, 0) scale(var(--skin-motion-scale, 1));
-    opacity: calc(var(--skin-motion-intensity, 0.5) * 0.35);
+    opacity: 0.35;
   }
   50% {
-    transform: translate3d(14px, -30px, 0)
+    transform: translate3d(var(--skin-motion-drift), -12vh, 0)
       scale(calc(var(--skin-motion-scale, 1) * 1.25));
-    opacity: calc(var(--skin-motion-intensity, 0.5) * 1);
+    opacity: 1;
   }
 }
 
 .skin-motion-petal {
   position: absolute;
-  top: -8%;
+  top: 0;
   left: var(--skin-motion-x, 50%);
-  width: 9px;
-  height: 6px;
+  width: 18px;
+  height: 12px;
   border-radius: 70% 30% 65% 35%;
   background: linear-gradient(
     135deg,
-    color-mix(in srgb, var(--accent) 78%, transparent),
-    color-mix(in srgb, var(--status-approval) 42%, transparent)
+    var(--skin-motion-highlight),
+    var(--accent) 50%,
+    var(--status-approval)
   );
-  opacity: calc(var(--skin-motion-intensity, 0.5) * 0.9);
-  transform: rotate(var(--skin-motion-rotate, 0deg))
-    scale(var(--skin-motion-scale, 1));
-  animation: skin-motion-petal-fall var(--skin-motion-slow, 20000ms) linear
+  opacity: 0.9;
+  scale: var(--skin-motion-scale, 1);
+  animation: skin-motion-petal-fall var(--skin-motion-medium, 14000ms) linear
     infinite;
-  animation-delay: var(--skin-motion-delay, 0ms);
+  animation-delay: calc(
+    var(--skin-motion-medium, 14000ms) *
+    var(--skin-motion-phase)
+  );
   will-change: transform, opacity;
 }
 
@@ -2663,14 +2943,14 @@
     opacity: 0;
   }
   12% {
-    opacity: calc(var(--skin-motion-intensity, 0.5) * 0.95);
+    opacity: 0.95;
   }
   50% {
     transform: translate3d(var(--skin-motion-drift, 18px), 52vh, 0)
       rotate(calc(var(--skin-motion-rotate, 0deg) + 200deg));
   }
   88% {
-    opacity: calc(var(--skin-motion-intensity, 0.5) * 0.82);
+    opacity: 0.82;
   }
   100% {
     transform: translate3d(
@@ -2688,18 +2968,18 @@
   inset: -22% -10% -10%;
   background-image:
     linear-gradient(
-      color-mix(in srgb, var(--accent) 18%, transparent) 1px,
-      transparent 1px
+      color-mix(in srgb, var(--accent) 46%, transparent) 2px,
+      transparent 2px
     ),
     linear-gradient(
       90deg,
-      color-mix(in srgb, var(--accent) 18%, transparent) 1px,
-      transparent 1px
+      color-mix(in srgb, var(--accent) 46%, transparent) 2px,
+      transparent 2px
     );
   background-size: 52px 52px;
   transform: perspective(620px) rotateX(58deg) translateY(12%);
   transform-origin: center bottom;
-  opacity: calc(var(--skin-motion-intensity, 0.5) * 0.95);
+  opacity: 0.95;
   mask-image: linear-gradient(
     to top,
     transparent 4%,
@@ -2726,24 +3006,27 @@
 .skin-motion-grid-scan {
   position: absolute;
   inset-inline: 0;
-  top: -30%;
+  top: -34%;
   height: 34%;
   background: linear-gradient(
     to bottom,
     transparent,
-    color-mix(in srgb, var(--accent) 22%, transparent),
+    color-mix(in srgb, var(--accent) 34%, transparent) 50%,
+    var(--skin-motion-highlight) 51%,
+    color-mix(in srgb, var(--accent) 24%, transparent) 52%,
     transparent
   );
   animation: skin-motion-grid-scan var(--skin-motion-fast, 9000ms) linear
     infinite;
+  animation-delay: calc(var(--skin-motion-fast, 9000ms) * -0.25);
 }
 
 @keyframes skin-motion-grid-scan {
   from {
-    transform: translate3d(0, -20%, 0);
+    transform: translate3d(0, 0, 0);
   }
   to {
-    transform: translate3d(0, 420%, 0);
+    transform: translate3d(0, 400%, 0);
   }
 }
 
@@ -2754,25 +3037,31 @@
   width: 240px;
   height: 240px;
   margin: -120px 0 0 -120px;
-  border: 2px solid color-mix(in srgb, var(--accent) 42%, transparent);
+  border: 5px solid
+    color-mix(in srgb, var(--accent) 40%, var(--skin-motion-highlight));
+  box-shadow: 0 0 12px 2px color-mix(in srgb, var(--accent) 50%, transparent);
   border-radius: 50%;
   opacity: 0;
-  animation: skin-motion-ripple-expand 7200ms ease-out infinite;
+  --ripple-duration: calc(var(--skin-motion-fast, 9000ms) * 0.8);
+  animation: skin-motion-ripple-expand var(--ripple-duration) linear infinite;
   will-change: transform, opacity;
 }
 
 .skin-motion-ripple--2 {
-  animation-delay: -2400ms;
+  animation-delay: calc(var(--ripple-duration) / -3);
 }
 
 .skin-motion-ripple--3 {
-  animation-delay: -4800ms;
+  animation-delay: calc(var(--ripple-duration) * -2 / 3);
 }
 
 @keyframes skin-motion-ripple-expand {
   0% {
     transform: scale(0.18);
-    opacity: calc(var(--skin-motion-intensity, 0.5) * 0.95);
+    opacity: 0;
+  }
+  10% {
+    opacity: 0.95;
   }
   100% {
     transform: scale(2.6);
@@ -2874,6 +3163,11 @@
 }
 
 @media (prefers-reduced-motion: reduce) {
+  .skin-motion-petal {
+    top: calc(5% - 100% * var(--skin-motion-phase));
+    rotate: var(--skin-motion-rotate);
+  }
+
   /* Static snow scene: flakes rest at scattered positions instead of animating. */
   .skin-motion-snowflake {
     top: var(--skin-snow-rest-y, 50%);
@@ -2943,6 +3237,251 @@
     .sidebar-project-row[data-running="true"]::after,
   :root[data-skin-project-running-effect="shimmer"]
     .sidebar-scratch-header[data-running="true"]::after {
+    display: none;
+  }
+}
+
+/* 7.4b Composer styles & zero-script GPU dynamic effects (contract v1.58) */
+:root[data-skin-composer-style="glass"] .prompt-editor {
+  backdrop-filter: blur(var(--skin-composer-blur, 10px)) saturate(1.22);
+  -webkit-backdrop-filter: blur(var(--skin-composer-blur, 10px)) saturate(1.22);
+  border-color: color-mix(in srgb, var(--text-primary) 18%, var(--border));
+  box-shadow:
+    inset 0 1px 0 color-mix(in srgb, var(--text-primary) 20%, transparent),
+    inset 0 -1px 0 color-mix(in srgb, var(--border-strong) 40%, transparent),
+    var(--shadow-composer);
+}
+
+:root[data-skin-composer-style="pill"] .prompt-editor {
+  border-radius: calc(var(--radius-composer) + 8px);
+}
+
+:root[data-skin-composer-style="pill"] .prompt-editor .prompt-input {
+  border-radius: calc(var(--radius-composer) + 8px)
+    calc(var(--radius-composer) + 8px) 0 0;
+  padding-inline: 18px;
+}
+
+:root[data-skin-composer-style="pill"] .prompt-editor .prompt-toolbar {
+  padding-inline: 14px;
+}
+
+:root[data-skin-composer-style="minimal"] .prompt-editor {
+  border-color: color-mix(in srgb, var(--border) 55%, transparent);
+  box-shadow: var(--shadow-frame);
+}
+
+:root[data-skin-composer-style="bordered"] .prompt-editor {
+  border-color: color-mix(in srgb, var(--accent) 46%, var(--border-strong));
+  box-shadow:
+    0 0 0 1px color-mix(in srgb, var(--accent) 18%, transparent),
+    inset 0 0 0 1px color-mix(in srgb, var(--accent) 12%, transparent),
+    var(--shadow-composer);
+}
+
+:root[data-skin-composer-style="floating"] .prompt-editor {
+  border-color: color-mix(in srgb, var(--border-strong) 78%, transparent);
+  box-shadow:
+    var(--shadow-floating),
+    inset 0 1px 0 color-mix(in srgb, var(--text-primary) 12%, transparent);
+  transition:
+    transform var(--motion-standard),
+    border-color var(--motion-fast),
+    box-shadow var(--motion-standard);
+}
+
+/* Composer dynamic effects (base .prompt-editor rules before higher-specificity focus/light rules) */
+:root[data-skin-composer-effect="glow"] .prompt-editor {
+  animation: skin-composer-glow 3600ms ease-in-out infinite;
+}
+
+:root[data-skin-composer-effect="pulse"] .prompt-editor {
+  animation: skin-composer-pulse 3200ms ease-in-out infinite;
+}
+
+:root[data-skin-composer-style="glass"][data-theme="light"] .prompt-editor {
+  border-color: color-mix(in srgb, var(--bg-panel) 72%, var(--border-strong));
+  box-shadow:
+    inset 0 1px 0 color-mix(in srgb, var(--bg-panel) 88%, transparent),
+    inset 0 -1px 0 color-mix(in srgb, var(--border-strong) 34%, transparent),
+    var(--shadow-composer);
+}
+
+:root[data-skin-composer-glass="true"] .prompt-editor:focus-within {
+  border-color: color-mix(in srgb, var(--accent) 52%, var(--border-strong));
+}
+
+:root[data-skin-composer-style="minimal"] .prompt-editor:focus-within {
+  border-color: color-mix(in srgb, var(--accent) 55%, transparent);
+  box-shadow:
+    0 0 0 1px color-mix(in srgb, var(--accent) 22%, transparent),
+    var(--shadow-frame);
+}
+
+:root[data-skin-composer-style="bordered"] .prompt-editor:focus-within {
+  border-color: color-mix(in srgb, var(--accent) 78%, var(--border-strong));
+  box-shadow:
+    0 0 0 2px color-mix(in srgb, var(--accent) 22%, transparent),
+    var(--shadow-composer);
+}
+
+:root[data-skin-composer-style="floating"] .prompt-editor:focus-within {
+  transform: translateY(-1px);
+  border-color: color-mix(in srgb, var(--accent) 56%, var(--border-strong));
+}
+
+:root[data-skin-composer-effect="glow"] .prompt-editor:focus-within {
+  animation-duration: 2400ms;
+}
+
+@keyframes skin-composer-glow {
+  0%,
+  100% {
+    box-shadow:
+      var(--shadow-composer),
+      0 0 0 1px color-mix(in srgb, var(--accent) 18%, transparent),
+      0 0 14px color-mix(in srgb, var(--accent) 12%, transparent);
+  }
+  50% {
+    box-shadow:
+      var(--shadow-composer),
+      0 0 0 1px color-mix(in srgb, var(--accent) 42%, transparent),
+      0 0 24px color-mix(in srgb, var(--accent) 26%, transparent);
+  }
+}
+
+:root[data-skin-composer-effect="borderFlow"] .prompt-editor-fx {
+  padding: 1.5px;
+  -webkit-mask:
+    linear-gradient(var(--text-primary) 0 0) content-box,
+    linear-gradient(var(--text-primary) 0 0);
+  -webkit-mask-composite: xor;
+  mask:
+    linear-gradient(var(--text-primary) 0 0) content-box,
+    linear-gradient(var(--text-primary) 0 0);
+  mask-composite: exclude;
+}
+
+:root[data-skin-composer-effect="borderFlow"] .prompt-editor-fx::before {
+  content: "";
+  position: absolute;
+  inset: -120%;
+  background: conic-gradient(
+    from 0deg,
+    transparent 0deg,
+    transparent 120deg,
+    color-mix(in srgb, var(--accent) 85%, transparent) 165deg,
+    color-mix(in srgb, var(--status-running) 75%, transparent) 195deg,
+    transparent 245deg,
+    transparent 360deg
+  );
+  animation: skin-composer-border-flow 6400ms linear infinite;
+  will-change: transform;
+}
+
+:root[data-skin-composer-effect="aurora"] .prompt-editor-fx::before {
+  content: "";
+  position: absolute;
+  inset: -40% -25%;
+  background:
+    radial-gradient(
+      48% 70% at 22% 35%,
+      color-mix(in srgb, var(--accent) 22%, transparent),
+      transparent 70%
+    ),
+    radial-gradient(
+      46% 68% at 78% 65%,
+      color-mix(in srgb, var(--status-done) 18%, transparent),
+      transparent 70%
+    ),
+    radial-gradient(
+      42% 62% at 52% 20%,
+      color-mix(in srgb, var(--status-approval) 14%, transparent),
+      transparent 72%
+    );
+  opacity: 0.72;
+  animation: skin-composer-aurora 9500ms ease-in-out infinite alternate;
+  will-change: transform, opacity;
+}
+
+:root[data-skin-composer-effect="borderFlow"]
+  .prompt-editor:focus-within
+  .prompt-editor-fx::before {
+  animation-duration: 3800ms;
+}
+
+@keyframes skin-composer-border-flow {
+  from {
+    transform: rotate(0deg);
+  }
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+:root[data-skin-composer-effect="shimmer"] .prompt-editor-fx::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  width: 48%;
+  background: linear-gradient(
+    112deg,
+    transparent 0%,
+    color-mix(in srgb, var(--text-primary) 5%, transparent) 32%,
+    color-mix(in srgb, var(--accent) 16%, transparent) 50%,
+    color-mix(in srgb, var(--text-primary) 5%, transparent) 68%,
+    transparent 100%
+  );
+  transform: translate3d(-150%, 0, 0);
+  animation: skin-composer-shimmer 5600ms ease-in-out infinite;
+  will-change: transform;
+}
+
+@keyframes skin-composer-shimmer {
+  0%,
+  55% {
+    transform: translate3d(-150%, 0, 0);
+  }
+  100% {
+    transform: translate3d(340%, 0, 0);
+  }
+}
+
+@keyframes skin-composer-aurora {
+  0% {
+    transform: translate3d(-6%, 2%, 0) scale(1);
+    opacity: 0.56;
+  }
+  100% {
+    transform: translate3d(6%, -3%, 0) scale(1.06);
+    opacity: 0.88;
+  }
+}
+
+@keyframes skin-composer-pulse {
+  0%,
+  100% {
+    border-color: color-mix(in srgb, var(--accent) 28%, var(--border-strong));
+    box-shadow:
+      var(--shadow-composer),
+      0 0 0 0 color-mix(in srgb, var(--accent) 28%, transparent);
+  }
+  50% {
+    border-color: color-mix(in srgb, var(--accent) 68%, var(--border-strong));
+    box-shadow:
+      var(--shadow-composer),
+      0 0 0 3px color-mix(in srgb, var(--accent) 16%, transparent);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  :root[data-skin-composer-effect] .prompt-editor,
+  :root[data-skin-composer-effect] .prompt-editor-fx::before,
+  :root[data-skin-composer-effect] .prompt-editor-fx::after {
+    animation: none;
+  }
+
+  :root[data-skin-composer-effect="shimmer"] .prompt-editor-fx::after {
     display: none;
   }
 }

@@ -3,7 +3,7 @@
   "id": "manga-panel",
   "name": "Manga Panel",
   "author": "Ink Panel",
-  "version": "2.0.0",
+  "version": "2.1.0",
   "description": "Monochrome manga paper with screentone halftone wallpaper, ink speed-line icons, and cinnabar-red focus rings.",
   "tags": [
     "light",
@@ -90,8 +90,15 @@
     "appLogo": "assets/icons/spark-burst.svg",
     "navNewChat": "assets/icons/chat-bubble.svg",
     "composerSend": "assets/icons/speed-send.svg",
-    "emptyStateEmblem": "assets/icons/bang.svg"
+    "emptyStateEmblem": "assets/icons/bang.svg",
+    "statusRunning": "assets/icons/status-running.svg",
+    "statusStarting": "assets/icons/status-starting.svg",
+    "statusApproval": "assets/icons/status-approval.svg",
+    "statusUnread": "assets/icons/status-unread.svg",
+    "statusIdle": "assets/icons/status-idle.svg",
+    "statusFailed": "assets/icons/status-failed.svg"
   },
   "iconStrokeWidth": 1.8,
-  "customCssPath": null
+  "customCssPath": null,
+  "effectsCssPath": "effects.css"
 }

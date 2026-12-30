@@ -1211,6 +1211,8 @@
 
 .conversation-composer {
   flex: none;
+  min-width: 0;
+  container-type: inline-size;
   background: var(--bg-panel);
 }
 
@@ -1438,6 +1440,7 @@
 }
 
 .shell-body[data-drawer="true"] .right-panel {
+  background: var(--bg-elevated);
   box-shadow: var(--shadow-floating);
 }
 

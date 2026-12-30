@@ -594,6 +594,14 @@ pub struct ProviderConfig {
     pub enabled: bool,
     #[serde(default)]
     pub disabled_models: Vec<String>,
+    /// Active third-party endpoint profile ID (`None` uses official account / CLI defaults).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
+    pub active_endpoint_id: Option<String>,
+    /// Saved third-party model / compatible gateway profiles (non-secret metadata only).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[ts(as = "Option<Vec<crate::ProviderEndpointProfile>>", optional)]
+    pub endpoints: Vec<crate::ProviderEndpointProfile>,
 }
 
 const fn default_provider_enabled() -> bool {
@@ -609,6 +617,8 @@ impl Default for ProviderConfig {
             env: Vec::new(),
             enabled: default_provider_enabled(),
             disabled_models: Vec::new(),
+            active_endpoint_id: None,
+            endpoints: Vec::new(),
         }
     }
 }

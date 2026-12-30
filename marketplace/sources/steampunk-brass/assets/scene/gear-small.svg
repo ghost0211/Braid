@@ -1,0 +1,30 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 120 120" fill="none">
+  <defs>
+    <radialGradient id="sbGearSmBody" cx="40%" cy="35%" r="65%">
+      <stop offset="0%" stop-color="#f8dfa6"/>
+      <stop offset="48%" stop-color="#d4893b"/>
+      <stop offset="85%" stop-color="#8f4f1c"/>
+      <stop offset="100%" stop-color="#552d0d"/>
+    </radialGradient>
+    <radialGradient id="sbGearSmHub" cx="38%" cy="35%" r="65%">
+      <stop offset="0%" stop-color="#ffecb8"/>
+      <stop offset="60%" stop-color="#c98031"/>
+      <stop offset="100%" stop-color="#5b320e"/>
+    </radialGradient>
+  </defs>
+  <path d="M96.08 51.78 L107.22 51.38 L116.66 53.75 L116.66 66.25 L107.22 68.62 L96.08 68.22 L91.32 79.70 L99.49 87.29 L104.48 95.64 L95.64 104.48 L87.29 99.49 L79.70 91.32 L68.22 96.08 L68.62 107.22 L66.25 116.66 L53.75 116.66 L51.38 107.22 L51.78 96.08 L40.30 91.32 L32.71 99.49 L24.36 104.48 L15.52 95.64 L20.51 87.29 L28.68 79.70 L23.92 68.22 L12.78 68.62 L3.34 66.25 L3.34 53.75 L12.78 51.38 L23.92 51.78 L28.68 40.30 L20.51 32.71 L15.52 24.36 L24.36 15.52 L32.71 20.51 L40.30 28.68 L51.78 23.92 L51.38 12.78 L53.75 3.34 L66.25 3.34 L68.62 12.78 L68.22 23.92 L79.70 28.68 L87.29 20.51 L95.64 15.52 L104.48 24.36 L99.49 32.71 L91.32 40.30 Z M88.96 65.63 A29.50 29.50 0 0 1 65.63 88.96 L63.24 76.69 A17.00 17.00 0 0 0 76.69 63.24 Z M54.37 88.96 A29.50 29.50 0 0 1 31.04 65.63 L43.31 63.24 A17.00 17.00 0 0 0 56.76 76.69 Z M31.04 54.37 A29.50 29.50 0 0 1 54.37 31.04 L56.76 43.31 A17.00 17.00 0 0 0 43.31 56.76 Z M65.63 31.04 A29.50 29.50 0 0 1 88.96 54.37 L76.69 56.76 A17.00 17.00 0 0 0 63.24 43.31 Z" fill="url(#sbGearSmBody)" fill-rule="evenodd" stroke="#ffe5a3" stroke-opacity="0.65" stroke-width="1.15" stroke-linejoin="round"/>
+  <circle cx="60" cy="60" r="36.5" stroke="#53300d" stroke-opacity="0.7" stroke-width="1.2"/>
+  <circle cx="60" cy="60" r="30.5" stroke="#f7dca0" stroke-opacity="0.5" stroke-width="0.9"/>
+  <circle cx="60" cy="60" r="16.2" stroke="#6fc3b2" stroke-opacity="0.6" stroke-width="1.4" stroke-dasharray="4 3"/>
+  <circle cx="90.95" cy="72.82" r="1.50" fill="#f7dca0" stroke="#5a3612" stroke-width="0.9"/>
+  <circle cx="72.82" cy="90.95" r="1.50" fill="#f7dca0" stroke="#5a3612" stroke-width="0.9"/>
+  <circle cx="47.18" cy="90.95" r="1.50" fill="#f7dca0" stroke="#5a3612" stroke-width="0.9"/>
+  <circle cx="29.05" cy="72.82" r="1.50" fill="#f7dca0" stroke="#5a3612" stroke-width="0.9"/>
+  <circle cx="29.05" cy="47.18" r="1.50" fill="#f7dca0" stroke="#5a3612" stroke-width="0.9"/>
+  <circle cx="47.18" cy="29.05" r="1.50" fill="#f7dca0" stroke="#5a3612" stroke-width="0.9"/>
+  <circle cx="72.82" cy="29.05" r="1.50" fill="#f7dca0" stroke="#5a3612" stroke-width="0.9"/>
+  <circle cx="90.95" cy="47.18" r="1.50" fill="#f7dca0" stroke="#5a3612" stroke-width="0.9"/>
+  <circle cx="60" cy="60" r="13.5" fill="url(#sbGearSmHub)" stroke="#ffe5a3" stroke-opacity="0.6" stroke-width="1.1"/>
+  <polygon points="69.50,60.00 64.75,68.23 55.25,68.23 50.50,60.00 55.25,51.77 64.75,51.77" fill="#3b230c" fill-opacity="0.55" stroke="#f2cf7e" stroke-opacity="0.75" stroke-width="1"/>
+  <circle cx="60" cy="60" r="5" fill="#1b1209" stroke="#6fc3b2" stroke-opacity="0.85" stroke-width="1.3"/>
+</svg>

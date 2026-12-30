@@ -1,6 +1,8 @@
 import type {
   SaveCustomSkinInput,
   SkinBackgroundMotion,
+  SkinComposerEffect,
+  SkinComposerStyle,
   SkinDetail,
   SkinDockStyle,
   SkinFolderStyle,
@@ -22,6 +24,7 @@ import {
   type ResolvedVideoBackdrop,
   teardownSkinRuntime,
 } from "../features/skins/runtime";
+import type { ResolvedSceneSandbox } from "../features/skins/scene-sandbox";
 import { api } from "../lib/ipc";
 import { pruneDeletedSkinOverride } from "./skin-overrides";
 
@@ -39,13 +42,18 @@ interface SkinsState {
   iconAssets: Partial<Record<SkinIconSlot, ResolvedSkinIcon>>;
   iconStrokeWidth: number | null;
   activeCodeTheme: string | null;
+  skinRev: number;
+  effectiveTheme: "dark" | "light";
   lockedPolarity: "dark" | "light" | null;
   runningEffect: SkinRunningEffect;
   dockStyle: SkinDockStyle;
   folderStyle: SkinFolderStyle;
   projectRunningEffect: SkinProjectRunningEffect;
+  composerStyle: SkinComposerStyle;
+  composerEffect: SkinComposerEffect;
   backgroundMotion: SkinBackgroundMotion | null;
   sceneBackdrop: ResolvedSceneBackdrop | null;
+  sceneSandbox: ResolvedSceneSandbox | null;
   videoBackdrop: ResolvedVideoBackdrop | null;
   loading: boolean;
   ready: boolean;
@@ -89,13 +97,18 @@ export const useSkinsStore = create<SkinsState>((set, get) => {
       iconAssets: applied.iconAssets,
       iconStrokeWidth: applied.iconStrokeWidth,
       activeCodeTheme: applied.codeTheme,
+      skinRev: applied.styleRevision,
+      effectiveTheme: applied.effectiveTheme,
       lockedPolarity: applied.lockedPolarity,
       runningEffect: applied.runningEffect,
       dockStyle: applied.dockStyle,
       folderStyle: applied.folderStyle,
       projectRunningEffect: applied.projectRunningEffect,
+      composerStyle: applied.composerStyle,
+      composerEffect: applied.composerEffect,
       backgroundMotion: applied.backgroundMotion,
       sceneBackdrop: applied.sceneBackdrop,
+      sceneSandbox: applied.sceneSandbox,
       videoBackdrop: applied.videoBackdrop,
     });
   }
@@ -107,13 +120,18 @@ export const useSkinsStore = create<SkinsState>((set, get) => {
     iconAssets: {},
     iconStrokeWidth: null,
     activeCodeTheme: null,
+    skinRev: 0,
+    effectiveTheme: "dark",
     lockedPolarity: null,
     runningEffect: "spinner",
     dockStyle: "default",
     folderStyle: "default",
     projectRunningEffect: "pulse",
+    composerStyle: "default",
+    composerEffect: "none",
     backgroundMotion: null,
     sceneBackdrop: null,
+    sceneSandbox: null,
     videoBackdrop: null,
     loading: false,
     ready: false,
@@ -138,8 +156,11 @@ export const useSkinsStore = create<SkinsState>((set, get) => {
         ...current,
         activeSkinId: skinId,
       });
-      // Explicit user skin selection overrides startup safe-mode UI display for the chosen skin.
-      const effective: SkinSettings = { ...saved, safeMode: false };
+      // Keep BRAID_SAFE_SKIN=1 enforced for the current process whenever backend reports safeMode=true (I17).
+      const effective: SkinSettings = {
+        ...saved,
+        safeMode: Boolean(saved.safeMode || current.safeMode),
+      };
       set({ settings: effective });
       await applyBySettings(effective);
     },
@@ -215,13 +236,18 @@ export const useSkinsStore = create<SkinsState>((set, get) => {
         iconAssets: applied.iconAssets,
         iconStrokeWidth: applied.iconStrokeWidth,
         activeCodeTheme: applied.codeTheme,
+        skinRev: applied.styleRevision,
+        effectiveTheme: applied.effectiveTheme,
         lockedPolarity: applied.lockedPolarity,
         runningEffect: applied.runningEffect,
         dockStyle: applied.dockStyle,
         folderStyle: applied.folderStyle,
         projectRunningEffect: applied.projectRunningEffect,
+        composerStyle: applied.composerStyle,
+        composerEffect: applied.composerEffect,
         backgroundMotion: applied.backgroundMotion,
         sceneBackdrop: applied.sceneBackdrop,
+        sceneSandbox: applied.sceneSandbox,
         videoBackdrop: applied.videoBackdrop,
       }),
 
@@ -235,13 +261,17 @@ export const useSkinsStore = create<SkinsState>((set, get) => {
         iconAssets: {},
         iconStrokeWidth: null,
         activeCodeTheme: null,
+        effectiveTheme: "dark",
         lockedPolarity: null,
         runningEffect: "spinner",
         dockStyle: "default",
         folderStyle: "default",
         projectRunningEffect: "pulse",
+        composerStyle: "default",
+        composerEffect: "none",
         backgroundMotion: null,
         sceneBackdrop: null,
+        sceneSandbox: null,
         videoBackdrop: null,
         loading: false,
         ready: false,

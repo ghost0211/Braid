@@ -1,3 +1,4 @@
+import { ChevronRight } from "lucide-react";
 import {
   type MouseEvent,
   useCallback,
@@ -49,19 +50,29 @@ export function TurnTimelineRail({
     turns.some(({ turnNumber }) => turnNumber === currentTurnNumber),
   )?.key;
   const nodes = useMemo(
-    () => flattenTurnTimeline(groups, expandedGroupKey),
-    [groups, expandedGroupKey],
+    () => flattenTurnTimeline(groups, expandedGroupKey, now, locale),
+    [groups, expandedGroupKey, now, locale],
   );
   const [openKey, setOpenKey] = useState<string | null>(null);
+  const [selectedClusterGroupKey, setSelectedClusterGroupKey] = useState<
+    string | null
+  >(null);
   const panelId = useId();
   const openNode = nodes.find(({ key }) => key === openKey);
   if (openKey && !openNode) setOpenKey(null);
+  const activeClusterGroup =
+    openNode?.kind === "clusterPill"
+      ? (openNode.groups.find(({ key }) => key === selectedClusterGroupKey) ??
+        openNode.groups[0])
+      : undefined;
   const activeNode = nodes.find(
     (node) => node.kind === "dot" && node.turn.turnNumber === currentTurnNumber,
   );
   const rail = useRef<HTMLElement>(null);
   const track = useRef<HTMLDivElement>(null);
   const panel = useRef<HTMLElement>(null);
+  const clusterGroupsList = useRef<HTMLElement>(null);
+  const clusterTurnsList = useRef<HTMLDivElement>(null);
   const buttons = useRef(new Map<string, HTMLButtonElement>());
   const closeTimer = useRef<number | undefined>(undefined);
   const focusAfterJump = useRef<string | null>(null);
@@ -85,6 +96,9 @@ export function TurnTimelineRail({
 
   function show(key: string) {
     cancelClose();
+    if (key !== openKey) {
+      setSelectedClusterGroupKey(null);
+    }
     setOpenKey(key);
   }
 
@@ -99,6 +113,7 @@ export function TurnTimelineRail({
   function close() {
     cancelClose();
     setOpenKey(null);
+    setSelectedClusterGroupKey(null);
   }
 
   function scheduleClose() {
@@ -196,79 +211,97 @@ export function TurnTimelineRail({
       }}
     >
       <div className="turn-timeline-track" ref={track} onScroll={placePanel}>
-        {nodes.map((node) => (
-          <button
-            key={node.key}
-            ref={(element) => {
-              if (element) buttons.current.set(node.key, element);
-              else buttons.current.delete(node.key);
-            }}
-            type="button"
-            className="turn-timeline-node"
-            data-kind={node.kind}
-            aria-current={node === activeNode ? "location" : undefined}
-            aria-expanded={
-              node.kind === "dayPill" ? node.key === openKey : undefined
-            }
-            aria-describedby={
-              node.kind === "dot" && node.key === openKey ? panelId : undefined
-            }
-            aria-controls={
-              node.kind === "dayPill" && node.key === openKey
-                ? panelId
-                : undefined
-            }
-            aria-keyshortcuts={
-              node.kind === "dayPill" ? "ArrowRight" : undefined
-            }
-            aria-label={
-              node.kind === "dot"
-                ? t("conversation.timeline.jumpToTurn", {
-                    turn: node.turn.turnNumber,
-                  })
-                : t("conversation.timeline.dayTurns", {
-                    title: node.title,
-                    count: node.turns.length,
-                  })
-            }
-            onMouseEnter={(event) => hover(event, node.key)}
-            onMouseLeave={scheduleClose}
-            onMouseMove={(event) => {
-              if (jumpPointer.current) hover(event, node.key);
-            }}
-            onFocus={() => {
-              if (focusAfterJump.current !== node.key) show(node.key);
-            }}
-            onKeyDown={(event) => {
-              if (
-                event.key !== "ArrowRight" ||
-                openNode?.kind !== "dayPill" ||
-                openKey !== node.key
-              )
-                return;
-              event.preventDefault();
-              panel.current?.querySelector("button")?.focus();
-            }}
-            onClick={(event) => {
-              if (node.kind === "dot") jump(node.turn, event);
-              else jump(node.turns[0], event, true);
-            }}
-          >
-            <span aria-hidden="true" />
-          </button>
-        ))}
+        {nodes.map((node) => {
+          const isMenuNode =
+            node.kind === "dayPill" || node.kind === "clusterPill";
+          return (
+            <button
+              key={node.key}
+              ref={(element) => {
+                if (element) buttons.current.set(node.key, element);
+                else buttons.current.delete(node.key);
+              }}
+              type="button"
+              className="turn-timeline-node"
+              data-kind={node.kind}
+              aria-current={node === activeNode ? "location" : undefined}
+              aria-expanded={isMenuNode ? node.key === openKey : undefined}
+              aria-describedby={
+                node.kind === "dot" && node.key === openKey
+                  ? panelId
+                  : undefined
+              }
+              aria-controls={
+                isMenuNode && node.key === openKey ? panelId : undefined
+              }
+              aria-keyshortcuts={isMenuNode ? "ArrowRight" : undefined}
+              aria-label={
+                node.kind === "dot"
+                  ? t("conversation.timeline.jumpToTurn", {
+                      turn: node.turn.turnNumber,
+                    })
+                  : node.kind === "dayPill"
+                    ? t("conversation.timeline.dayTurns", {
+                        title: node.title,
+                        count: node.turns.length,
+                      })
+                    : t("conversation.timeline.clusterTurns", {
+                        title: node.title,
+                        groups: node.groups.length,
+                        count: node.turnCount,
+                      })
+              }
+              onMouseEnter={(event) => hover(event, node.key)}
+              onMouseLeave={scheduleClose}
+              onMouseMove={(event) => {
+                if (jumpPointer.current) hover(event, node.key);
+              }}
+              onFocus={() => {
+                if (focusAfterJump.current !== node.key) show(node.key);
+              }}
+              onKeyDown={(event) => {
+                if (
+                  event.key !== "ArrowRight" ||
+                  !isMenuNode ||
+                  openKey !== node.key
+                )
+                  return;
+                event.preventDefault();
+                panel.current?.querySelector("button")?.focus();
+              }}
+              onClick={(event) => {
+                if (node.kind === "dot") jump(node.turn, event);
+                else if (node.kind === "dayPill")
+                  jump(node.turns[0], event, true);
+                else if (node.groups[0]?.turns[0]) {
+                  jump(node.groups[0].turns[0], event, true);
+                }
+              }}
+            >
+              <span aria-hidden="true" />
+            </button>
+          );
+        })}
       </div>
       {openNode && (
         <section
           ref={panel}
-          id={openNode.kind === "dayPill" ? panelId : undefined}
+          id={
+            openNode.kind === "dayPill" || openNode.kind === "clusterPill"
+              ? panelId
+              : undefined
+          }
           className="turn-timeline-panel"
           aria-label={
             openNode.kind === "dayPill"
               ? t("conversation.timeline.dayRegionAria", {
                   title: openNode.title,
                 })
-              : t("conversation.timeline.previewAria")
+              : openNode.kind === "clusterPill"
+                ? t("conversation.timeline.clusterRegionAria", {
+                    title: openNode.title,
+                  })
+                : t("conversation.timeline.previewAria")
           }
           data-kind={openNode.kind}
           onMouseEnter={cancelClose}
@@ -294,7 +327,7 @@ export function TurnTimelineRail({
                 <span>{formatTurnDateTime(openNode.turn.ts, now, locale)}</span>
               </div>
             </div>
-          ) : (
+          ) : openNode.kind === "dayPill" ? (
             <>
               <div className="turn-timeline-day-heading">
                 <strong>{openNode.title}</strong>
@@ -317,6 +350,111 @@ export function TurnTimelineRail({
                     <span title={turn.userText}>{turn.userText}</span>
                   </button>
                 ))}
+              </div>
+            </>
+          ) : (
+            <>
+              <div className="turn-timeline-day-heading">
+                <strong>{openNode.title}</strong>
+                <span>
+                  {t("conversation.timeline.clusterSummary", {
+                    groups: openNode.groups.length,
+                    count: openNode.turnCount,
+                  })}
+                </span>
+              </div>
+              <div className="turn-timeline-cluster-body">
+                <section
+                  ref={clusterGroupsList}
+                  className="turn-timeline-cluster-groups"
+                  aria-label={t("conversation.timeline.clusterGroupsAria")}
+                >
+                  {openNode.groups.map((group) => {
+                    const isSelected = activeClusterGroup?.key === group.key;
+                    return (
+                      <button
+                        key={group.key}
+                        type="button"
+                        data-active={isSelected ? "true" : undefined}
+                        aria-pressed={isSelected}
+                        aria-label={t("conversation.timeline.dayTurns", {
+                          title: group.title,
+                          count: group.turns.length,
+                        })}
+                        onMouseEnter={() =>
+                          setSelectedClusterGroupKey(group.key)
+                        }
+                        onFocus={() => setSelectedClusterGroupKey(group.key)}
+                        onKeyDown={(event) => {
+                          if (event.key !== "ArrowRight") return;
+                          event.preventDefault();
+                          setSelectedClusterGroupKey(group.key);
+                          clusterTurnsList.current
+                            ?.querySelector("button")
+                            ?.focus();
+                        }}
+                        onClick={(event) => {
+                          if (group.turns[0]) {
+                            jump(group.turns[0], event, true);
+                          }
+                        }}
+                      >
+                        <span
+                          className="turn-timeline-cluster-group-title"
+                          title={group.title}
+                        >
+                          {group.title}
+                        </span>
+                        <span className="turn-timeline-cluster-group-meta">
+                          <span>
+                            {t("conversation.timeline.groupCountBadge", {
+                              count: group.turns.length,
+                            })}
+                          </span>
+                          <ChevronRight size={11} aria-hidden="true" />
+                        </span>
+                      </button>
+                    );
+                  })}
+                </section>
+                {activeClusterGroup && (
+                  <div className="turn-timeline-cluster-turns">
+                    <div className="turn-timeline-cluster-subhead">
+                      <strong>{activeClusterGroup.title}</strong>
+                      <span>
+                        {t("conversation.timeline.rangeTurns", {
+                          range: activeClusterGroup.timeRange,
+                          count: activeClusterGroup.turns.length,
+                        })}
+                      </span>
+                    </div>
+                    <div
+                      ref={clusterTurnsList}
+                      className="turn-timeline-day-list"
+                    >
+                      {activeClusterGroup.turns.map((turn) => (
+                        <button
+                          key={turn.itemId}
+                          type="button"
+                          aria-label={`${formatTurnTime(turn.ts, locale)} ${turn.userText}`}
+                          onKeyDown={(event) => {
+                            if (event.key !== "ArrowLeft") return;
+                            event.preventDefault();
+                            clusterGroupsList.current
+                              ?.querySelector<HTMLButtonElement>(
+                                'button[data-active="true"]',
+                              )
+                              ?.focus();
+                          }}
+                          onClick={(event) => jump(turn, event, true)}
+                        >
+                          <span>{formatTurnTime(turn.ts, locale)}</span>
+                          <span title={turn.userText}>{turn.userText}</span>
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                )}
               </div>
             </>
           )}

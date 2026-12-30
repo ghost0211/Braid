@@ -25,11 +25,20 @@ export interface TurnTimelineGroup {
   turns: TurnAnchor[];
 }
 
+export interface TurnTimelineCluster {
+  key: string;
+  title: string;
+  turnCount: number;
+  groups: TurnTimelineGroup[];
+}
+
 export type TurnTimelineNode =
   | { kind: "dot"; key: string; groupKey: string; turn: TurnAnchor }
-  | ({ kind: "dayPill" } & TurnTimelineGroup);
+  | ({ kind: "dayPill" } & TurnTimelineGroup)
+  | ({ kind: "clusterPill" } & TurnTimelineCluster);
 
-const MAX_GROUP_TURNS = 20;
+export const MAX_GROUP_TURNS = 20;
+export const MAX_CLUSTER_GROUPS = 10;
 
 export function formatTurnTime(ts: number, locale?: Locale): string {
   return formatClockTime(ts, locale);
@@ -307,23 +316,104 @@ export function buildTurnTimelineGroups(
   return groups;
 }
 
-/** Expands one group into turn dots and leaves the other groups as pills. */
+function formatShortCalendarDate(
+  ts: number,
+  nowMs: number,
+  locale: Locale,
+): string {
+  const now = new Date(nowMs);
+  const date = new Date(ts);
+  const key = localDayKey(date);
+  const today = localDayKey(now);
+  const prev = new Date(nowMs);
+  prev.setDate(prev.getDate() - 1);
+  const yesterday = localDayKey(prev);
+  if (key === today) return t("time.today", undefined, locale);
+  if (key === yesterday) return t("time.yesterday", undefined, locale);
+  const sameYear = date.getFullYear() === now.getFullYear();
+  if (locale === "zh-CN") {
+    return `${sameYear ? "" : `${date.getFullYear()}\u5e74`}${date.getMonth() + 1}\u6708${date.getDate()}\u65e5`;
+  }
+  return new Intl.DateTimeFormat("en-US", {
+    month: "short",
+    day: "numeric",
+    ...(sameYear ? {} : { year: "numeric" }),
+  }).format(date);
+}
+
+function buildClusterTitle(
+  groups: readonly TurnTimelineGroup[],
+  nowMs: number,
+  locale: Locale,
+): string {
+  const firstTurn = groups[0]?.turns[0];
+  const lastTurn = groups.at(-1)?.turns.at(-1);
+  if (!firstTurn || !lastTurn) return groups[0]?.title ?? "";
+  const firstDay = localDayKey(new Date(firstTurn.ts));
+  const lastDay = localDayKey(new Date(lastTurn.ts));
+  if (firstDay === lastDay) {
+    const dayTitle = formatShortCalendarDate(firstTurn.ts, nowMs, locale);
+    const range = `${firstTurn.turnNumber}–${lastTurn.turnNumber}`;
+    return t(
+      "conversation.timeline.splitTitle",
+      { title: dayTitle, range },
+      locale,
+    );
+  }
+  const start = formatShortCalendarDate(firstTurn.ts, nowMs, locale);
+  const end = formatShortCalendarDate(lastTurn.ts, nowMs, locale);
+  return t("conversation.timeline.clusterTitle", { start, end }, locale);
+}
+
+/**
+ * Expands the active group into turn dots, keeps sibling groups in the active
+ * cluster as day pills, and collapses every full inactive block of
+ * {@link MAX_CLUSTER_GROUPS} groups into a single cluster pill.
+ */
 export function flattenTurnTimeline(
   groups: readonly TurnTimelineGroup[],
   expandedGroupKey?: string,
+  nowMs = Date.now(),
+  localeOverride?: Locale,
 ): TurnTimelineNode[] {
+  if (!groups.length) return [];
+  const locale = localeOverride ?? getLocale();
   const expandedGroup =
     groups.find(({ key }) => key === expandedGroupKey) ?? groups.at(-1);
-  return groups.flatMap<TurnTimelineNode>((group) =>
-    group === expandedGroup
-      ? group.turns.map((turn) => ({
-          kind: "dot",
-          key: turn.itemId,
-          groupKey: group.key,
-          turn,
-        }))
-      : [{ kind: "dayPill", ...group }],
-  );
+  const expandSlice = (slice: readonly TurnTimelineGroup[]) =>
+    slice.flatMap<TurnTimelineNode>((group) =>
+      group === expandedGroup
+        ? group.turns.map((turn) => ({
+            kind: "dot",
+            key: turn.itemId,
+            groupKey: group.key,
+            turn,
+          }))
+        : [{ kind: "dayPill", ...group }],
+    );
+
+  if (groups.length <= MAX_CLUSTER_GROUPS) {
+    return expandSlice(groups);
+  }
+
+  const nodes: TurnTimelineNode[] = [];
+  for (let start = 0; start < groups.length; start += MAX_CLUSTER_GROUPS) {
+    const slice = groups.slice(start, start + MAX_CLUSTER_GROUPS);
+    const containsExpanded = slice.includes(expandedGroup as TurnTimelineGroup);
+    if (!containsExpanded && slice.length === MAX_CLUSTER_GROUPS) {
+      const turnCount = slice.reduce((sum, g) => sum + g.turns.length, 0);
+      nodes.push({
+        kind: "clusterPill",
+        key: `cluster:${start / MAX_CLUSTER_GROUPS}:${slice[0].key}`,
+        title: buildClusterTitle(slice, nowMs, locale),
+        turnCount,
+        groups: slice,
+      });
+    } else {
+      nodes.push(...expandSlice(slice));
+    }
+  }
+  return nodes;
 }
 
 /** Returns the zero-based turn at the first visible row, or -1 for empty history. */

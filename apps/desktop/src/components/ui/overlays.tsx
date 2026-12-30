@@ -7,20 +7,153 @@ import * as RadixSelect from "@radix-ui/react-select";
 import * as RadixTabs from "@radix-ui/react-tabs";
 import clsx from "clsx";
 import { Check, ChevronDown } from "lucide-react";
-import type { ComponentProps, ReactNode } from "react";
+import type {
+  ComponentProps,
+  PointerEventHandler,
+  ReactNode,
+  PointerEvent as ReactPointerEvent,
+} from "react";
+import { useRef } from "react";
+
+/**
+ * Prevents Radix menu items from firing a synthetic click on `pointerup` when
+ * `pointerdown` did not originate on that item (e.g. a fast click on a titlebar
+ * menu trigger whose pointer drifts slightly downward onto the first item before
+ * button release). Normal clicks (`pointerdown` -> `pointerup` -> `click`) and
+ * keyboard activation remain unaffected.
+ */
+function useMenuItemPointerGuard<E extends HTMLElement>(
+  onPointerDown?: PointerEventHandler<E>,
+  onPointerUp?: PointerEventHandler<E>,
+  onPointerCancel?: PointerEventHandler<E>,
+) {
+  const pointerDownRef = useRef(false);
+  return {
+    onPointerDown: (event: ReactPointerEvent<E>) => {
+      if (event.button === 0) {
+        pointerDownRef.current = true;
+      }
+      onPointerDown?.(event);
+    },
+    onPointerUp: (event: ReactPointerEvent<E>) => {
+      const hadPointerDown = pointerDownRef.current;
+      pointerDownRef.current = false;
+      onPointerUp?.(event);
+      if (!hadPointerDown) {
+        event.preventDefault();
+      }
+    },
+    onPointerCancel: (event: ReactPointerEvent<E>) => {
+      pointerDownRef.current = false;
+      onPointerCancel?.(event);
+    },
+  };
+}
+
+function DropdownMenuItem({
+  className,
+  onPointerDown,
+  onPointerUp,
+  onPointerCancel,
+  ...props
+}: ComponentProps<typeof RadixDropdownMenu.Item>) {
+  const pointerGuard = useMenuItemPointerGuard(
+    onPointerDown,
+    onPointerUp,
+    onPointerCancel,
+  );
+  return (
+    <RadixDropdownMenu.Item
+      {...props}
+      {...pointerGuard}
+      className={clsx("ui-menu-item", className)}
+    />
+  );
+}
+
+function DropdownMenuCheckboxItem({
+  onPointerDown,
+  onPointerUp,
+  onPointerCancel,
+  ...props
+}: ComponentProps<typeof RadixDropdownMenu.CheckboxItem>) {
+  const pointerGuard = useMenuItemPointerGuard(
+    onPointerDown,
+    onPointerUp,
+    onPointerCancel,
+  );
+  return <RadixDropdownMenu.CheckboxItem {...props} {...pointerGuard} />;
+}
+
+function DropdownMenuRadioItem({
+  onPointerDown,
+  onPointerUp,
+  onPointerCancel,
+  ...props
+}: ComponentProps<typeof RadixDropdownMenu.RadioItem>) {
+  const pointerGuard = useMenuItemPointerGuard(
+    onPointerDown,
+    onPointerUp,
+    onPointerCancel,
+  );
+  return <RadixDropdownMenu.RadioItem {...props} {...pointerGuard} />;
+}
+
+function ContextMenuItem({
+  className,
+  onPointerDown,
+  onPointerUp,
+  onPointerCancel,
+  ...props
+}: ComponentProps<typeof RadixContextMenu.Item>) {
+  const pointerGuard = useMenuItemPointerGuard(
+    onPointerDown,
+    onPointerUp,
+    onPointerCancel,
+  );
+  return (
+    <RadixContextMenu.Item
+      {...props}
+      {...pointerGuard}
+      className={clsx("ui-menu-item", className)}
+    />
+  );
+}
+
+function ContextMenuCheckboxItem({
+  onPointerDown,
+  onPointerUp,
+  onPointerCancel,
+  ...props
+}: ComponentProps<typeof RadixContextMenu.CheckboxItem>) {
+  const pointerGuard = useMenuItemPointerGuard(
+    onPointerDown,
+    onPointerUp,
+    onPointerCancel,
+  );
+  return <RadixContextMenu.CheckboxItem {...props} {...pointerGuard} />;
+}
+
+function ContextMenuRadioItem({
+  onPointerDown,
+  onPointerUp,
+  onPointerCancel,
+  ...props
+}: ComponentProps<typeof RadixContextMenu.RadioItem>) {
+  const pointerGuard = useMenuItemPointerGuard(
+    onPointerDown,
+    onPointerUp,
+    onPointerCancel,
+  );
+  return <RadixContextMenu.RadioItem {...props} {...pointerGuard} />;
+}
 
 /** Radix menu primitives with portalled, themed content. */
 export const DropdownMenu = {
   ...RadixDropdownMenu,
-  Item: ({
-    className,
-    ...props
-  }: ComponentProps<typeof RadixDropdownMenu.Item>) => (
-    <RadixDropdownMenu.Item
-      {...props}
-      className={clsx("ui-menu-item", className)}
-    />
-  ),
+  Item: DropdownMenuItem,
+  CheckboxItem: DropdownMenuCheckboxItem,
+  RadioItem: DropdownMenuRadioItem,
   Content: ({
     className,
     sideOffset = 4,
@@ -38,15 +171,9 @@ export const DropdownMenu = {
 
 export const ContextMenu = {
   ...RadixContextMenu,
-  Item: ({
-    className,
-    ...props
-  }: ComponentProps<typeof RadixContextMenu.Item>) => (
-    <RadixContextMenu.Item
-      {...props}
-      className={clsx("ui-menu-item", className)}
-    />
-  ),
+  Item: ContextMenuItem,
+  CheckboxItem: ContextMenuCheckboxItem,
+  RadioItem: ContextMenuRadioItem,
   Content: ({
     className,
     ...props

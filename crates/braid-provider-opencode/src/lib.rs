@@ -607,6 +607,13 @@ impl AcpFlavor for OpenCodeFlavor {
         result
     }
 
+    async fn logout_cli(&self, _target: Option<&str>) -> Result<Option<String>> {
+        let result = probe::logout_opencode(&self.config()).await;
+        self.clear_model_cache();
+        self.clear_command_cache();
+        result
+    }
+
     async fn list_commands(
         &self,
         _pool: &AcpProcessPool,

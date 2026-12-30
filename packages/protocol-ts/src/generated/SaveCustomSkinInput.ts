@@ -5,7 +5,7 @@ import type { SkinManifest } from "./SkinManifest.js";
 /**
  * Input payload for `skin_save_custom` (also reused by the WP-122 visual skin studio).
  */
-export type SaveCustomSkinInput = { manifest: SkinManifest, customCss?: string | null, assets: Array<SkinAssetInput>, 
+export type SaveCustomSkinInput = { manifest: SkinManifest, customCss?: string | null, effectsCss?: string | null, sceneHtml?: string | null, assets: Array<SkinAssetInput>, 
 /**
  * When `true`, existing validated assets for this skin ID not listed in `assets` are preserved.
  */

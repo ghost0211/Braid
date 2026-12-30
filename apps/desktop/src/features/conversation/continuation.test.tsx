@@ -661,6 +661,86 @@ describe("continuation-detect pure logic", () => {
       "codex",
       "ssh:host-a:codex",
     ]);
+
+    // Antigravity multi-pool quota: exhausted third-party Claude/GPT bucket must NOT trigger
+    // low-quota banner for a native Gemini session, nor hide agy as a handoff target.
+    const agyMultiPoolUsage: ProviderUsage = {
+      items: [
+        {
+          label: "Gemini Models · Weekly",
+          usedPercent: 6.3,
+          resetsAt: null,
+          detail: null,
+        },
+        {
+          label: "Gemini Models · Five Hour",
+          usedPercent: 24.5,
+          resetsAt: null,
+          detail: null,
+        },
+        {
+          label: "Claude and GPT models · Weekly",
+          usedPercent: 100,
+          resetsAt: null,
+          detail: null,
+        },
+        {
+          label: "Claude and GPT models · Five Hour",
+          usedPercent: 56.9,
+          resetsAt: null,
+          detail: null,
+        },
+      ],
+      fetchedAt: Date.now(),
+    };
+
+    expect(
+      detectQuotaHandoff({
+        task: makeTask({ provider: "agy", model: "gemini-neon" }),
+        workspace,
+        providers: [
+          makeProvider("agy", "Antigravity"),
+          makeProvider("opencode", "OpenCode"),
+        ],
+        configs: {},
+        hosts: [],
+        usageByProvider: { agy: agyMultiPoolUsage },
+        lastIssueItem: null,
+      }),
+    ).toBeNull();
+
+    // When the active agy session DOES use a Claude/GPT third-party model, 0% triggers accurately.
+    const agyThirdPartyHit = detectQuotaHandoff({
+      task: makeTask({ provider: "agy", model: "claude-opus-4-6" }),
+      workspace,
+      providers: [
+        makeProvider("agy", "Antigravity"),
+        makeProvider("opencode", "OpenCode"),
+      ],
+      configs: {},
+      hosts: [],
+      usageByProvider: { agy: agyMultiPoolUsage },
+      lastIssueItem: null,
+    });
+    expect(agyThirdPartyHit).toMatchObject({
+      reason: "quota",
+      remainingPercent: 0,
+      primaryTarget: expect.objectContaining({ id: "opencode" }),
+    });
+
+    // Candidate ranking still treats agy as healthy (75.5% Gemini remaining) despite 0% Claude/GPT.
+    const rankedWithAgy = recommendQuotaTargets({
+      task: makeTask({ provider: "claude" }),
+      workspace,
+      providers: [
+        makeProvider("claude", "Claude"),
+        makeProvider("agy", "Antigravity"),
+      ],
+      configs: {},
+      hosts: [],
+      usageByProvider: { agy: agyMultiPoolUsage },
+    });
+    expect(rankedWithAgy.map((item) => item.id)).toEqual(["agy"]);
   });
 });
 

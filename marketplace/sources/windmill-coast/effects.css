@@ -1,0 +1,230 @@
+/* Windmill Coast (v3.0.0) — Layer 1 safe coastal breeze & sunlit shimmer effects */
+
+/* 1. Status indicators: sea-breeze halo on running, lighthouse glow on approval, bay glint on unread */
+:root[data-skin="windmill-coast"] .ui-status[data-status="running"],
+:root[data-skin="windmill-coast"] .task-row-status-dot[data-kind="running"] {
+  --skin-fx-breeze-glow: color-mix(in srgb, var(--status-running) 56%, transparent);
+  filter: drop-shadow(0 0 4px var(--skin-fx-breeze-glow));
+  animation: wc-status-breeze 2.8s ease-in-out infinite;
+}
+
+:root[data-skin="windmill-coast"] .ui-status[data-status="starting"],
+:root[data-skin="windmill-coast"] .task-row-status-dot[data-kind="starting"] {
+  filter: drop-shadow(0 0 3px color-mix(in srgb, var(--accent) 45%, transparent));
+}
+
+:root[data-skin="windmill-coast"] .ui-status[data-status="awaitingApproval"],
+:root[data-skin="windmill-coast"] .task-row-status-dot[data-kind="awaitingApproval"] {
+  filter: drop-shadow(0 0 4px color-mix(in srgb, var(--status-approval) 55%, transparent));
+  animation: wc-beacon-aura 2.2s ease-in-out infinite;
+}
+
+:root[data-skin="windmill-coast"] .ui-status[data-status="unread"],
+:root[data-skin="windmill-coast"] .task-row-status-dot[data-kind="unread"] {
+  filter: drop-shadow(0 0 4px color-mix(in srgb, var(--bg-send) 52%, transparent));
+}
+
+/* 2. Active running task row: soft coastal breeze edge ribbon & sunlit mist sweep */
+:root[data-skin="windmill-coast"] .task-row[data-status="running"] {
+  position: relative;
+  overflow: hidden;
+  background-image: linear-gradient(
+    98deg,
+    color-mix(in srgb, var(--status-running) 11%, transparent) 0%,
+    color-mix(in srgb, var(--bg-send) 6%, transparent) 52%,
+    transparent 100%
+  );
+  box-shadow: inset 2px 0 0 color-mix(in srgb, var(--status-running) 72%, transparent);
+}
+
+:root[data-skin="windmill-coast"] .task-row[data-status="running"]::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  background: linear-gradient(
+    108deg,
+    transparent 18%,
+    color-mix(in srgb, var(--status-running) 18%, transparent) 48%,
+    color-mix(in srgb, var(--bg-send) 14%, transparent) 58%,
+    transparent 82%
+  );
+  transform: translateX(-110%);
+  animation: wc-breeze-sweep 3.4s ease-in-out infinite;
+  z-index: 0;
+}
+
+/* 3. Running project & scratch rows: sunlit bay shimmer & seafoam folder aura */
+:root[data-skin="windmill-coast"] .sidebar-project-row[data-running="true"],
+:root[data-skin="windmill-coast"] .sidebar-scratch-header[data-running="true"] {
+  --skin-fx-sun-glint: color-mix(in srgb, var(--bg-send) 22%, transparent);
+  --skin-fx-sea-mist: color-mix(in srgb, var(--status-running) 22%, transparent);
+  position: relative;
+  overflow: hidden;
+  box-shadow:
+    inset 0 0 0 1px color-mix(in srgb, var(--status-running) 34%, transparent),
+    0 0 10px color-mix(in srgb, var(--status-running) 14%, transparent);
+}
+
+:root[data-skin="windmill-coast"] .sidebar-project-row[data-running="true"]::after,
+:root[data-skin="windmill-coast"] .sidebar-scratch-header[data-running="true"]::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  background: linear-gradient(
+    105deg,
+    transparent 15%,
+    var(--skin-fx-sea-mist) 44%,
+    var(--skin-fx-sun-glint) 58%,
+    transparent 84%
+  );
+  transform: translateX(-105%);
+  animation: wc-breeze-sweep 2.8s ease-in-out infinite;
+  z-index: 1;
+}
+
+:root[data-skin="windmill-coast"] .sidebar-project-row[data-running="true"] .project-folder-icon {
+  filter: drop-shadow(0 0 5px color-mix(in srgb, var(--status-running) 56%, transparent));
+  animation: wc-status-breeze 2.8s ease-in-out infinite;
+}
+
+:root[data-skin="windmill-coast"] .sidebar-running-badge {
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--status-running) 34%, transparent);
+}
+
+/* 4. Prompt composer & terracotta sail send button */
+:root[data-skin="windmill-coast"] .prompt-editor-fx {
+  position: relative;
+  box-shadow:
+    0 0 0 1px color-mix(in srgb, var(--accent) 20%, transparent),
+    0 8px 24px color-mix(in srgb, var(--accent) 10%, transparent);
+  transition: box-shadow 260ms ease, border-color 260ms ease;
+}
+
+:root[data-skin="windmill-coast"] .prompt-editor-fx::before {
+  content: "";
+  position: absolute;
+  left: 10%;
+  right: 10%;
+  top: 0;
+  height: 1.5px;
+  pointer-events: none;
+  background: linear-gradient(
+    90deg,
+    transparent 0%,
+    color-mix(in srgb, var(--accent) 55%, transparent) 38%,
+    color-mix(in srgb, var(--bg-send) 65%, transparent) 62%,
+    transparent 100%
+  );
+  opacity: 0.72;
+  animation: wc-crest-shimmer 4.6s ease-in-out infinite;
+  z-index: 1;
+}
+
+:root[data-skin="windmill-coast"] .prompt-send-btn {
+  transition: transform 200ms ease, box-shadow 220ms ease, filter 220ms ease;
+}
+
+:root[data-skin="windmill-coast"] .prompt-send-btn:hover {
+  transform: translateY(-1px);
+  box-shadow: 0 4px 14px color-mix(in srgb, var(--bg-send) 44%, transparent);
+  filter: brightness(1.04);
+}
+
+/* 5. Left dock brand rotor & empty-state windmill emblem */
+:root[data-skin="windmill-coast"] .app-rail-logo .skin-icon-svg {
+  transition: transform 550ms cubic-bezier(0.22, 1, 0.36, 1), filter 260ms ease;
+}
+
+:root[data-skin="windmill-coast"] .app-rail-logo:hover .skin-icon-svg {
+  transform: rotate(90deg);
+  filter: drop-shadow(0 0 6px color-mix(in srgb, var(--accent) 55%, transparent));
+}
+
+:root[data-skin="windmill-coast"] .conv-empty-emblem,
+:root[data-skin="windmill-coast"] .new-task-emblem {
+  filter: drop-shadow(0 0 12px color-mix(in srgb, var(--accent) 28%, transparent));
+  animation: wc-emblem-float 5.2s ease-in-out infinite;
+}
+
+/* 6. Streaming turn subtle coastal edge pulse */
+:root[data-skin="windmill-coast"] .msg-streaming,
+:root[data-skin="windmill-coast"] .turn-running {
+  box-shadow: inset 2px 0 0 color-mix(in srgb, var(--accent) 54%, transparent);
+}
+
+/* Keyframes */
+@keyframes wc-status-breeze {
+  0%, 100% {
+    opacity: 0.88;
+  }
+  50% {
+    opacity: 1;
+  }
+}
+
+@keyframes wc-beacon-aura {
+  0%, 100% {
+    opacity: 0.84;
+  }
+  50% {
+    opacity: 1;
+  }
+}
+
+@keyframes wc-breeze-sweep {
+  0% {
+    transform: translateX(-110%);
+    opacity: 0.15;
+  }
+  45% {
+    opacity: 0.9;
+  }
+  100% {
+    transform: translateX(110%);
+    opacity: 0.15;
+  }
+}
+
+@keyframes wc-crest-shimmer {
+  0%, 100% {
+    opacity: 0.45;
+    transform: scaleX(0.92);
+  }
+  50% {
+    opacity: 0.92;
+    transform: scaleX(1.02);
+  }
+}
+
+@keyframes wc-emblem-float {
+  0%, 100% {
+    transform: translateY(0);
+  }
+  50% {
+    transform: translateY(-2.5px);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  :root[data-skin="windmill-coast"] .ui-status[data-status="running"],
+  :root[data-skin="windmill-coast"] .task-row-status-dot[data-kind="running"],
+  :root[data-skin="windmill-coast"] .ui-status[data-status="awaitingApproval"],
+  :root[data-skin="windmill-coast"] .task-row-status-dot[data-kind="awaitingApproval"],
+  :root[data-skin="windmill-coast"] .task-row[data-status="running"]::after,
+  :root[data-skin="windmill-coast"] .sidebar-project-row[data-running="true"]::after,
+  :root[data-skin="windmill-coast"] .sidebar-scratch-header[data-running="true"]::after,
+  :root[data-skin="windmill-coast"] .sidebar-project-row[data-running="true"] .project-folder-icon,
+  :root[data-skin="windmill-coast"] .prompt-editor-fx::before,
+  :root[data-skin="windmill-coast"] .conv-empty-emblem,
+  :root[data-skin="windmill-coast"] .new-task-emblem {
+    animation: none;
+  }
+
+  :root[data-skin="windmill-coast"] .prompt-editor-fx,
+  :root[data-skin="windmill-coast"] .prompt-send-btn,
+  :root[data-skin="windmill-coast"] .app-rail-logo .skin-icon-svg {
+    transition: none;
+  }
+}

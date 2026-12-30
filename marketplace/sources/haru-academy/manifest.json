@@ -3,7 +3,7 @@
   "id": "haru-academy",
   "name": "Haru Academy",
   "author": "Studio Sora",
-  "version": "2.0.0",
+  "version": "2.1.0",
   "description": "After-school sky and cherry-blossom classroom nostalgia with crisp ribbon icons and soft rounded surfaces.",
   "tags": [
     "dark",
@@ -139,8 +139,15 @@
     "appLogo": "assets/icons/ribbon.svg",
     "navNewChat": "assets/icons/star-plus.svg",
     "composerSend": "assets/icons/pen-send.svg",
-    "emptyStateEmblem": "assets/icons/book-mark.svg"
+    "emptyStateEmblem": "assets/icons/book-mark.svg",
+    "statusRunning": "assets/icons/status-running.svg",
+    "statusStarting": "assets/icons/status-starting.svg",
+    "statusApproval": "assets/icons/status-approval.svg",
+    "statusUnread": "assets/icons/status-unread.svg",
+    "statusIdle": "assets/icons/status-idle.svg",
+    "statusFailed": "assets/icons/status-failed.svg"
   },
   "iconStrokeWidth": 1.8,
-  "customCssPath": null
+  "customCssPath": null,
+  "effectsCssPath": "effects.css"
 }

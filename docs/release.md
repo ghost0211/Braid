@@ -28,7 +28,7 @@ git push origin v0.7.6
 |---|---|
 | `tag` | 目标发布标签（如 `v0.7.6`、`v0.7.6-beta.1`，必填） |
 | `prerelease` | 是否标记为 Pre-release（默认 `true`） |
-| `include_macos` | 是否构建并发布 macOS Apple Silicon 产物（默认 `true`；设为 `false` 仅构建 Windows，可节省 macOS runner 分钟） |
+| `include_macos` | 是否构建并发布 macOS Apple Silicon 产物（因 GitHub 托管 macOS runner 排队拥堵，目前默认 `false`；推 `v*` tag 时也会跳过 macOS 构建，仅在手动触发并设为 `true` 时构建 macOS） |
 
 手动触发会以当前选定分支的最新提交为基准构建，并创建或更新对应 tag 的 GitHub Release，同时刷新 `updater-manifest` 分支上的 `latest.json`。
 
@@ -38,10 +38,10 @@ git push origin v0.7.6
 |---|---|---|
 | `validate` | `ubuntu-latest` | 校验 tag 格式、三处版本号一致、`bundle.createUpdaterArtifacts` 已开启且 `plugins.updater.pubkey` 非占位公钥，输出 `tag` / `semver` / `base_version` / `prerelease` |
 | `build-windows` | `windows-latest` | 跑完整质量门禁（lint / typecheck / test / check:types / cargo fmt / clippy / cargo test），构建签名 NSIS 安装包与内置 `braid.exe` 的 Portable ZIP，并上传 artifact |
-| `build-macos` | `macos-latest`（Apple Silicon `arm64`） | 跑在 `include_macos != false` 时；构建 macOS ARM64 DMG、Tauri Updater `.app.tar.gz` 及 `.sig`，校验签名与镜像，并上传 artifact |
-| `publish-release` | `ubuntu-latest` | 汇总双平台 artifact，合并生成双平台 `latest.json`、`SHA256SUMS.txt` 与中英 `RELEASE_NOTES.md`，一次性发布 GitHub Release 并推送 `latest.json` 到 `updater-manifest` 分支 |
+| `build-macos` | `macos-latest`（Apple Silicon `arm64`） | 目前默认跳过，仅在手动 `workflow_dispatch` 且 `include_macos=true` 时运行；构建 macOS ARM64 DMG、Tauri Updater `.app.tar.gz` 及 `.sig`，校验签名与镜像，并上传 artifact |
+| `publish-release` | `ubuntu-latest` | 汇总已构建的平台 artifact，合并生成 `latest.json`、`SHA256SUMS.txt` 与中英 `RELEASE_NOTES.md`，一次性发布 GitHub Release 并推送 `latest.json` 到 `updater-manifest` 分支 |
 
-`publish-release` 只在 `validate`、`build-windows` 通过且 `build-macos` 成功或按 `include_macos=false` 跳过时运行。
+`publish-release` 只在 `validate`、`build-windows` 通过且 `build-macos` 成功或被跳过时运行。
 
 ### 发布产物
 

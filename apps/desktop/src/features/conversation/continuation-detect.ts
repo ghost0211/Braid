@@ -15,6 +15,7 @@ import { isScratchWorkspace } from "../../stores/workspaces";
 import { parseRemoteProviderId } from "../settings/provider-meta";
 import { normalizeContextWindow } from "../usage/ContextWindowRing";
 import { computeAvailablePercent } from "../usage/ProviderUsageIndicator";
+import { canonicalProviderId } from "../usage/usage-shared";
 import { isQuotaProviderEnabled } from "../usage/useProviderUsageRefresh";
 
 export const CONTINUATION_CONTEXT_RATIO = 0.75;
@@ -106,7 +107,10 @@ export interface QuotaHandoffSuggestion {
 }
 
 export interface QuotaHandoffDetectionInput {
-  task: Pick<Task, "id" | "workspaceId" | "provider" | "status" | "archived">;
+  task: Pick<
+    Task,
+    "id" | "workspaceId" | "provider" | "status" | "archived"
+  > & { model?: string | null };
   workspace: Workspace | undefined;
   providers: readonly ProviderInfo[];
   configs: Readonly<Record<string, ProviderConfig | undefined>>;
@@ -130,16 +134,70 @@ export function isTaskActive(status: Task["status"]): boolean {
   );
 }
 
-/** Returns minimum available percentage (`0..100`) across all populated quota windows. */
+const AGY_NATIVE_BUCKET_RE = /\bgemini\b/i;
+const AGY_THIRD_PARTY_RE =
+  /\b(claude|gpt|openai|anthropic|third[- ]?party|o1|o3|o4|sonnet|opus|haiku)\b/i;
+const CODEX_SECONDARY_RE = /\bspark\b/i;
+
+function selectRelevantQuotaItems(
+  usage: ProviderUsage | null | undefined,
+  options?: { providerId?: string | null; model?: string | null },
+) {
+  const items = (usage?.items ?? []).filter(
+    (item) =>
+      item.usedPercent !== null &&
+      item.usedPercent !== undefined &&
+      Number.isFinite(item.usedPercent),
+  );
+  if (items.length <= 1 || !options?.providerId) return items;
+
+  const canon = canonicalProviderId(options.providerId).toLowerCase();
+  const modelText = options.model?.trim() ?? "";
+
+  if (canon === "agy") {
+    const wantsThirdParty =
+      Boolean(modelText) &&
+      AGY_THIRD_PARTY_RE.test(modelText) &&
+      !AGY_NATIVE_BUCKET_RE.test(modelText);
+    if (wantsThirdParty) {
+      const thirdParty = items.filter((item) =>
+        AGY_THIRD_PARTY_RE.test(item.label),
+      );
+      if (thirdParty.length > 0) return thirdParty;
+    } else {
+      const native = items.filter((item) =>
+        AGY_NATIVE_BUCKET_RE.test(item.label),
+      );
+      if (native.length > 0) return native;
+      const nonThirdParty = items.filter(
+        (item) => !AGY_THIRD_PARTY_RE.test(item.label),
+      );
+      if (nonThirdParty.length > 0) return nonThirdParty;
+    }
+  } else if (canon === "codex") {
+    const wantsSpark = Boolean(modelText) && CODEX_SECONDARY_RE.test(modelText);
+    const matched = items.filter(
+      (item) => CODEX_SECONDARY_RE.test(item.label) === wantsSpark,
+    );
+    if (matched.length > 0) return matched;
+  }
+
+  return items;
+}
+
+/**
+ * Returns minimum available percentage (`0..100`) across relevant quota windows.
+ * When `providerId` (and optionally `model`) is supplied for multi-pool providers
+ * such as Antigravity (`Gemini Models` vs `Claude and GPT models`) or Codex (`Spark`),
+ * only windows belonging to the active model pool are considered.
+ */
 export function minAvailableQuotaPercent(
   usage: ProviderUsage | null | undefined,
+  options?: { providerId?: string | null; model?: string | null },
 ): number | null {
-  const values = (usage?.items ?? [])
-    .map((item) => item.usedPercent)
-    .filter(
-      (value): value is number => value !== null && Number.isFinite(value),
-    )
-    .map(computeAvailablePercent);
+  const values = selectRelevantQuotaItems(usage, options).map((item) =>
+    computeAvailablePercent(item.usedPercent as number),
+  );
   if (values.length === 0) return null;
   return Math.min(...values);
 }
@@ -147,8 +205,9 @@ export function minAvailableQuotaPercent(
 /** Returns true when a provider's local quota snapshot shows `<= 2%` remaining. */
 export function isProviderQuotaExhausted(
   usage: ProviderUsage | null | undefined,
+  options?: { providerId?: string | null; model?: string | null },
 ): boolean {
-  const available = minAvailableQuotaPercent(usage);
+  const available = minAvailableQuotaPercent(usage, options);
   return available !== null && available <= QUOTA_EXHAUSTED_AVAILABLE_PERCENT;
 }
 
@@ -464,7 +523,9 @@ export function recommendQuotaTargets(
       continue;
     }
 
-    const available = minAvailableQuotaPercent(usageByProvider[candidate.id]);
+    const available = minAvailableQuotaPercent(usageByProvider[candidate.id], {
+      providerId: candidate.id,
+    });
     if (available !== null && available <= QUOTA_EXHAUSTED_AVAILABLE_PERCENT) {
       continue;
     }
@@ -504,6 +565,7 @@ export function detectQuotaHandoff(
   const issueMatch = matchQuotaIssue(lastIssueItem);
   const remainingPercent = minAvailableQuotaPercent(
     usageByProvider[task.provider],
+    { providerId: task.provider, model: task.model },
   );
   const lowQuota =
     remainingPercent !== null &&

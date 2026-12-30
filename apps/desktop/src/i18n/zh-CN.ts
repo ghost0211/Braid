@@ -4,6 +4,7 @@ export const zhCN = {
   "common.saving": "保存中…",
   "common.cancel": "取消",
   "common.close": "关闭",
+  "common.done": "完成",
   "common.back": "返回",
   "common.delete": "删除",
   "common.deleting": "删除中…",
@@ -565,7 +566,7 @@ export const zhCN = {
   "settings.providers.guide.agyInstall":
     "请先安装 Antigravity CLI 并确认 agy 在 PATH 中可用。",
   "settings.providers.guide.agyLogin":
-    "请在终端运行 agy 完成交互登录，然后点击重新检测。",
+    "请在终端运行 agy login 完成交互登录，然后点击重新检测。",
   "settings.providers.guide.codexInstall":
     "请先安装 OpenAI Codex CLI 并确认 codex 在 PATH 中可用。",
   "settings.providers.guide.codexLogin":
@@ -573,7 +574,7 @@ export const zhCN = {
   "settings.providers.guide.claudeInstall":
     "请先安装 Claude Code CLI 并确认 claude 在 PATH 中可用。",
   "settings.providers.guide.claudeLogin":
-    "请在终端运行 claude login 完成登录，然后点击重新检测。",
+    "请在终端运行 claude auth login 完成登录，然后点击重新检测。",
   "settings.providers.guide.opencodeInstall":
     "请先安装 OpenCode CLI 并确认 opencode 在 PATH 中可用。",
   "settings.providers.guide.opencodeLogin":
@@ -581,7 +582,7 @@ export const zhCN = {
   "settings.providers.guide.piInstall":
     "请先安装 Pi Agent CLI（@earendil-works/pi-coding-agent）并确认 pi 在 PATH 中可用。",
   "settings.providers.guide.piLogin":
-    "请在终端运行 pi auth 登录提供商或配置对应 API Key 环境变量，然后点击重新检测。",
+    "请在终端运行 pi auth login 登录提供商或配置对应 API Key 环境变量，然后点击重新检测。",
   "settings.providers.guide.kimiInstall":
     "请先安装 Kimi Code CLI（@moonshot-ai/kimi-code），例如在 PowerShell 运行 npm i -g @moonshot-ai/kimi-code 或使用 winget 安装（Windows 需先准备好 Git Bash），并确认 kimi 在 PATH 中可用。",
   "settings.providers.guide.kimiLogin":
@@ -1977,6 +1978,12 @@ export const zhCN = {
   "conversation.timeline.turnOf": "第 {current} / {total} 轮",
   "conversation.timeline.rangeTurns": "{range} · {count} 轮",
   "conversation.timeline.splitTitle": "{title} · 第 {range} 轮",
+  "conversation.timeline.clusterTitle": "{start} – {end}",
+  "conversation.timeline.clusterTurns": "{title} · {groups} 组 · {count} 轮",
+  "conversation.timeline.clusterSummary": "{groups} 组 · 共 {count} 轮",
+  "conversation.timeline.clusterRegionAria": "{title}的分组与对话轮次",
+  "conversation.timeline.clusterGroupsAria": "分段分组列表",
+  "conversation.timeline.groupCountBadge": "{count} 轮",
   "conversation.timeline.image": "图片",
   "conversation.timeline.emptyMessage": "空消息",
   "conversation.subagent.badge": "子代理",
@@ -3165,6 +3172,174 @@ export const zhCN = {
   "settings.providers.enableHostNow": "立即启用主机",
   "settings.providers.dismissResult": "关闭连接测试结果",
   "settings.providers.sshDetectedNone": "未检测到内置 Agent",
+  "settings.providers.auth.loginAction": "登录",
+  "settings.providers.auth.reloginAction": "重新登录",
+  "settings.providers.auth.logoutAction": "退出登录",
+  "settings.providers.auth.loginAria": "登录 {name}",
+  "settings.providers.auth.logoutAria": "退出登录 {name}",
+  "settings.providers.auth.loginTitle": "登录 {name}",
+  "settings.providers.auth.logoutTitle": "退出登录 {name}",
+  "settings.providers.auth.loginDesc":
+    "认证全程由官方 CLI 自行完成，Braid 不读取、不存储任何凭据文件。",
+  "settings.providers.auth.logoutDesc":
+    "调用官方 CLI 清除已保存的登录态并释放该 Agent 的空闲连接池。",
+  "settings.providers.auth.loadingInfo": "正在加载认证方式…",
+  "settings.providers.auth.startingLogin": "正在启动官方登录流程…",
+  "settings.providers.auth.unsupportedLogin":
+    "此 Provider 暂不支持内置登录流程，请在终端按对应文档完成认证。",
+  "settings.providers.auth.unsupportedLogout":
+    "此 Provider 的 CLI 暂不提供非交互退出登录命令，请手动在终端退出。",
+  "settings.providers.auth.methodAria": "选择登录方式",
+  "settings.providers.auth.methodBrowser": "浏览器 OAuth",
+  "settings.providers.auth.methodDeviceCode": "设备码登录",
+  "settings.providers.auth.methodTerminal": "内嵌终端登录",
+  "settings.providers.auth.waitingBrowser":
+    "已在系统浏览器中打开授权页面，完成登录后此处将自动刷新状态…",
+  "settings.providers.auth.openBrowser": "重新打开浏览器",
+  "settings.providers.auth.copyUrl": "复制登录链接",
+  "settings.providers.auth.urlCopied": "已复制登录链接",
+  "settings.providers.auth.waitingDeviceCode":
+    "请打开验证页面并输入下方一次性设备码，完成后将自动同步状态…",
+  "settings.providers.auth.copyCode": "复制设备码",
+  "settings.providers.auth.codeCopied": "已复制设备码",
+  "settings.providers.auth.openVerificationPage": "打开验证页面",
+  "settings.providers.auth.openDetectedUrl": "打开登录链接",
+  "settings.providers.auth.ptyWaiting": "正在等待 CLI 输出…",
+  "settings.providers.auth.openExternalTerminal": "在外部终端打开",
+  "settings.providers.auth.openedExternalTerminal": "已在系统终端打开登录命令",
+  "settings.providers.auth.targetLabel": "选择要登录的模型供应方（Pi）",
+  "settings.providers.auth.logoutTargetLabel":
+    "选择要退出登录的模型供应方（Pi）",
+  "settings.providers.auth.targetPlaceholder":
+    "例如 anthropic、openai、deepseek",
+  "settings.providers.auth.startLogin": "开始登录",
+  "settings.providers.auth.loginSuccess": "登录已完成，状态与模型列表已刷新。",
+  "settings.providers.auth.loginSuccessToast": "登录成功，已刷新可用状态",
+  "settings.providers.auth.loginFailed": "登录未完成，请重试或改用外部终端。",
+  "settings.providers.auth.logoutWarning":
+    "将调用官方 CLI 退出 {name} 的当前登录账号。若该 Agent 有运行中的会话，请先等待结束或停止。",
+  "settings.providers.auth.confirmLogout": "确认退出登录",
+  "settings.providers.auth.loggingOut": "正在退出…",
+  "settings.providers.auth.logoutSuccessToast": "已退出 {name} 登录",
+  "settings.providers.endpoints.heading": "第三方模型 / 兼容网关",
+  "settings.providers.endpoints.officialBadge": "官方账号",
+  "settings.providers.endpoints.activeBadge": "网关 · {name}",
+  "settings.providers.endpoints.modeAria": "选择模型来源",
+  "settings.providers.endpoints.modeOfficial": "官方账号",
+  "settings.providers.endpoints.modeThirdParty": "第三方网关",
+  "settings.providers.endpoints.claudeHint":
+    "按进程动态注入 ANTHROPIC_BASE_URL 与认证变量，不改动本机 ~/.claude 凭据；API Key 保存在系统密钥链或引用环境变量，绝不写入数据库。",
+  "settings.providers.endpoints.codexHint":
+    "按进程级 -c model_provider=... 参数动态生效，不修改 ~/.codex/config.toml。Codex 0.173+ 要求网关支持 OpenAI Responses API（/v1/responses）。",
+  "settings.providers.endpoints.listAria": "已保存的第三方网关方案",
+  "settings.providers.endpoints.inUse": "使用中",
+  "settings.providers.endpoints.credNone": "无需密钥",
+  "settings.providers.endpoints.credEnvUnset": "未填变量名",
+  "settings.providers.endpoints.credKeychainSet": "密钥链已保存",
+  "settings.providers.endpoints.credKeychainMissing": "未设密钥",
+  "settings.providers.endpoints.editAria": "编辑网关 {name}",
+  "settings.providers.endpoints.deleteAria": "删除网关 {name}",
+  "settings.providers.endpoints.addProfile": "添加网关方案",
+  "settings.providers.endpoints.editorAddTitle": "新建第三方网关方案",
+  "settings.providers.endpoints.editorEditTitle": "编辑网关：{name}",
+  "settings.providers.endpoints.presetsLabel": "快捷预设模板",
+  "settings.providers.endpoints.nameLabel": "方案名称",
+  "settings.providers.endpoints.namePlaceholder":
+    "例如 DeepSeek 官方 / 公司中转网关",
+  "settings.providers.endpoints.baseUrlLabel": "网关地址 (Base URL)",
+  "settings.providers.endpoints.keySourceLabel": "API Key 来源",
+  "settings.providers.endpoints.keySourceKeychain": "系统密钥链（推荐）",
+  "settings.providers.endpoints.keySourceEnvVar": "环境变量引用",
+  "settings.providers.endpoints.keySourceNone": "无需密钥",
+  "settings.providers.endpoints.remoteKeyNotice":
+    "远端 SSH 主机默认通过远端环境变量读取密钥，避免经 SSH 命令行传输明文密钥。",
+  "settings.providers.endpoints.apiKeyLabel": "API Key",
+  "settings.providers.endpoints.keyInputPlaceholder":
+    "输入 API Key（仅写入系统密钥链）",
+  "settings.providers.endpoints.keyStoredPlaceholder":
+    "已安全保存在系统密钥链，输入新值可替换",
+  "settings.providers.endpoints.saveKey": "存入密钥链",
+  "settings.providers.endpoints.clearKey": "清除密钥",
+  "settings.providers.endpoints.keychainStoredNote":
+    "密钥已保存在操作系统密钥链中，不会写入 braid.db，也不会在界面回显。",
+  "settings.providers.endpoints.keychainSecurityNote":
+    "保存方案时将自动把上方 API Key 写入系统密钥链（Windows 凭据管理器 / macOS 钥匙串 / Linux 密钥环），绝不落盘到数据库。",
+  "settings.providers.endpoints.envVarLabel": "环境变量名",
+  "settings.providers.endpoints.envDetected": "本机已检测到",
+  "settings.providers.endpoints.envNotDetected": "本机未检测到",
+  "settings.providers.endpoints.envVarLocalNote":
+    "运行时从本机该环境变量读取密钥，请确保启动 Braid 前已在系统环境中设置。",
+  "settings.providers.endpoints.envVarRemoteNote":
+    "运行时由远端 SSH Shell 直接读取远端主机的该环境变量（例如 ~/.bashrc / ~/.profile 中的 export）。",
+  "settings.providers.endpoints.authHeaderLabel": "认证环境变量",
+  "settings.providers.endpoints.disableTrafficLabel": "禁用非必要官方流量",
+  "settings.providers.endpoints.disableTrafficDesc":
+    "注入 CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1，避免第三方网关场景下连接 Anthropic 遥测/更新端点。",
+  "settings.providers.endpoints.defaultModelLabel": "默认模型 ID",
+  "settings.providers.endpoints.addModelLabel": "添加可选模型",
+  "settings.providers.endpoints.addModelPlaceholder": "输入模型 ID 后回车",
+  "settings.providers.endpoints.addModelBtn": "添加",
+  "settings.providers.endpoints.setDefaultModelTitle": "点击设为默认模型",
+  "settings.providers.endpoints.removeModelAria": "移除模型 {model}",
+  "settings.providers.endpoints.mappingToggle":
+    "Claude 别名映射（Sonnet / Opus / Haiku，可选）",
+  "settings.providers.endpoints.testAndFetch": "测试连接并拉取模型",
+  "settings.providers.endpoints.testing": "正在测试…",
+  "settings.providers.endpoints.discoveredLabel":
+    "发现 {count} 个模型（点击加入/移出）：",
+  "settings.providers.endpoints.importModels": "一键导入前 12 个",
+  "settings.providers.endpoints.saveOnly": "仅保存",
+  "settings.providers.endpoints.saveAndActivate": "保存并启用",
+  "settings.providers.endpoints.keyEmpty": "请输入 API Key。",
+  "settings.providers.endpoints.keySaved": "API Key 已安全存入系统密钥链",
+  "settings.providers.endpoints.keyCleared":
+    "已从系统密钥链清除该端点的 API Key",
+  "settings.providers.endpoints.baseUrlRequired": "请先填写网关 Base URL。",
+  "settings.providers.endpoints.baseUrlInvalid":
+    "请输入合法的 http:// 或 https:// 网关地址。",
+  "settings.providers.endpoints.envVarInvalid":
+    "环境变量名仅支持字母、数字与下划线，且不能以数字开头。",
+  "settings.providers.endpoints.switchedOfficial":
+    "已切回官方账号模式，状态与模型已刷新",
+  "settings.providers.endpoints.switchedEndpoint":
+    "已切换至第三方网关「{name}」",
+  "settings.providers.endpoints.savedToast": "已保存网关方案「{name}」",
+  "settings.providers.endpoints.savedAndActivated":
+    "已保存并启用第三方网关「{name}」",
+  "settings.providers.endpoints.deletedToast": "已删除网关方案「{name}」",
+  "settings.providers.endpoints.mapSonnet": "Sonnet 映射",
+  "settings.providers.endpoints.mapOpus": "Opus 映射",
+  "settings.providers.endpoints.mapHaiku": "Haiku 映射",
+  "settings.providers.endpoints.preset.deepseekLabel": "DeepSeek",
+  "settings.providers.endpoints.preset.deepseekName": "DeepSeek 官方",
+  "settings.providers.endpoints.preset.deepseekResponsesName":
+    "DeepSeek / Responses 网关",
+  "settings.providers.endpoints.preset.glmLabel": "智谱 GLM",
+  "settings.providers.endpoints.preset.glmName": "智谱 GLM",
+  "settings.providers.endpoints.preset.kimiLabel": "Kimi",
+  "settings.providers.endpoints.preset.kimiName": "月之暗面 Kimi",
+  "settings.providers.endpoints.preset.minimaxLabel": "MiniMax",
+  "settings.providers.endpoints.preset.minimaxName": "MiniMax",
+  "settings.providers.endpoints.preset.openrouterLabel": "OpenRouter",
+  "settings.providers.endpoints.preset.openrouterName": "OpenRouter",
+  "settings.providers.endpoints.preset.openrouterResponsesName":
+    "OpenRouter (Responses)",
+  "settings.providers.endpoints.preset.dashscopeLabel": "阿里云百炼",
+  "settings.providers.endpoints.preset.dashscopeName": "阿里云百炼 (DashScope)",
+  "settings.providers.endpoints.preset.siliconflowLabel": "硅基流动",
+  "settings.providers.endpoints.preset.siliconflowName":
+    "硅基流动 (SiliconFlow)",
+  "settings.providers.endpoints.preset.ollamaLabel": "Ollama 本地",
+  "settings.providers.endpoints.preset.ollamaName": "Ollama 本地模型",
+  "settings.providers.endpoints.preset.lmstudioLabel": "LM Studio",
+  "settings.providers.endpoints.preset.lmstudioName": "LM Studio 本地",
+  "settings.providers.endpoints.preset.customLabel": "自定义网关",
+  "settings.providers.endpoints.preset.customClaudeName":
+    "自定义 Anthropic 网关",
+  "settings.providers.endpoints.preset.customCodexName":
+    "自定义 OpenAI 兼容网关",
+  "composer.slash.loginDesc": "登录或切换当前 Agent 账号",
+  "composer.slash.logoutDesc": "退出当前 Agent 登录账号",
 
   // WP-101: Embedded browser preview panel
   "preview.command.open": "打开浏览器预览",
@@ -3985,6 +4160,8 @@ export const zhCN = {
   "skins.studio.surface.radiusControl": "控件圆角（--radius-control）",
   "skins.studio.surface.panelOpacity": "面板不透明度",
   "skins.studio.surface.panelBlur": "毛玻璃模糊半径",
+  "skins.studio.surface.composerOpacity": "输入框不透明度",
+  "skins.studio.surface.composerBlur": "输入框毛玻璃模糊",
   "skins.studio.bg.app": "整窗背景",
   "skins.studio.bg.sidebar": "侧栏背景",
   "skins.studio.bg.conversation": "对话区背景",
@@ -4044,6 +4221,11 @@ export const zhCN = {
   "skins.studio.iconSlot.composerSend": "输入框：发送按钮",
   "skins.studio.iconSlot.emptyStateEmblem": "空状态徽标",
   "skins.studio.iconSlot.statusRunning": "运行状态指示器",
+  "skins.studio.iconSlot.statusIdle": "空闲状态指示器",
+  "skins.studio.iconSlot.statusStarting": "启动中状态指示器",
+  "skins.studio.iconSlot.statusApproval": "待审批状态指示器",
+  "skins.studio.iconSlot.statusFailed": "失败状态指示器",
+  "skins.studio.iconSlot.statusUnread": "未读完成状态指示器",
   "skins.studio.iconSlot.navThemeToggle": "Dock：主题切换",
   "skins.studio.iconSlot.navQuota": "Dock：账户额度",
   "skins.studio.iconSlot.folderClosed": "文件夹：收起",
@@ -4079,6 +4261,20 @@ export const zhCN = {
   "skins.studio.effects.projectRunning.border": "动态发光边框（border）",
   "skins.studio.effects.projectRunning.aurora": "极光流彩底纹（aurora）",
   "skins.studio.effects.projectRunning.minimal": "极简角标（minimal）",
+  "skins.studio.effects.composerStyleLabel": "输入框样式",
+  "skins.studio.effects.composerStyle.default": "经典浮层（default）",
+  "skins.studio.effects.composerStyle.glass": "高光磨砂玻璃（glass）",
+  "skins.studio.effects.composerStyle.pill": "圆润胶囊（pill）",
+  "skins.studio.effects.composerStyle.minimal": "极简轻边（minimal）",
+  "skins.studio.effects.composerStyle.bordered": "双层描边（bordered）",
+  "skins.studio.effects.composerStyle.floating": "景深悬浮（floating）",
+  "skins.studio.effects.composerEffectLabel": "输入框动态效果",
+  "skins.studio.effects.composerEffect.none": "无（none）",
+  "skins.studio.effects.composerEffect.glow": "柔和呼吸光晕（glow）",
+  "skins.studio.effects.composerEffect.borderFlow": "流光边框（borderFlow）",
+  "skins.studio.effects.composerEffect.shimmer": "斜向玻璃扫光（shimmer）",
+  "skins.studio.effects.composerEffect.aurora": "极光微彩底纹（aurora）",
+  "skins.studio.effects.composerEffect.pulse": "聚焦轻脉动（pulse）",
   "skins.studio.effects.motionLabel": "动态背景预设",
   "skins.studio.effects.motion.none": "无（none）",
   "skins.studio.effects.motion.aurora": "极光流动（aurora）",
@@ -4087,11 +4283,34 @@ export const zhCN = {
   "skins.studio.effects.motion.grid": "霓虹网格（grid）",
   "skins.studio.effects.motion.ripples": "水波涟漪（ripples）",
   "skins.studio.effects.motion.snow": "冬日飘雪（snow）",
+  "skins.studio.effects.motion.aquarium": "实时水族馆（aquarium）",
+  "skins.studio.effects.motion.windmill": "实时风车（windmill）",
   "skins.studio.effects.motionTitle": "动态背景强度与速度",
   "skins.studio.effects.motionHint":
     "可与静态壁纸叠层共存；窗口失焦或系统减弱动态效果时自动暂停。",
   "skins.studio.effects.motionIntensity": "动态背景强度",
   "skins.studio.effects.motionSpeed": "动态背景速度",
+  "skins.studio.sceneLayers.title": "声明式动态图层（sceneLayers）",
+  "skins.studio.sceneLayers.hint":
+    "纯 JSON + 图片/SVG 声明贴合壁纸坐标的 GPU 动画图层（支持 rotate / sway / bob / drift / orbit / pulse、多边形裁剪 clipPolygon、同步组 syncGroup 与运行态加速），无需改动主程序。",
+  "skins.studio.sceneLayers.uploadAsset": "上传图层素材",
+  "skins.studio.sceneLayers.aspectRatioLabel":
+    "壁纸原图宽高比（可选，如 1.7778）",
+  "skins.studio.sceneLayers.label": "sceneLayers JSON 数组",
+  "skins.studio.sceneLayers.placeholder":
+    '[\n  {\n    "id": "sails",\n    "asset": "assets/scene/sails.png",\n    "x": 0.7835, "y": 0.3666, "width": 0.4187,\n    "motion": { "kind": "rotate", "periodMs": 20000, "runningSpeedMultiplier": 1.8 }\n  }\n]',
+  "skins.studio.sceneLayers.valid": "已校验 {count} 个声明式动态图层",
+  "skins.studio.sceneSandbox.title": "零权限沙箱程序化场景（scene/index.html）",
+  "skins.studio.sceneSandbox.hint":
+    "面向鱼群/水母/粒子/WebGL 等复杂程序化背景（≤256 KiB）：仅运行于无同源权限、禁网 CSP、不可交互的隔离 iframe 中，宿主单向推送 theme / tokens / runningCount / pointer。",
+  "skins.studio.sceneSandbox.uploadHtml": "上传 HTML 场景",
+  "skins.studio.sceneSandbox.fpsCapLabel": "帧率上限提示（10–60 FPS）",
+  "skins.studio.sceneSandbox.pointerLabel":
+    "向场景转发鼠标位置（仅归一化坐标）",
+  "skins.studio.sceneSandbox.htmlLabel": "scene/index.html 源码",
+  "skins.studio.sceneSandbox.placeholder":
+    '<canvas id="c"></canvas>\n<script>\nwindow.BraidScene.onState((s) => { /* 根据 s.theme / s.runningCount / s.paused 绘制 */ });\n</script>',
+  "skins.studio.sceneSandbox.valid": "沙箱 HTML 静态安全校验通过",
   "skins.studio.icons.formatHint":
     "支持 SVG / PNG / WebP / GIF（光栅单图 <= 8 MiB，SVG <= 512 KiB）；GIF 需具备合法 GIF87a/GIF89a 文件头。",
   "skins.studio.error.invalidGif":
@@ -4099,6 +4318,14 @@ export const zhCN = {
   "skins.studio.error.invalidVideo":
     "文件「{name}」不是有效的 WebM / MP4 视频（缺少合法 EBML 或 ftyp 文件头）。",
   "skins.studio.error.packageTooLarge": "皮肤包体总大小超过 25 MiB 上限。",
+  "skins.badge.effectsCss": "安全动效 CSS",
+  "skins.badge.sceneSandbox": "沙箱场景",
+  "skins.studio.effectsCss.label": "安全动效 effects.css（默认自动生效）",
+  "skins.studio.effectsCss.hint":
+    "面向会话状态动画、项目运行动效与输入框光效的白名单 CSS（≤64 KiB）：仅允许 @keyframes、安全 @media、公开皮肤钩子选择器（如 .task-row-status-dot、.ui-status、.sidebar-project-row、.prompt-editor）及视觉动效属性，市场安装即自动生效。",
+  "skins.studio.effectsCss.placeholder":
+    '/* 示例：自定义会话运行态动画（无需改动主程序） */\n.task-row-status-dot[data-kind="running"] > span {\n  animation: my-pulse 1.4s ease-in-out infinite;\n}\n@keyframes my-pulse {\n  0%, 100% { transform: scale(1); opacity: 0.85; }\n  50% { transform: scale(1.25); opacity: 1; }\n}',
+  "skins.studio.effectsCss.valid": "安全动效白名单校验通过（默认自动生效）",
   "skins.studio.css.label": "受控 custom.css（可选）",
   "skins.studio.css.hint":
     '仅允许包内 url("asset://assets/...") 引用；严禁 @import、http(s):// 外链、expression()、data: 与脚本协议。需开启外观页「允许加载皮肤自定义 CSS」开关后才会在应用常态下生效。',
@@ -4109,6 +4336,10 @@ export const zhCN = {
     "检测到禁止的 @import 规则（{detail}）",
   "skins.studio.css.issue.forbiddenAtRule":
     "检测到禁止的 CSS @ 规则（{detail}）",
+  "skins.studio.css.issue.forbiddenSelector":
+    "检测到禁止或越界的选择器（{detail}）",
+  "skins.studio.css.issue.forbiddenProperty":
+    "检测到不允许的 CSS 属性或属性值（{detail}）",
   "skins.studio.css.issue.forbiddenExternalUrl":
     "检测到禁止的外链或非 asset:// URL（{detail}）",
   "skins.studio.css.issue.forbiddenExpression":
@@ -4131,6 +4362,8 @@ export const zhCN = {
     "文件「{name}」超出大小限制（最大 {limit}）。",
   "skins.studio.error.unsupportedFile": "文件「{name}」格式不受支持。",
   "skins.studio.error.cssUnsafe": "请先修复高级 CSS 中的静态安全告警后再保存。",
+  "skins.studio.error.tooManySceneLayers":
+    "动效图层数量已达上限（最多 {limit} 层）。",
   "skins.studio.action.cancel": "取消",
   "skins.studio.action.export": "导出 .braid-skin",
   "skins.studio.action.saveApply": "保存并应用",
@@ -4175,6 +4408,8 @@ export const zhCN = {
   "skins.store.preview.paletteAria": "皮肤「{name}」配色板",
   "skins.store.preview.featuresTitle": "特性与动效摘要",
   "skins.store.preview.standardEffects": "标准静态皮肤",
+  "skins.store.preview.motionHint":
+    "这里显示静态预览。应用皮肤后可看到动效，窗口失焦或系统开启“减少动态效果”时会暂停。",
   "skins.store.preview.dynamicBadge": "动态背景动效",
   "skins.store.preview.close": "关闭",
   "skins.store.sources.title": "管理皮肤源",
@@ -4293,6 +4528,8 @@ export const zhCN = {
   "skins.tuning.blurOff": "关闭 (0px)",
   "skins.tuning.panelOpacity": "面板不透明度",
   "skins.tuning.bgScrim": "背景暗度遮罩",
+  "skins.tuning.composerBlur": "输入框磨砂模糊",
+  "skins.tuning.composerOpacity": "输入框不透明度",
   "changes.aiDraft.actionsAria": "AI 文案起草",
   "changes.aiDraft.commitButton": "AI 起草 Commit",
   "changes.aiDraft.prButton": "AI 起草 PR",
@@ -4319,4 +4556,575 @@ export const zhCN = {
   "changes.aiDraft.appliedPr": "已填入 PR 草稿，请确认后手动创建",
   "changes.aiDraft.applyFailed":
     "未找到可回填的提交/PR 表单，请先打开对应弹窗后重试",
+
+  // Bots workspace (WP-157)
+  "bots.title": "我的 Bots",
+  "bots.workspaceAria": "Bot 工作区",
+  "bots.listAria": "Bot 列表",
+  "bots.newBot": "新建 Bot",
+  "bots.editBot": "编辑配置",
+  "bots.createFromTemplate": "用“交接检查员”模板新建",
+  "bots.searchPlaceholder": "搜索 Bot 名称、职责或项目…",
+  "bots.searchAria": "搜索 Bots",
+  "bots.showArchived": "显示已归档",
+  "bots.hideArchived": "隐藏已归档",
+  "bots.toggleListAria": "切换 Bot 列表",
+  "bots.backToList": "返回 Bot 列表",
+  "bots.stopAll": "停止全部 Bot",
+  "bots.stopAllRunning": "正在停止全部…",
+  "bots.stopAllDone":
+    "已向 {count} 个活动 Bot 委托发送停止请求（不影响普通任务）。",
+  "bots.stopAllUnverified":
+    "已请求停止 {requested} 个委托，另有 {unverified} 个停止状态待核实，请人工检查关联会话与 Worktree。",
+  "bots.stopAllNone": "当前没有活动中的 Bot 委托。",
+  "bots.emptyTitle": "还没有配置 Bot",
+  "bots.emptyDesc":
+    "为反复出现的项目工作创建固定职责的 Bot：沿用受审阅的 Markdown 项目记忆，每次委托可选择直接回答或确认后再拆分派发。",
+  "bots.emptyFiltered": "没有匹配的 Bot",
+  "bots.selectPromptTitle": "选择一个 Bot 开始委托",
+  "bots.selectPromptDesc":
+    "从左侧选择已有 Bot，或新建一个绑定 Git 项目的 Bot。",
+  "bots.hostLocal": "本机",
+  "bots.hostSsh": "SSH · {host}",
+  "bots.badge.enabled": "已启用",
+  "bots.badge.disabled": "已停用",
+  "bots.badge.archived": "已归档",
+  "bots.badge.workspaceMissing": "项目缺失",
+  "bots.badge.activeRun": "运行中",
+  "bots.list.pendingCount": "{count} 项待处理",
+  "bots.list.dailyQuota": "今日 {used}/{limit} 步",
+  "bots.list.workersCount": "{count} 个执行目标",
+
+  "bots.tabs.aria": "Bot 工作区页签",
+  "bots.tabs.chat": "聊天",
+  "bots.tabs.runs": "任务",
+  "bots.tabs.memory": "记忆",
+  "bots.tabs.settings": "设置",
+
+  "bots.runStatus.planning": "规划中",
+  "bots.runStatus.awaitingPlan": "待确认计划",
+  "bots.runStatus.executing": "执行中",
+  "bots.runStatus.cancelling": "取消中",
+  "bots.runStatus.reconciling": "待核实",
+  "bots.runStatus.review": "待审阅",
+  "bots.runStatus.accepted": "已验收",
+  "bots.runStatus.partial": "部分完成",
+  "bots.runStatus.failed": "失败",
+  "bots.runStatus.cancelled": "已取消",
+  "bots.runStatus.interrupted": "已中断",
+
+  "bots.stepStatus.reserved": "已预留",
+  "bots.stepStatus.preparing": "准备中",
+  "bots.stepStatus.running": "运行中",
+  "bots.stepStatus.waitingApproval": "待审批",
+  "bots.stepStatus.waitingQuestion": "待回答问卷",
+  "bots.stepStatus.cancelling": "取消中",
+  "bots.stepStatus.reconciling": "待核实",
+  "bots.stepStatus.completed": "已完成",
+  "bots.stepStatus.incomplete": "未完成",
+  "bots.stepStatus.failed": "失败",
+  "bots.stepStatus.cancelled": "已取消",
+  "bots.stepStatus.blocked": "已阻止",
+  "bots.stepStatus.interrupted": "已中断",
+
+  "bots.stopReason.endTurn": "正常结束",
+  "bots.stopReason.cancelled": "已取消",
+  "bots.stopReason.maxTokens": "输出截断（MaxTokens）",
+  "bots.stopReason.refusal": "模型拒答（Refusal）",
+  "bots.stopReason.error": "执行报错",
+
+  "bots.outcome.succeeded": "执行完成",
+  "bots.outcome.partial": "部分完成",
+  "bots.outcome.failed": "执行失败",
+  "bots.outcome.cancelled": "已取消",
+  "bots.outcome.interrupted": "已中断",
+
+  "bots.verification.unverified": "未验证",
+  "bots.verification.passed": "已通过验证",
+  "bots.verification.failed": "验证未通过",
+  "bots.verification.unverifiedDefaultNote":
+    "未在 Braid 托管下执行验收脚本；模型自述不作为验证通过依据。",
+
+  "bots.pending.planConfirm": "待确认计划",
+  "bots.pending.approval": "待审批",
+  "bots.pending.question": "待回答问卷",
+  "bots.pending.reviewAccept": "待人工验收",
+  "bots.pending.reconcile": "待核实停止",
+
+  "bots.usage.complete": "用量完整",
+  "bots.usage.partial": "用量不完整",
+  "bots.usage.unknown": "用量未知",
+  "bots.usage.tokensSummary":
+    "总计 {total} tokens（输入 {input} · 输出 {output}）",
+  "bots.usage.stepUnknown": "未上报 Token 用量",
+  "bots.usage.measuredCounts": "已计量 {measured} 步，未上报 {unmeasured} 步",
+
+  "bots.mode.answer": "直接回答",
+  "bots.mode.answerDesc":
+    "仅由协调 Agent 在单个托管任务中直接作答，不拆分执行。",
+  "bots.mode.plan": "拆分任务",
+  "bots.mode.planDesc":
+    "协调 Agent 先产出结构化计划，经你删改确认后才派发独立 Worktree 执行。",
+
+  "bots.avatar.bot": "机器人",
+  "bots.avatar.shield": "盾牌",
+  "bots.avatar.search": "放大镜",
+  "bots.avatar.code": "代码",
+  "bots.avatar.wrench": "扳手",
+  "bots.avatar.clipboardCheck": "核对清单",
+  "bots.avatar.compass": "指南针",
+  "bots.avatar.sparkles": "星火",
+
+  "bots.template.handoffInspector.button": "预填“交接检查员”示例",
+  "bots.template.handoffInspector.name": "交接检查员",
+  "bots.template.handoffInspector.purpose":
+    "核对工作包交接文档、验收标准证据与测试覆盖，列出缺失项。",
+  "bots.template.handoffInspector.rules":
+    "1. 绝不修改 docs/STATUS.md，保留给合并者统一更新。\n2. 未运行验收脚本一律标注未验证，不得根据模型自述标绿。\n3. 仅基于已提交 Git 基线核对，并逐条列出缺失证据。",
+  "bots.template.handoffInspector.coordLabel": "协调 Agent",
+  "bots.template.handoffInspector.reviewerLabel": "任务卡核对",
+  "bots.template.handoffInspector.testerLabel": "测试覆盖核对",
+  "bots.template.handoffInspector.appliedToast":
+    "已按当前可用项目与 Agent 动态预填“交接检查员”配置。",
+  "bots.template.handoffInspector.noGitWorkspace":
+    "当前没有可用的 Git 工作区，请先添加 Git 项目后再创建 Bot。",
+  "bots.template.handoffInspector.noReadyProvider":
+    "当前工作区主机上没有已就绪的 Agent，请先在设置中完成探测和登录。",
+
+  "bots.editor.createTitle": "新建 Bot",
+  "bots.editor.editTitle": "编辑 Bot · {name}",
+  "bots.editor.description":
+    "首版 Bot 绑定单个 Git 项目并在独立 Worktree 中以 Ask 策略执行。",
+  "bots.editor.templateHint":
+    "可一键从当前可用 Git 工作区与已探测 Agent 动态预填“交接检查员”配置。",
+  "bots.editor.nameLabel": "名称",
+  "bots.editor.namePlaceholder": "例如：交接检查员",
+  "bots.editor.avatarLabel": "图标",
+  "bots.editor.workspaceLabel": "绑定 Git 工作区",
+  "bots.editor.workspacePlaceholder": "选择 Git 工作区",
+  "bots.editor.workspaceLockedHint":
+    "项目绑定在创建后锁定不可更改；如需更换项目，请新建 Bot（长期记忆不会跨项目带出）。",
+  "bots.editor.workspaceGitOnlyHint":
+    "仅列出已初始化的 Git 工作区；非 Git 目录请继续使用普通会话。",
+  "bots.editor.workspaceNoneGit": "未找到可用的 Git 工作区。",
+  "bots.editor.workspaceMissingNotice":
+    "原绑定项目已缺失，当前仅允许查看历史记录或归档此 Bot，禁止修改配置或发起新委托。",
+  "bots.editor.purposeLabel": "固定职责",
+  "bots.editor.purposePlaceholder": "描述该 Bot 长期负责哪类工作…",
+  "bots.editor.rulesLabel": "项目规则（每次委托注入）",
+  "bots.editor.rulesPlaceholder":
+    "列出必须遵守的项目约束（请勿写入密钥或凭据）…",
+  "bots.editor.coordinatorSection": "协调 Agent（与项目同主机）",
+  "bots.editor.workersSection": "可执行 Worker 白名单",
+  "bots.editor.workersEmpty":
+    "未配置 Worker 白名单时仅可使用“直接回答”模式；添加后即可支持“拆分任务”。",
+  "bots.editor.addWorker": "添加 Worker 目标",
+  "bots.editor.removeWorkerAria": "移除 Worker 目标 {key}",
+  "bots.editor.targetKeyLabel": "目标 Key",
+  "bots.editor.targetKeyPlaceholder": "例如：reviewer",
+  "bots.editor.targetLabelLabel": "展示名（可选）",
+  "bots.editor.targetLabelPlaceholder": "例如：任务卡核对",
+  "bots.editor.providerLabel": "Agent (CLI)",
+  "bots.editor.providerPlaceholder": "选择可用 Agent",
+  "bots.editor.modelLabel": "模型（可选）",
+  "bots.editor.modelDefault": "跟随 Agent 默认模型",
+  "bots.editor.effortLabel": "思考强度（可选）",
+  "bots.editor.effortDefault": "跟随模型默认",
+  "bots.editor.noCompatibleProviders":
+    "该工作区所在主机暂无已就绪的兼容 Agent。",
+  "bots.editor.limitsSection": "规模与每日限额",
+  "bots.editor.maxWorkersLabel": "单次最大 Worker 数（1–{max}）",
+  "bots.editor.maxParallelLabel": "最大并行 Worker 数（1–{max}）",
+  "bots.editor.timeoutMinutesLabel": "单步超时（分钟，{min}–{max}）",
+  "bots.editor.dailyStepsLabel": "每日最大步数（UTC，{min}–{max}）",
+  "bots.editor.dailyTokensLabel": "每日 Token 阈值（可选，留空不限）",
+  "bots.editor.dailyTokensPlaceholder": "例如：500000",
+  "bots.editor.dailyTokensHint":
+    "按回合 input + output 事后计量（cached 已含在 input）；若设置阈值且当日出现未上报用量的步骤，将阻止新派发。",
+  "bots.editor.riskNotice":
+    "风险提示：独立 Worktree 仅隔离代码改动，Ask 实际拦截范围取决于各 CLI 实现，两者均非操作系统沙箱；CLI 自带工具、网络与 MCP 不计入 Bot 调度限额。",
+  "bots.editor.activeRunGuard":
+    "该 Bot 当前有活动中的委托，仅允许停用，禁止归档或修改执行配置。",
+  "bots.editor.lifecycleSection": "启停与归档",
+  "bots.editor.enabledLabel": "启用此 Bot（允许发起新委托）",
+  "bots.editor.archiveButton": "归档 Bot",
+  "bots.editor.restoreButton": "恢复 Bot",
+  "bots.editor.reloadProfile": "重新加载最新配置",
+  "bots.editor.bytesCount": "{used} / {max} 字节",
+  "bots.editor.savedToast": "已保存 Bot 配置",
+  "bots.editor.createdToast": "已创建 Bot「{name}」",
+  "bots.editor.validation.nameRequired": "请填写 Bot 名称。",
+  "bots.editor.validation.purposeRequired": "请填写 Bot 职责。",
+  "bots.editor.validation.workspaceRequired": "请选择一个 Git 工作区。",
+  "bots.editor.validation.coordinatorRequired": "请为协调 Agent 选择可用 CLI。",
+  "bots.editor.validation.duplicateKey":
+    "目标 Key「{key}」重复，请在 Bot 内保持唯一。",
+  "bots.editor.validation.emptyWorkerKey": "请填写所有 Worker 的目标 Key。",
+  "bots.editor.validation.emptyWorkerProvider":
+    "请为 Worker「{key}」选择可用 CLI。",
+  "bots.editor.validation.limitsInvalid":
+    "限额配置不合法：请检查最大并行数不超过最大 Worker 数且各项在允许范围内。",
+  "bots.editor.validation.byteLimit":
+    "部分文本超出 UTF-8 字节上限，请缩减后再保存。",
+
+  "bots.chat.aria": "Bot 委托聊天",
+  "bots.chat.emptyTitle": "尚未发起委托",
+  "bots.chat.emptyDesc":
+    "在下方输入本次委托目标，选择“直接回答”或“拆分任务”。每次新委托会创建独立协调任务，不会把上一次报告自动注入下次任务。",
+  "bots.chat.composerAria": "发起新委托",
+  "bots.chat.modeGroupAria": "委托执行模式",
+  "bots.chat.goalLabel": "委托目标",
+  "bots.chat.goalPlaceholder":
+    "描述本次要交付或核对的目标，例如：检查 WP-152 交接证据，列出缺失项…",
+  "bots.chat.send": "发起委托",
+  "bots.chat.sending": "正在发起…",
+  "bots.chat.retrySend": "使用原请求重试",
+  "bots.chat.retrySameRequestHint":
+    "已保留原请求 ID（{requestId}）与草稿，重试不会重复创建委托。",
+  "bots.chat.recipientsLabel": "本次将发送给（{host}）：{targets}",
+  "bots.chat.baselineNotice": "使用已提交基线，不含未提交修改。",
+  "bots.chat.isolationNotice":
+    "托管首轮固定使用独立 Worktree 与 Ask 权限策略；非操作系统沙箱，请确认所选主机与 CLI 风险。",
+  "bots.chat.blockedDisabled": "该 Bot 已停用，重新启用后才能发起新委托。",
+  "bots.chat.blockedArchived": "该 Bot 已归档，请先恢复后再发起委托。",
+  "bots.chat.blockedMissingWorkspace":
+    "原绑定项目已缺失，仅支持查看历史与归档，无法发起新委托。",
+  "bots.chat.blockedActiveRun":
+    "当前已有活动中的委托正在占用执行槽，请等待结束或取消后再发起新委托。",
+  "bots.chat.goalTooLong":
+    "委托目标共 {used} 字节，已超出 {max} 字节 UTF-8 上限，请缩减后再发送。",
+  "bots.chat.loadEarlier": "加载更早委托",
+  "bots.chat.loadingRunDetail": "正在加载委托详情…",
+  "bots.chat.reopenInComposer": "填入输入框重开",
+  "bots.chat.reopenedToast": "已将目标填入输入框，调整后可作为新委托发起。",
+  "bots.chat.rawPlanTitle": "计划 JSON 解析失败（保留原始回复，未自动重试）",
+  "bots.chat.rawPlanDesc":
+    "协调 Agent 返回的内容不符合严格计划格式。请检查下方原文，修改提示后手动重开新委托。",
+  "bots.chat.cancelRun": "取消委托",
+  "bots.chat.cancellingLabel": "取消中…",
+  "bots.chat.cancellingBanner":
+    "已持久化取消意图，正在等待托管回合确认停止，请稍候或手动刷新。",
+  "bots.chat.reconcilingTitle": "停止或恢复状态待核实（执行槽仍保留）",
+  "bots.chat.reconcilingDesc":
+    "当前无法证实远端或子进程已退出，不会假报已停止，也不会隐式重发。请人工检查下方关联会话与 Worktree 路径。",
+  "bots.reconcile.reprobeButton": "重新核实状态",
+  "bots.reconcile.reprobing": "正在核实…",
+  "bots.reconcile.openSessionButton": "打开关联会话",
+  "bots.reconcile.noLinkedSession":
+    "暂无可打开的关联会话，请手动检查 Worktree 与远端进程。",
+  "bots.reconcile.confirmStoppedButton": "确认已停止并释放槽位",
+  "bots.reconcile.confirmingStopped": "正在释放槽位…",
+  "bots.reconcile.reprobeStillPending":
+    "重新核实完成，仍无法证实远端或子进程已停止（执行槽保持占用）。请打开关联会话或检查主机进程后，再决定是否手动确认已停止。",
+  "bots.reconcile.reprobeStillPendingToast":
+    "重新核实后仍处于待核实状态，执行槽保持占用。",
+  "bots.reconcile.planRecoveredToast":
+    "计划已恢复，等待你审阅并确认（执行槽仍占用）。",
+  "bots.reconcile.stillActiveToast": "委托仍处于活动状态，执行槽尚未释放。",
+  "bots.reconcile.reprobeSettledToast":
+    "重新核实已确认进程停止，并已结算释放执行槽。",
+  "bots.reconcile.confirmedSettledToast":
+    "已按持久化结果完成结算并释放执行槽，现在可发起新委托。",
+  "bots.reconcile.confirmedStoppedToast":
+    "已人工确认停止并释放执行槽，现在可发起新委托。",
+  "bots.reconcile.confirmDialogTitle": "确认已停止并释放执行槽？",
+  "bots.reconcile.confirmDialogDesc":
+    "此操作将结束当前“待核实”占槽状态，保留已完成步骤与证据，并将未核实步骤记为已中断。",
+  "bots.reconcile.confirmDialogWarning":
+    "请先确认远端 SSH 主机或子进程已停止；本操作仅在 Braid 内将该委托记为中断/部分完成并释放执行槽，不会终止孤儿远端进程，也不会自动清理独立 Git Worktree。",
+  "bots.reconcile.confirmDialogWorktreesLabel":
+    "涉及的独立 Worktree（不会自动清理，请按需人工检查）：",
+  "bots.reconcile.confirmDialogAction": "确认释放槽位",
+  "bots.chat.acceptRun": "标记已验收",
+  "bots.chat.accepting": "记录中…",
+  "bots.chat.acceptedRecord": "用户已于 {time} 显式验收",
+  "bots.chat.acceptHint":
+    "“标记已验收”仅记录你的人工审阅决定，不会把“未验证”伪装为脚本已通过。",
+  "bots.chat.acceptedToast": "已记录本次委托的人工验收状态。",
+  "bots.chat.cancelledToast": "已请求取消本次委托。",
+  "bots.chat.openOriginalSession": "打开原会话",
+  "bots.chat.takeoverNotice": "在原会话继续不计入本 Run",
+  "bots.chat.taskMissingNotice": "原会话已删除，已保留历史摘要与执行记录。",
+  "bots.chat.sendToMemoryDraft": "带入记忆草稿",
+  "bots.chat.sentToMemoryDraftToast":
+    "已将结果片段带入记忆编辑器草稿，请预览确认后手动保存（不会自动写入）。",
+  "bots.chat.waitingApprovalHint":
+    "正在等待工具审批，请前往原会话或全局审批收件箱处理；其他子任务可继续运行。",
+  "bots.chat.waitingQuestionHint":
+    "正在等待问卷回答，请前往原会话或收件箱回复；其他子任务可继续运行。",
+  "bots.chat.stepCoordinator": "协调",
+  "bots.chat.stepWorker": "执行 #{ordinal}",
+  "bots.chat.diffStats": "{files} 个文件 +{additions} −{deletions}",
+  "bots.chat.worktreeLabel": "Worktree：{branch}",
+  "bots.chat.baseCommitLabel": "基线：{branch} @ {commit}",
+  "bots.chat.revisionTag": "版本 r{revision}",
+  "bots.chat.refreshRun": "刷新状态",
+  "bots.chat.refreshAndRetry": "刷新配置与记忆",
+  "bots.chat.retryLoadDetail": "重试刷新详情",
+  "bots.chat.staleDetailErrorBanner":
+    "委托详情刷新失败，当前展示状态可能已滞后：{error}",
+  "bots.chat.staleDetailExhaustedBanner":
+    "委托状态已更新，但自动刷新详情已达到重试上限，请手动重试。",
+  "bots.chat.detailLoadErrorBanner": "刷新委托详情失败：{error}",
+
+  "bots.plan.title": "待确认执行计划",
+  "bots.plan.zeroWorkersNotice":
+    "确认前尚未创建任何 Worker 任务（0 个执行项）。你可以编辑、删减项目，点击确认后仅派发这一批。",
+  "bots.plan.previewBaseline":
+    "基线提交：{branch} @ {commit}（使用已提交基线，不含未提交修改）",
+  "bots.plan.previewPolicy":
+    "隔离与权限：每个子任务独立 Worktree + Ask 审批策略（非操作系统沙箱）",
+  "bots.plan.previewScale":
+    "规模限制：当前 {count}/{maxWorkers} 项，最大并行 {maxParallel}，单步超时 {timeout} 分钟",
+  "bots.plan.previewQuota": "今日配额：已用 {used}/{limit} 步",
+  "bots.plan.itemIndex": "子任务 #{index}",
+  "bots.plan.itemTitleLabel": "标题",
+  "bots.plan.itemTargetLabel": "执行目标（仅白名单内可选）",
+  "bots.plan.itemPromptLabel": "单项提示词",
+  "bots.plan.deleteItemAria": "删除计划项 {title}",
+  "bots.plan.minOneItemHint": "至少保留 1 项；如需全部放弃请点击“放弃计划”。",
+  "bots.plan.diffSummary":
+    "确认前修改对比：已编辑 {edited} 项，已删除 {removed} 项（共 {current}/{original} 项）",
+  "bots.plan.diffModifiedBadge": "已修改",
+  "bots.plan.diffRemovedList": "已移除项：{titles}",
+  "bots.plan.diffTargetChanged": "目标已切换：{from} → {to}",
+  "bots.plan.diffUnchanged": "尚未修改原始建议计划",
+  "bots.plan.resetEdits": "还原原始建议",
+  "bots.plan.confirmButton": "确认并派发（{count} 项）",
+  "bots.plan.confirmingButton": "正在派发…",
+  "bots.plan.abandonButton": "放弃计划",
+  "bots.plan.confirmedAt": "已于 {time} 确认并冻结计划",
+  "bots.plan.staleReloadButton": "重新加载最新计划",
+  "bots.plan.confirmedToast": "已确认计划并派发 Worker 子任务。",
+  "bots.plan.validationEmptyFields":
+    "请确保所有保留的计划项标题与提示词均不为空且未超字节上限。",
+
+  "bots.runs.aria": "Bot 任务历史",
+  "bots.runs.listAria": "历史委托列表",
+  "bots.runs.detailAria": "委托详情",
+  "bots.runs.filterAria": "按状态筛选委托",
+  "bots.runs.filterAll": "全部",
+  "bots.runs.filterActive": "进行中",
+  "bots.runs.filterReview": "待审阅",
+  "bots.runs.filterAccepted": "已验收",
+  "bots.runs.filterIssues": "异常 / 部分",
+  "bots.runs.filterCancelled": "已取消 / 中断",
+  "bots.runs.empty": "暂无委托记录",
+  "bots.runs.selectPrompt": "选择一条委托查看计划、分项结果、用量与验收记录。",
+  "bots.runs.loadMore": "加载更多历史委托",
+  "bots.runs.stepsCount": "{done}/{total} 步完成",
+  "bots.runs.sectionMeta": "委托元信息",
+  "bots.runs.sectionPlan": "执行计划快照",
+  "bots.runs.sectionSteps": "协调与子任务步骤",
+  "bots.runs.sectionResult": "执行结果与用量",
+  "bots.runs.sectionAcceptance": "人工验收记录",
+  "bots.runs.requestIdLabel": "请求 ID",
+  "bots.runs.profileRevLabel": "配置版本",
+  "bots.runs.memoryRevLabel": "记忆版本",
+  "bots.runs.notAcceptedYet": "尚未由用户显式验收。",
+  "bots.runs.resultOutcomeLabel": "执行结论",
+  "bots.runs.verificationLabel": "验证状态",
+  "bots.runs.usageLabel": "Token 用量",
+  "bots.runs.diffLabel": "累计 Diff",
+  "bots.runs.backToList": "返回委托列表",
+
+  "bots.memory.aria": "Bot 长期记忆编辑",
+  "bots.memory.title": "长期项目记忆（MEMORY.md）",
+  "bots.memory.recipientsTitle": "接收方与隐私边界",
+  "bots.memory.recipientsDesc":
+    "以下同主机 CLI 在下次委托时将收到此记忆内容（主机：{host}）：",
+  "bots.memory.privacyBoundary":
+    "记忆仅作为背景资料注入，不会授予额外权限、更改主机或触发自动执行。内容由对应 CLI 处理并可能进入会话历史或模型服务日志。",
+  "bots.memory.clearScopeNotice":
+    "清空记忆仅影响未来新委托的注入，无法擦除此前已发送给 CLI 或模型的内容。",
+  "bots.memory.projectBindingNotice":
+    "此记忆仅绑定项目「{workspace}」，换项目需新建 Bot，绝不跨项目带出。",
+  "bots.memory.editorLabel": "Markdown 记忆正文",
+  "bots.memory.editorPlaceholder":
+    "记录可长期复用的项目经验与约束（请勿写入密钥或凭据）…",
+  "bots.memory.bytesCounter": "{used} / {max} 字节（上限 16 KiB）",
+  "bots.memory.overLimitWarning":
+    "当前内容已超出 16 KiB UTF-8 字节上限，请手动缩减（系统不会静默截断规则）。",
+  "bots.memory.revisionLabel": "内容版本：{revision}",
+  "bots.memory.updatedAtLabel": "上次保存：{time}",
+  "bots.memory.neverSaved": "尚未保存内容",
+  "bots.memory.unsavedBadge": "有未保存更改",
+  "bots.memory.disabledActiveRun":
+    "Bot 当前存在活动中的委托，执行期间禁止修改长期记忆。",
+  "bots.memory.disabledArchived": "Bot 已归档，请先恢复后再编辑记忆。",
+  "bots.memory.disabledMissingWorkspace":
+    "原绑定项目已缺失，长期记忆已锁定只读。",
+  "bots.memory.saveButton": "保存记忆",
+  "bots.memory.discardButton": "放弃未保存更改",
+  "bots.memory.clearButton": "清空记忆",
+  "bots.memory.reloadButton": "重新加载",
+  "bots.memory.savedToast": "已保存长期记忆",
+  "bots.memory.clearedToast": "已清空长期记忆（仅影响后续委托注入）",
+  "bots.memory.clearDialogTitle": "确认清空长期记忆？",
+  "bots.memory.clearDialogDesc":
+    "这将把 MEMORY.md 清空为空内容。清空仅影响之后新发起的委托，无法擦除过去已经发送给 CLI 或模型服务的内容。",
+  "bots.memory.clearDialogConfirm": "确认清空",
+  "bots.memory.conflictTitle": "检测到记忆外部修改冲突（已保留你的草稿）",
+  "bots.memory.conflictDesc":
+    "在你编辑期间，记忆文件版本已更新。你的草稿已完整保留；解决冲突前普通保存与清空已禁用，请先加载最新版本核对后再显式决定。",
+  "bots.memory.conflictDescReady":
+    "磁盘最新版本已加载到下方预览区，你的草稿完整保留。解决冲突前普通保存与清空已禁用，请核对后选择采用最新版本，或保留当前草稿并覆盖保存。",
+  "bots.memory.conflictReloadKeepDraft": "加载最新版本（保留当前草稿）",
+  "bots.memory.conflictServerHeading": "磁盘最新已保存内容（版本 {revision}）",
+  "bots.memory.conflictUseServer": "采用最新版本替换草稿",
+  "bots.memory.conflictKeepDraft": "保留当前草稿并覆盖保存",
+  "bots.memory.secretWarningTitle": "安全拦截：检测到疑似密钥或凭据",
+  "bots.memory.secretWarningDesc":
+    "为防止凭据泄漏，包含疑似 API Key、Token 或私钥片段的内容已被拒绝保存，请清理后再重试。",
+  "bots.memory.draftFromResultNotice":
+    "已从委托结果带入草稿片段，请检查并手动点击“保存记忆”（系统不会自动写入）。",
+  "bots.memory.externalUpdateNotice":
+    "检测到磁盘上的 MEMORY.md 已更新，请重新加载以查看最新内容。",
+  "bots.memory.loadFailedNotice":
+    "长期记忆尚未成功加载，编辑与保存已暂时禁用，请重试加载 MEMORY.md。",
+  "bots.memory.retryLoadButton": "重试加载记忆",
+
+  "bots.settings.aria": "Bot 设置",
+  "bots.settings.projectCard": "绑定项目与主机",
+  "bots.settings.identityCard": "身份与固定规则",
+  "bots.settings.targetsCard": "协调与 Worker 目标白名单",
+  "bots.settings.limitsCard": "限额与今日配额",
+  "bots.settings.riskCard": "权限与隔离边界",
+  "bots.settings.lifecycleCard": "状态与生命周期",
+  "bots.settings.workspaceIdLabel": "工作区 ID",
+  "bots.settings.hostLabel": "执行主机",
+  "bots.settings.immutableNotice":
+    "项目在创建后不可更改；换项目需新建 Bot，且记忆不会跨项目带出。",
+  "bots.settings.missingWorkspaceBanner":
+    "原绑定项目已从工作区移除或缺失，此 Bot 现为只读历史模式，仅允许查看记录或归档。",
+  "bots.settings.coordinatorRole": "协调",
+  "bots.settings.workerRole": "执行 · {key}",
+  "bots.settings.noWorkersConfigured": "未配置可执行 Worker 白名单",
+  "bots.settings.dailyStepsUsed": "今日步数：{used} / {limit}",
+  "bots.settings.dailyTokensUsed": "今日 Token：{used} / {limit}",
+  "bots.settings.dailyTokensUnlimited": "今日 Token：{used}（未设上限）",
+  "bots.settings.quotaResetsAt": "UTC 重置时间：{time}",
+  "bots.settings.editButton": "编辑配置",
+  "bots.settings.disableButton": "停用 Bot",
+  "bots.settings.enableButton": "重新启用",
+  "bots.settings.archiveButton": "归档 Bot",
+  "bots.settings.restoreButton": "恢复 Bot",
+  "bots.settings.archiveDialogTitle": "确认归档 Bot「{name}」？",
+  "bots.settings.archiveDialogDesc":
+    "归档后将从默认列表隐藏并禁止新派发，历史委托和记忆记录保留，可随时恢复。",
+  "bots.settings.archiveDialogConfirm": "确认归档",
+  "bots.settings.disabledToast": "已停用 Bot",
+  "bots.settings.enabledToast": "已启用 Bot",
+  "bots.settings.archivedToast": "已归档 Bot",
+  "bots.settings.restoredToast": "已恢复 Bot",
+  "bots.settings.editBlockedActive":
+    "存在活动中的委托时禁止修改执行配置，但可先停用。",
+  "bots.settings.archiveBlockedActive":
+    "存在活动中的委托时禁止归档，请先取消或等待完成。",
+
+  "bots.reason.revisionMismatch":
+    "版本已变更（冲突），请先刷新最新状态后再重试。",
+  "bots.reason.idempotencyConflict":
+    "请求 ID 已被不同内容占用，系统已重置请求标识，请重新发起。",
+  "bots.reason.botDisabled": "Bot 已停用，禁止发起新派发。",
+  "bots.reason.botArchived": "Bot 已归档，请先恢复。",
+  "bots.reason.activeRunExists": "已有活动中的委托正在执行。",
+  "bots.reason.invalidStateTransition": "当前状态不允许执行此操作。",
+  "bots.reason.workspaceMissing": "绑定项目已缺失，仅允许读历史与归档。",
+  "bots.reason.workspaceNotGit": "仅支持绑定已初始化的 Git 工作区。",
+  "bots.reason.workspaceHostMismatch": "工作区主机与 Bot 绑定主机不一致。",
+  "bots.reason.workspaceImmutable": "Bot 创建后不可修改绑定项目。",
+  "bots.reason.workspaceNoCommit": "Git 仓库尚无提交记录，无法建立基线。",
+  "bots.reason.targetNotFound": "目标配置不存在。",
+  "bots.reason.targetUnavailable": "所选 Agent 当前不可用或未就绪。",
+  "bots.reason.targetHostMismatch": "目标 Agent 主机与项目主机不一致。",
+  "bots.reason.duplicateTargetKey": "目标 Key 重复。",
+  "bots.reason.isolationViolation": "无法满足独立 Worktree / 隔离约束。",
+  "bots.reason.worktreePrepareFailed": "独立 Worktree 准备失败。",
+  "bots.reason.validationFailed": "参数校验未通过，请检查输入内容。",
+  "bots.reason.byteLimitExceeded": "内容超出 UTF-8 字节上限。",
+  "bots.reason.secretDetected": "检测到疑似密钥或凭据片段，已安全拦截。",
+  "bots.reason.invalidMemoryPath": "记忆路径校验失败。",
+  "bots.reason.memoryDecodeFailed": "记忆文件无法按 UTF-8 正确解码。",
+  "bots.reason.memoryConflict": "记忆已被外部修改，请先重载后再合并保存。",
+  "bots.reason.planParseFailed": "协调器输出的计划 JSON 畸形或包含非法字段。",
+  "bots.reason.planEmpty": "计划至少需要保留 1 项；如需放弃请取消。",
+  "bots.reason.planDuplicateItemId": "计划项 ID 重复。",
+  "bots.reason.planUnknownItemId": "包含不属于原建议计划的非法项 ID。",
+  "bots.reason.planUnauthorizedTarget": "目标不在允许的 Worker 白名单内。",
+  "bots.reason.planLimitExceeded": "计划项数量超出最大 Worker 上限。",
+  "bots.reason.dailyStepLimitReached": "已达到今日 UTC 步数配额上限。",
+  "bots.reason.dailyTokenLimitReached": "已达到今日 Token 阈值上限。",
+  "bots.reason.tokenUsageIncomplete":
+    "今日存在未上报用量的步骤且启用了 Token 阈值，已阻止新派发。",
+  "bots.reason.userCancelled": "用户已取消。",
+  "bots.reason.botDisabledCancelled": "因 Bot 停用而取消。",
+  "bots.reason.stepTimedOut": "步骤执行超时。",
+  "bots.reason.turnMaxTokens": "模型输出达到 MaxTokens 截断，记为未完成。",
+  "bots.reason.turnRefusal": "模型拒答（Refusal），未记为成功。",
+  "bots.reason.turnError": "Agent 执行出错。",
+  "bots.reason.emptyResponse": "未收到有效回复或产物。",
+  "bots.reason.taskDeleted": "关联会话已被删除。",
+  "bots.reason.taskTakenOver": "关联会话已被人工接管。",
+  "bots.reason.reconciliationPending": "状态待核实，等待确认。",
+  "bots.reason.interruptedOnRestart": "应用重启时中断且未取得完整结果。",
+  "bots.reason.stopUnverified": "已发送取消信号，但停止结果尚未证实。",
+  "bots.reason.timeout": "请求超时，已保留原请求 ID 与草稿，可直接重试。",
+
+  // Bot shell navigation, sidebar entry, return banner & unified inbox (WP-160)
+  "nav.bots": "我的 Bots",
+  "nav.botsRunning": "我的 Bots · {count} 运行中",
+  "nav.botsPending": "我的 Bots · {count} 项待处理",
+  "shell.collapseBotsSidebar": "收起 Bot 侧栏",
+  "command.botsOpen": "打开我的 Bots",
+  "command.botsNew": "新建 Bot",
+  "command.botsStopAll": "停止全部 Bot",
+
+  "botShell.sidebar.sectionAria": "我的 Bots",
+  "botShell.sidebar.toggleAria": "展开或收起我的 Bots（{count} 个）",
+  "botShell.sidebar.openAll": "打开 Bot 工作区",
+  "botShell.sidebar.viewAllCount": "查看全部 {count} 个 Bots",
+  "botShell.sidebar.emptyAction": "暂无 Bot · 点击新建",
+  "botShell.sidebar.runningBadge": "{count} 个 Bot 运行中",
+  "botShell.sidebar.pendingBadge": "{count} 项 Bot 待处理",
+  "botShell.sidebar.loadFailed": "Bots 列表加载失败",
+
+  "botShell.return.bannerAria": "原 Bot 委托返回栏",
+  "botShell.return.fromBot": "来自 Bot「{botName}」的委托",
+  "botShell.return.viewDiff": "查看 Diff",
+  "botShell.return.backToRun": "返回原 Bot Run",
+  "botShell.missingTask.toast":
+    "原会话已删除或不可用，已保留该 Bot 委托的历史摘要与记录。",
+  "botShell.missingTask.bannerTitle": "关联的原会话已失效（{taskId}）",
+  "botShell.missingTask.bannerDesc":
+    "原任务已被删除或无法加载，本委托的结果摘要、用量与审计记录均已保留。",
+  "botShell.missingTask.deletedReturned":
+    "当前查看的 Bot 关联会话已被删除，已安全返回原 Bot 委托。",
+  "botShell.missingTask.dismiss": "知道了",
+
+  "botShell.stopAll.aria": "停止全部 Bot 活动回合",
+  "botShell.stopAll.scopeNote":
+    "仅取消 Bot 托管的活动回合，不影响普通项目与自由聊天会话",
+  "botShell.stopAll.reportSummary":
+    "已请求停止 {requested} 项，待核实 {unverified} 项",
+
+  "attention.kind.botPlanConfirm": "待确认计划",
+  "attention.kind.botReviewAccept": "待人工验收",
+  "attention.kind.botReconcile": "待核实停止",
+  "attention.bot.planConfirmTitle": "计划待确认：{goal}",
+  "attention.bot.planConfirmFallback":
+    "有待确认的执行计划（确认前 0 个执行项）",
+  "attention.bot.reviewAcceptTitle": "委托待验收：{goal}",
+  "attention.bot.reviewAcceptFallback":
+    "委托已完成，请人工核对结果后决定是否验收",
+  "attention.bot.reconcileTitle": "状态待核实：{goal}",
+  "attention.bot.reconcileFallback":
+    "停止或恢复状态尚未证实，请人工核查关联会话与 Worktree",
+  "attention.bot.openPlanAction": "前往审阅计划",
+  "attention.bot.openReviewAction": "前往审阅验收",
+  "attention.bot.openReconcileAction": "前往核实状态",
+  "attention.bot.planShortcutGuardNote":
+    "请在工作区核对并手动确认（不受审批快捷键 Y/A/N 影响）",
+  "attention.bot.originBadge": "Bot · {name}",
+  "attention.bot.openRunLink": "打开所属 Bot Run",
 } as const;

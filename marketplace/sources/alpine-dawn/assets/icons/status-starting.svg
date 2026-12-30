@@ -1,0 +1,10 @@
+<svg viewBox="0 0 16 16" fill="none">
+  <style>
+    .c1 { animation: ascent-step 1.6s ease-in-out infinite; }
+    .c2 { animation: ascent-step 1.6s ease-in-out 0.45s infinite; }
+    @keyframes ascent-step { 0%, 100% { transform: translateY(1.2px); opacity: 0.35; } 50% { transform: translateY(-1px); opacity: 1; } }
+    @media (prefers-reduced-motion: reduce) { .c1, .c2 { animation: none; } }
+  </style>
+  <path class="c1" d="M3.6 11.4L8 7l4.4 4.4" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
+  <path class="c2" d="M4.4 7.4L8 3.8l3.6 3.6" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" stroke-opacity="0.72"/>
+</svg>

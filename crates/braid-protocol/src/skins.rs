@@ -25,6 +25,26 @@ fn default_scrim_opacity() -> f64 {
     0.45
 }
 
+fn is_false(v: &bool) -> bool {
+    !*v
+}
+
+fn default_true() -> bool {
+    true
+}
+
+fn is_true(v: &bool) -> bool {
+    *v
+}
+
+fn is_default_blend_mode(v: &SkinSceneLayerBlendMode) -> bool {
+    *v == SkinSceneLayerBlendMode::Normal
+}
+
+fn is_default_reduced_motion(v: &SkinSceneLayerReducedMotion) -> bool {
+    *v == SkinSceneLayerReducedMotion::Freeze
+}
+
 /// Customizable icon slots that a skin package may override via sanitized `.svg`, `.png`, `.webp`, or `.gif` assets.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
@@ -69,6 +89,16 @@ pub enum SkinIconSlot {
     EmptyStateEmblem,
     /// Running task status indicator glyph.
     StatusRunning,
+    /// Idle task status indicator glyph (contract v1.63).
+    StatusIdle,
+    /// Starting task status indicator glyph (contract v1.63).
+    StatusStarting,
+    /// Awaiting-approval task status indicator glyph (contract v1.63).
+    StatusApproval,
+    /// Failed task status indicator glyph (contract v1.63).
+    StatusFailed,
+    /// Unread completed task status indicator glyph (contract v1.63).
+    StatusUnread,
     /// Left dock / rail bottom: theme toggle button.
     NavThemeToggle,
     /// Left dock / rail bottom: account quota button.
@@ -145,6 +175,11 @@ pub enum SkinBackgroundMotionKind {
     Ripples,
     /// Layered parallax snowfall with gentle wind sway.
     Snow,
+    /// Real-time shoals, luminous jellyfish and underwater currents.
+    Aquarium,
+    /// Windmill sails rotated by the compositor at display refresh rate.
+    /// Anchored to the app background's cover geometry (`sceneAspectRatio`).
+    Windmill,
 }
 
 /// Optional zero-script GPU dynamic background layer configuration.
@@ -214,6 +249,227 @@ pub struct SkinSceneEffect {
     pub angle_deg: Option<f32>,
 }
 
+/// Declarative GPU compositor motion primitive for a [`SkinSceneLayer`] (contract v1.64).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub enum SkinSceneLayerMotionKind {
+    /// Static overlay pinned to wallpaper cover geometry (e.g. windmill hub or foreground frame).
+    #[default]
+    None,
+    /// Continuous 360-degree rotation around `(originX, originY)` with optional sinusoidal gust.
+    Rotate,
+    /// Smooth pendulum sway (`restDeg ± amplitudeDeg`) around `(originX, originY)`.
+    Sway,
+    /// Gentle sinusoidal floating translation `(amplitudeX, amplitudeY)` + optional tilt.
+    Bob,
+    /// Continuous linear drift across `(amplitudeX, amplitudeY)` with optional edge fade.
+    Drift,
+    /// Smooth elliptical orbital motion `(amplitudeX, amplitudeY)` around `(x, y)`.
+    Orbit,
+    /// Smooth breathing scale and/or opacity pulse.
+    Pulse,
+}
+
+/// Safe CSS `mix-blend-mode` preset for a [`SkinSceneLayer`] (contract v1.64).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub enum SkinSceneLayerBlendMode {
+    /// Standard alpha compositing (`normal`).
+    #[default]
+    Normal,
+    /// Additive-like brightening (`screen`).
+    Screen,
+    /// Shadow / ink darkening (`multiply`).
+    Multiply,
+    /// Contrast-preserving overlay (`overlay`).
+    Overlay,
+    /// Gentle lighting tint (`soft-light`).
+    SoftLight,
+    /// Lighten blend (`lighten`).
+    Lighten,
+    /// Darken blend (`darken`).
+    Darken,
+}
+
+/// Behavior of a [`SkinSceneLayer`] when `prefers-reduced-motion: reduce` is active (contract v1.64).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub enum SkinSceneLayerReducedMotion {
+    /// Stop animating and render statically at `restDeg` (default).
+    #[default]
+    Freeze,
+    /// Hide the decorative layer completely under reduced motion.
+    Hide,
+}
+
+/// Optional theme polarity visibility filter for a [`SkinSceneLayer`] (contract v1.64).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub enum SkinSceneLayerTheme {
+    /// Show only when active theme polarity is dark.
+    Dark,
+    /// Show only when active theme polarity is light.
+    Light,
+}
+
+/// Declarative GPU animation track for a [`SkinSceneLayer`] (contract v1.64).
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct SkinSceneLayerMotion {
+    /// Animation primitive kind.
+    #[serde(default)]
+    pub kind: SkinSceneLayerMotionKind,
+    /// Cycle duration in milliseconds (`500..=120000`, defaults per kind).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
+    pub period_ms: Option<u32>,
+    /// Normalized initial cycle phase offset (`0.0..=1.0`, defaults to `0.0`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
+    pub phase: Option<f32>,
+    /// Static resting / base rotation angle in degrees (`-360.0..=360.0`, defaults to `0.0`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
+    pub rest_deg: Option<f32>,
+    /// Direction multiplier (`1` = clockwise/forward, `-1` = counter-clockwise/reverse; defaults to `1`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
+    pub direction: Option<i8>,
+    /// Angle amplitude in degrees: gust modulation (`0..=30`) for `rotate`, swing (`0..=180`) for `sway`/`bob`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
+    pub amplitude_deg: Option<f32>,
+    /// Horizontal motion amplitude as a fraction of cover stage width (`-1.5..=1.5`) for `bob`/`drift`/`orbit`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
+    pub amplitude_x: Option<f32>,
+    /// Vertical motion amplitude as a fraction of cover stage height (`-1.5..=1.5`) for `bob`/`drift`/`orbit`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
+    pub amplitude_y: Option<f32>,
+    /// Minimum scale factor (`0.2..=3.0`) for `pulse`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
+    pub scale_min: Option<f32>,
+    /// Maximum scale factor (`0.2..=3.0`) for `pulse`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
+    pub scale_max: Option<f32>,
+    /// Minimum opacity (`0.0..=1.0`) for `pulse` or `drift` edge fade.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
+    pub opacity_min: Option<f32>,
+    /// Maximum opacity (`0.0..=1.0`) for `pulse` or `drift`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
+    pub opacity_max: Option<f32>,
+    /// Playback speed multiplier when at least one agent session is running (`0.25..=6.0`, defaults to `1.0`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
+    pub running_speed_multiplier: Option<f32>,
+    /// Extra playback speed boost per additional concurrent running session (`0.0..=2.0`, total capped at `6.0`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
+    pub running_boost_per_task: Option<f32>,
+    /// Optional timeline sync group ID (`[a-zA-Z0-9_-]`, max 40 chars) so sibling layers never drift out of phase.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
+    pub sync_group: Option<String>,
+    /// Reduced-motion degradation policy (`freeze` or `hide`).
+    #[serde(default, skip_serializing_if = "is_default_reduced_motion")]
+    #[ts(as = "Option<SkinSceneLayerReducedMotion>", optional)]
+    pub reduced_motion: SkinSceneLayerReducedMotion,
+}
+
+/// Declarative animated/static image layer locked to cover wallpaper coordinates (contract v1.64).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct SkinSceneLayer {
+    /// Optional human-readable layer identifier (max 48 chars).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
+    pub id: Option<String>,
+    /// Relative path inside the skin package (`assets/...`, raster image or sanitized `.svg`).
+    pub asset: String,
+    /// Normalized horizontal anchor position (`-0.5..=1.5`, fraction of cover stage width).
+    pub x: f32,
+    /// Normalized vertical anchor position (`-0.5..=1.5`, fraction of cover stage height).
+    pub y: f32,
+    /// Normalized layer width (`0.005..=2.5`, fraction of cover stage width).
+    pub width: f32,
+    /// Optional normalized layer height (`0.005..=2.5`, fraction of cover stage height; preserves aspect ratio when omitted).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
+    pub height: Option<f32>,
+    /// Normalized pivot X inside the layer bounding box (`0.0..=1.0`, defaults to `0.5`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
+    pub origin_x: Option<f32>,
+    /// Normalized pivot Y inside the layer bounding box (`0.0..=1.0`, defaults to `0.5`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
+    pub origin_y: Option<f32>,
+    /// Base layer opacity (`0.0..=1.0`, defaults to `1.0`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
+    pub opacity: Option<f32>,
+    /// Safe CSS blend mode applied to this layer.
+    #[serde(default, skip_serializing_if = "is_default_blend_mode")]
+    #[ts(as = "Option<SkinSceneLayerBlendMode>", optional)]
+    pub blend_mode: SkinSceneLayerBlendMode,
+    /// Optional Gaussian blur radius in CSS pixels (`0.0..=24.0`, useful for soft cast shadows).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
+    pub blur_px: Option<f32>,
+    /// Layer stacking order within the scene stage (`-5..=20`, defaults to `0`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
+    pub z_index: Option<i32>,
+    /// Optional stage-space polygon clip mask (`3..=24` normalized `[x, y]` vertices in `-0.2..=1.2`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[ts(as = "Option<Vec<[f32; 2]>>", optional)]
+    pub clip_polygon: Vec<[f32; 2]>,
+    /// Optional polarity filter (`"dark"` or `"light"`; shown in both themes when omitted).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
+    pub theme: Option<SkinSceneLayerTheme>,
+    /// Optional declarative GPU compositor animation track.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
+    pub motion: Option<SkinSceneLayerMotion>,
+}
+
+/// Configuration for a zero-privilege sandboxed procedural background scene (contract v1.65).
+///
+/// Rendered exclusively inside `<iframe sandbox="allow-scripts">` (opaque origin, no
+/// `allow-same-origin`, strict CSP `default-src 'none'; connect-src 'none'`, `pointer-events: none`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct SkinSceneSandbox {
+    /// Package-relative HTML entry strictly under `scene/` (e.g. `"scene/index.html"`).
+    pub entry: String,
+    /// Optional frame-rate cap hint pushed to the sandbox (`10..=60`, defaults to `30`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
+    pub fps_cap: Option<u32>,
+    /// Optional animation speed multiplier (`0.25..=2.0`, defaults to `1.0`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
+    pub speed: Option<f32>,
+    /// Optional visual intensity multiplier (`0.1..=1.0`, defaults to `1.0`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
+    pub intensity: Option<f32>,
+    /// Whether the host forwards passive normalized pointer coordinates to the sandbox (defaults to `true`).
+    #[serde(default = "default_true", skip_serializing_if = "is_true")]
+    #[ts(as = "Option<bool>", optional)]
+    pub pointer: bool,
+    /// Reduced-motion degradation policy (`freeze` or `hide`).
+    #[serde(default, skip_serializing_if = "is_default_reduced_motion")]
+    #[ts(as = "Option<SkinSceneLayerReducedMotion>", optional)]
+    pub reduced_motion: SkinSceneLayerReducedMotion,
+}
+
 /// Optional background layers and frosted-glass panel settings for a skin.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
@@ -238,6 +494,14 @@ pub struct SkinBackgroundConfig {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional = nullable)]
     pub panel_blur_px: Option<f64>,
+    /// Translucent composer card opacity (`0.25..=1.0`, contract v1.58).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
+    pub composer_opacity: Option<f64>,
+    /// Composer card frosted blur radius in pixels (`0.0..=24.0`, contract v1.58).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
+    pub composer_blur_px: Option<f64>,
     /// Optional zero-script GPU dynamic background layer.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional = nullable)]
@@ -246,6 +510,14 @@ pub struct SkinBackgroundConfig {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     #[ts(as = "Option<Vec<SkinSceneEffect>>", optional)]
     pub scene_effects: Vec<SkinSceneEffect>,
+    /// Optional declarative GPU-composited image layers locked to cover wallpaper geometry (max 24 entries; contract v1.64).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[ts(as = "Option<Vec<SkinSceneLayer>>", optional)]
+    pub scene_layers: Vec<SkinSceneLayer>,
+    /// Optional zero-privilege sandboxed procedural Canvas/WebGL scene (`scene/index.html`, contract v1.65).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
+    pub scene_sandbox: Option<SkinSceneSandbox>,
     /// Optional intrinsic wallpaper aspect ratio (`width / height`, e.g. `1.7778` for 16:9; contract v1.55).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional = nullable)]
@@ -322,7 +594,45 @@ pub enum SkinProjectRunningEffect {
     Minimal,
 }
 
-/// Optional expressive runtime effects for running indicators, folders, and the left dock.
+/// Visual treatment applied to the floating prompt composer card (contract v1.58).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub enum SkinComposerStyle {
+    /// Classic elevated card (default).
+    #[default]
+    Default,
+    /// Specular frosted glass card with luminous top highlight rim.
+    Glass,
+    /// Soft rounded capsule composer silhouette.
+    Pill,
+    /// Minimal low-chrome borderless treatment that blends with artwork.
+    Minimal,
+    /// Crisp architectural double-accent border treatment.
+    Bordered,
+    /// Elevated floating depth shadow with subtle focus lift.
+    Floating,
+}
+
+/// Zero-script GPU dynamic effect applied to the prompt composer card (contract v1.58).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub enum SkinComposerEffect {
+    /// No composer animation (default).
+    #[default]
+    None,
+    /// Soft breathing accent halo around the composer.
+    Glow,
+    /// Luminous accent beam flowing continuously along the composer perimeter.
+    BorderFlow,
+    /// Periodic diagonal frosted-glass light sheen sweep.
+    Shimmer,
+    /// Low-saturation multi-stop aurora ribbon drifting across the glass edge.
+    Aurora,
+    /// Rhythmic focus/active border pulse ring.
+    Pulse,
+}
+
+/// Optional expressive runtime effects for running indicators, folders, the left dock, and the composer.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
 pub struct SkinEffectsConfig {
@@ -342,6 +652,14 @@ pub struct SkinEffectsConfig {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional = nullable)]
     pub project_running_effect: Option<SkinProjectRunningEffect>,
+    /// Prompt composer card visual style (contract v1.58).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
+    pub composer_style: Option<SkinComposerStyle>,
+    /// Prompt composer card dynamic GPU effect (contract v1.58).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
+    pub composer_effect: Option<SkinComposerEffect>,
 }
 
 /// Optional Shiki syntax-highlighting theme IDs for dark and light modes.
@@ -443,6 +761,10 @@ pub struct SkinManifest {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional = nullable)]
     pub custom_css_path: Option<String>,
+    /// Optional relative path to a safe allowlist-validated effects stylesheet (e.g. `"effects.css"`, contract v1.63).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
+    pub effects_css_path: Option<String>,
     /// Optional expressive effects for running indicators, folders, and the left dock.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional = nullable)]
@@ -501,6 +823,14 @@ pub struct SkinSummary {
     pub has_fonts: bool,
     pub has_icons: bool,
     pub has_custom_css: bool,
+    /// `true` when the skin bundles a safe auto-applied `effects.css` stylesheet (contract v1.63).
+    #[serde(default, skip_serializing_if = "is_false")]
+    #[ts(as = "Option<bool>", optional)]
+    pub has_effects_css: bool,
+    /// `true` when the skin bundles a zero-privilege sandboxed procedural scene (`scene/index.html`, contract v1.65).
+    #[serde(default, skip_serializing_if = "is_false")]
+    #[ts(as = "Option<bool>", optional)]
+    pub has_scene_sandbox: bool,
     /// Count of foreground/background pairs below WCAG AA (`4.5:1`).
     pub contrast_warning_count: u32,
     /// UTC millisecond timestamp when installed locally (`null` for built-in presets).
@@ -527,6 +857,14 @@ pub struct SkinDetail {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional = nullable)]
     pub custom_css: Option<String>,
+    /// Safe allowlist-validated `effects.css` source text, auto-applied by default (contract v1.63).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
+    pub effects_css: Option<String>,
+    /// Validated HTML source for the zero-privilege sandboxed procedural scene (contract v1.65).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
+    pub scene_html: Option<String>,
     /// Non-blocking WCAG contrast warnings computed across all declared variants.
     #[serde(default)]
     pub contrast_warnings: Vec<SkinContrastWarning>,
@@ -582,6 +920,12 @@ pub struct SaveCustomSkinInput {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional = nullable)]
     pub custom_css: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
+    pub effects_css: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
+    pub scene_html: Option<String>,
     #[serde(default)]
     pub assets: Vec<SkinAssetInput>,
     /// When `true`, existing validated assets for this skin ID not listed in `assets` are preserved.
@@ -655,6 +999,8 @@ mod tests {
                 conversation: None,
                 panel_opacity: Some(0.84),
                 panel_blur_px: Some(12.0),
+                composer_opacity: Some(0.58),
+                composer_blur_px: Some(14.0),
                 motion: None,
                 scene_effects: vec![SkinSceneEffect {
                     kind: SkinSceneEffectKind::Flicker,
@@ -666,6 +1012,48 @@ mod tests {
                     speed: Some(1.0),
                     angle_deg: None,
                 }],
+                scene_layers: vec![SkinSceneLayer {
+                    id: Some("windmill-sails".into()),
+                    asset: "assets/scene/sails.png".into(),
+                    x: 0.7835,
+                    y: 0.3666,
+                    width: 0.4187,
+                    height: None,
+                    origin_x: Some(0.5),
+                    origin_y: Some(0.5),
+                    opacity: Some(0.95),
+                    blend_mode: SkinSceneLayerBlendMode::Normal,
+                    blur_px: None,
+                    z_index: Some(2),
+                    clip_polygon: vec![[0.675, 0.382], [0.783, 0.227], [0.891, 0.377]],
+                    theme: None,
+                    motion: Some(SkinSceneLayerMotion {
+                        kind: SkinSceneLayerMotionKind::Rotate,
+                        period_ms: Some(20_000),
+                        phase: Some(0.0),
+                        rest_deg: Some(35.0),
+                        direction: Some(1),
+                        amplitude_deg: Some(1.2),
+                        amplitude_x: None,
+                        amplitude_y: None,
+                        scale_min: None,
+                        scale_max: None,
+                        opacity_min: None,
+                        opacity_max: None,
+                        running_speed_multiplier: Some(1.8),
+                        running_boost_per_task: Some(0.35),
+                        sync_group: Some("sails".into()),
+                        reduced_motion: SkinSceneLayerReducedMotion::Freeze,
+                    }),
+                }],
+                scene_sandbox: Some(SkinSceneSandbox {
+                    entry: "scene/index.html".into(),
+                    fps_cap: Some(30),
+                    speed: Some(1.0),
+                    intensity: Some(0.9),
+                    pointer: true,
+                    reduced_motion: SkinSceneLayerReducedMotion::Freeze,
+                }),
                 scene_aspect_ratio: Some(1.7778),
             }),
             fonts: vec![SkinFontFace {
@@ -677,11 +1065,14 @@ mod tests {
             icons,
             icon_stroke_width: Some(1.6),
             custom_css_path: Some("custom.css".into()),
+            effects_css_path: Some("effects.css".into()),
             effects: Some(SkinEffectsConfig {
                 running_effect: Some(SkinRunningEffect::Wave),
                 dock_style: Some(SkinDockStyle::Glow),
                 folder_style: Some(SkinFolderStyle::Badge),
                 project_running_effect: Some(SkinProjectRunningEffect::Aurora),
+                composer_style: Some(SkinComposerStyle::Glass),
+                composer_effect: Some(SkinComposerEffect::BorderFlow),
             }),
         };
 
@@ -697,17 +1088,54 @@ mod tests {
         );
         assert_eq!(val["background"]["panelOpacity"], 0.84);
         assert_eq!(val["background"]["panelBlurPx"], 12.0);
+        assert_eq!(val["background"]["composerOpacity"], 0.58);
+        assert_eq!(val["background"]["composerBlurPx"], 14.0);
         assert_eq!(val["background"]["sceneEffects"][0]["kind"], "flicker");
         assert_eq!(val["background"]["sceneEffects"][0]["color"], "#ffcf7a");
+        assert_eq!(
+            val["background"]["sceneLayers"][0]["asset"],
+            "assets/scene/sails.png"
+        );
+        assert_eq!(
+            val["background"]["sceneLayers"][0]["motion"]["kind"],
+            "rotate"
+        );
+        assert_eq!(
+            val["background"]["sceneLayers"][0]["motion"]["syncGroup"],
+            "sails"
+        );
+        assert_eq!(
+            val["background"]["sceneLayers"][0]["clipPolygon"]
+                .as_array()
+                .unwrap()
+                .len(),
+            3
+        );
+        assert_eq!(
+            val["background"]["sceneSandbox"]["entry"],
+            "scene/index.html"
+        );
+        assert_eq!(val["background"]["sceneSandbox"]["fpsCap"], 30);
         assert!(val["background"]["sceneAspectRatio"].as_f64().unwrap() > 1.77);
         assert_eq!(val["icons"]["appLogo"], "assets/icons/logo.svg");
         assert_eq!(val["icons"]["providerCodex"], "assets/icons/codex.png");
         assert_eq!(val["iconStrokeWidth"], 1.6);
         assert_eq!(val["customCssPath"], "custom.css");
+        assert_eq!(val["effectsCssPath"], "effects.css");
+        assert_eq!(
+            serde_json::to_value(SkinIconSlot::StatusApproval).unwrap(),
+            "statusApproval"
+        );
+        assert_eq!(
+            serde_json::to_value(SkinIconSlot::StatusUnread).unwrap(),
+            "statusUnread"
+        );
         assert_eq!(val["effects"]["runningEffect"], "wave");
         assert_eq!(val["effects"]["dockStyle"], "glow");
         assert_eq!(val["effects"]["folderStyle"], "badge");
         assert_eq!(val["effects"]["projectRunningEffect"], "aurora");
+        assert_eq!(val["effects"]["composerStyle"], "glass");
+        assert_eq!(val["effects"]["composerEffect"], "borderFlow");
 
         let back: SkinManifest = serde_json::from_value(val).expect("deserialize manifest");
         assert_eq!(back, manifest);
@@ -742,6 +1170,14 @@ mod tests {
                 .expect("snow motion");
         assert_eq!(snow.kind, SkinBackgroundMotionKind::Snow);
         assert_eq!(
+            serde_json::to_value(SkinBackgroundMotionKind::Aquarium).unwrap(),
+            "aquarium"
+        );
+        assert_eq!(
+            serde_json::to_value(SkinBackgroundMotionKind::Windmill).unwrap(),
+            "windmill"
+        );
+        assert_eq!(
             serde_json::to_value(SkinRunningEffect::Sparkle).unwrap(),
             "sparkle"
         );
@@ -757,6 +1193,26 @@ mod tests {
             serde_json::to_value(SkinProjectRunningEffect::Shimmer).unwrap(),
             "shimmer"
         );
+        for (style, expected) in [
+            (SkinComposerStyle::Default, "default"),
+            (SkinComposerStyle::Glass, "glass"),
+            (SkinComposerStyle::Pill, "pill"),
+            (SkinComposerStyle::Minimal, "minimal"),
+            (SkinComposerStyle::Bordered, "bordered"),
+            (SkinComposerStyle::Floating, "floating"),
+        ] {
+            assert_eq!(serde_json::to_value(style).unwrap(), expected);
+        }
+        for (effect, expected) in [
+            (SkinComposerEffect::None, "none"),
+            (SkinComposerEffect::Glow, "glow"),
+            (SkinComposerEffect::BorderFlow, "borderFlow"),
+            (SkinComposerEffect::Shimmer, "shimmer"),
+            (SkinComposerEffect::Aurora, "aurora"),
+            (SkinComposerEffect::Pulse, "pulse"),
+        ] {
+            assert_eq!(serde_json::to_value(effect).unwrap(), expected);
+        }
         assert_eq!(
             serde_json::to_value(SkinIconSlot::FolderRunning).unwrap(),
             "folderRunning"

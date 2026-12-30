@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" fill="none">
+  <polygon points="8,2.6 12.8,5.3 12.8,10.7 8,13.4 3.2,10.7 3.2,5.3" stroke="currentColor" stroke-opacity="0.55" stroke-width="1.15"/>
+  <circle cx="8" cy="8" r="2.2" fill="currentColor">
+    <animate attributeName="r" values="1.8;2.6;1.8" dur="1.9s" repeatCount="indefinite"/>
+  </circle>
+</svg>

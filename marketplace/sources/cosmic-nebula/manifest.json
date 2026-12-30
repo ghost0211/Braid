@@ -3,7 +3,7 @@
   "id": "cosmic-nebula",
   "name": "Cosmic Nebula",
   "author": "Orbit Atelier",
-  "version": "2.3.0",
+  "version": "2.4.0",
   "description": "Deep-space observatory view: magenta and teal nebula clouds, twinkling bright stars, a glowing comet coma and ringed gas giant, with violet glass panels.",
   "tags": [
     "dark",
@@ -199,10 +199,17 @@
     "appLogo": "assets/icons/ringed-planet.svg",
     "navNewChat": "assets/icons/comet.svg",
     "composerSend": "assets/icons/rocket-send.svg",
-    "emptyStateEmblem": "assets/icons/constellation.svg"
+    "emptyStateEmblem": "assets/icons/constellation.svg",
+    "statusRunning": "assets/icons/status-running.svg",
+    "statusStarting": "assets/icons/status-starting.svg",
+    "statusApproval": "assets/icons/status-approval.svg",
+    "statusUnread": "assets/icons/status-unread.svg",
+    "statusIdle": "assets/icons/status-idle.svg",
+    "statusFailed": "assets/icons/status-failed.svg"
   },
   "iconStrokeWidth": 1.7,
   "customCssPath": null,
+  "effectsCssPath": "effects.css",
   "effects": {
     "runningEffect": "orbit",
     "dockStyle": "glow",

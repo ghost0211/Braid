@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" fill="none">
+  <circle cx="8" cy="8" r="5.4" fill="currentColor" fill-opacity="0.12" stroke="currentColor" stroke-width="1.25">
+    <animate attributeName="fill-opacity" values="0.08;0.24;0.08" dur="2.4s" repeatCount="indefinite"/>
+  </circle>
+  <path d="M8 5v3.4" stroke="currentColor" stroke-width="1.35" stroke-linecap="round"/>
+  <circle cx="8" cy="10.6" r="0.85" fill="currentColor"/>
+</svg>

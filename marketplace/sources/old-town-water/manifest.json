@@ -3,7 +3,7 @@
   "id": "old-town-water",
   "name": "Old Town Water",
   "author": "Canal Studio",
-  "version": "2.3.0",
+  "version": "2.5.0",
   "description": "Stone bridge, whitewashed walls, dark tiled eaves, flickering Jiangnan eaves lanterns, and shimmering willow-lined canal reflections.",
   "tags": [
     "dark",
@@ -135,11 +135,6 @@
     },
     "panelOpacity": 0.66,
     "panelBlurPx": 3,
-    "motion": {
-      "kind": "ripples",
-      "intensity": 0.4,
-      "speed": 0.6
-    },
     "sceneAspectRatio": 1.7778,
     "sceneEffects": [
       {
@@ -258,11 +253,18 @@
     "navNewChat": "assets/icons/boat.svg",
     "composerSend": "assets/icons/wave-send.svg",
     "emptyStateEmblem": "assets/icons/bridge.svg",
+    "statusRunning": "assets/icons/status-running.svg",
+    "statusStarting": "assets/icons/status-starting.svg",
+    "statusApproval": "assets/icons/status-approval.svg",
+    "statusUnread": "assets/icons/status-unread.svg",
+    "statusIdle": "assets/icons/status-idle.svg",
+    "statusFailed": "assets/icons/status-failed.svg",
     "folderClosed": "assets/icons/eaves-closed.svg",
     "folderOpen": "assets/icons/eaves-open.svg"
   },
   "iconStrokeWidth": 1.8,
   "customCssPath": null,
+  "effectsCssPath": "effects.css",
   "effects": {
     "runningEffect": "wave",
     "dockStyle": "pill",

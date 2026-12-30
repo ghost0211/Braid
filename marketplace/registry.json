@@ -7,7 +7,7 @@
       "id": "midnight-sakura",
       "name": "Midnight Sakura",
       "author": "Braid Community",
-      "version": "2.3.0",
+      "version": "2.5.0",
       "description": "Soft plum moonlit sakura garden with a warm flickering stone lantern, gentle pond shimmer, drifting petals, and frosted glass accents.",
       "tags": [
         "dark",
@@ -27,16 +27,16 @@
         "#4ade80"
       ],
       "previewImageUrl": "https://raw.githubusercontent.com/ghost0211/Braid/main/marketplace/previews/midnight-sakura.png",
-      "downloadUrl": "https://raw.githubusercontent.com/ghost0211/Braid/main/marketplace/packages/midnight-sakura-2.3.0.braid-skin",
-      "sha256": "309e3a521168f86d19a7a21b9e42b4d6b2410fa25947b7623df3607ab79fdee7",
-      "sizeBytes": 192270,
-      "minAppVersion": "0.6.0"
+      "downloadUrl": "https://raw.githubusercontent.com/ghost0211/Braid/main/marketplace/packages/midnight-sakura-2.5.0.braid-skin",
+      "sha256": "9c2101eb04622add4fa82df4f9c9d7dc20709990f517da39b4d4b12c3d1ef9ac",
+      "sizeBytes": 196519,
+      "minAppVersion": "0.8.8"
     },
     {
       "id": "solar-paper",
       "name": "Solar Paper",
       "author": "Studio Kana",
-      "version": "1.1.0",
+      "version": "1.2.0",
       "description": "Warm archival daylight palette with crisp editorial typography and high-contrast ink.",
       "tags": [
         "light",
@@ -51,16 +51,16 @@
         "#15803d"
       ],
       "previewImageUrl": "https://raw.githubusercontent.com/ghost0211/Braid/main/marketplace/previews/solar-paper.png",
-      "downloadUrl": "https://raw.githubusercontent.com/ghost0211/Braid/main/marketplace/packages/solar-paper-1.1.0.braid-skin",
-      "sha256": "2719a733739f8f20f70b1b943e733559ec0d3191c54023e25e167a80b21828d5",
-      "sizeBytes": 960,
-      "minAppVersion": "0.6.0"
+      "downloadUrl": "https://raw.githubusercontent.com/ghost0211/Braid/main/marketplace/packages/solar-paper-1.2.0.braid-skin",
+      "sha256": "5b7cded5d2308f256d79c2a5cc276859bf86af0d5b7c11d43524896fc7929ae6",
+      "sizeBytes": 3879,
+      "minAppVersion": "0.8.8"
     },
     {
       "id": "cyber-glyphs",
       "name": "Cyber Glyphs",
       "author": "Neon Forge",
-      "version": "2.0.0",
+      "version": "2.1.0",
       "description": "High-contrast dual dark/light skin featuring geometric icon styling and vivid cyan focus rings.",
       "tags": [
         "dark",
@@ -76,16 +76,16 @@
         "#22c55e"
       ],
       "previewImageUrl": "https://raw.githubusercontent.com/ghost0211/Braid/main/marketplace/previews/cyber-glyphs.png",
-      "downloadUrl": "https://raw.githubusercontent.com/ghost0211/Braid/main/marketplace/packages/cyber-glyphs-2.0.0.braid-skin",
-      "sha256": "24e089fa1c3b1b54d8d43712a6b2dfd0f21761607be229e04b6d1ff859ca38e0",
-      "sizeBytes": 2420,
-      "minAppVersion": "0.6.0"
+      "downloadUrl": "https://raw.githubusercontent.com/ghost0211/Braid/main/marketplace/packages/cyber-glyphs-2.1.0.braid-skin",
+      "sha256": "864557bddefb7d8efc175c4bdc028ab22eb1ff4068bb2236017c9a0f546a9bc3",
+      "sizeBytes": 5836,
+      "minAppVersion": "0.8.8"
     },
     {
       "id": "evergreen-mist",
       "name": "Evergreen Mist",
       "author": "Studio Moss",
-      "version": "2.0.0",
+      "version": "2.1.0",
       "description": "Misty pine-forest palette with soft mint light shafts, frosted glass panels, and botanical icon glyphs.",
       "tags": [
         "dark",
@@ -106,16 +106,16 @@
         "#7dd3fc"
       ],
       "previewImageUrl": "https://raw.githubusercontent.com/ghost0211/Braid/main/marketplace/previews/evergreen-mist.png",
-      "downloadUrl": "https://raw.githubusercontent.com/ghost0211/Braid/main/marketplace/packages/evergreen-mist-2.0.0.braid-skin",
-      "sha256": "d5624276550e0bb16719d13f8e4cfeb31e2cbc336e9db2ebbe47337fc153f1a1",
-      "sizeBytes": 210550,
-      "minAppVersion": "0.6.0"
+      "downloadUrl": "https://raw.githubusercontent.com/ghost0211/Braid/main/marketplace/packages/evergreen-mist-2.1.0.braid-skin",
+      "sha256": "e3fa0114a37318fe684df45b54128dd69ca15d60fde1f4c495dd527b982dc12e",
+      "sizeBytes": 213556,
+      "minAppVersion": "0.8.8"
     },
     {
       "id": "terracotta-dusk",
       "name": "Terracotta Dusk",
       "author": "Atelier Sienna",
-      "version": "2.0.0",
+      "version": "2.1.0",
       "description": "Warm desert-dusk tones, sun-baked dunes wallpaper, and rounded editorial typography.",
       "tags": [
         "dark",
@@ -135,16 +135,16 @@
         "#8fd694"
       ],
       "previewImageUrl": "https://raw.githubusercontent.com/ghost0211/Braid/main/marketplace/previews/terracotta-dusk.png",
-      "downloadUrl": "https://raw.githubusercontent.com/ghost0211/Braid/main/marketplace/packages/terracotta-dusk-2.0.0.braid-skin",
-      "sha256": "934f51450c555e4721120cf27df4dc1c2c9f374d54cdd39ba423afa07eca1576",
-      "sizeBytes": 66961,
-      "minAppVersion": "0.6.0"
+      "downloadUrl": "https://raw.githubusercontent.com/ghost0211/Braid/main/marketplace/packages/terracotta-dusk-2.1.0.braid-skin",
+      "sha256": "2aea28c5a9a9f69a517965798567d5964c7e52508bfa79a7a15052738f7c4cc4",
+      "sizeBytes": 69991,
+      "minAppVersion": "0.8.8"
     },
     {
       "id": "ink-wash",
       "name": "Ink Wash",
       "author": "Studio Sumi",
-      "version": "2.0.0",
+      "version": "2.1.0",
       "description": "Rice-paper and sumi-ink aesthetic with brush-drawn icons, serif typography, and subtle cinnabar accents.",
       "tags": [
         "dark",
@@ -164,16 +164,16 @@
         "#7fc08b"
       ],
       "previewImageUrl": "https://raw.githubusercontent.com/ghost0211/Braid/main/marketplace/previews/ink-wash.png",
-      "downloadUrl": "https://raw.githubusercontent.com/ghost0211/Braid/main/marketplace/packages/ink-wash-2.0.0.braid-skin",
-      "sha256": "2b7c55bb4f8673014c4fa8326f2f53900c8b77fb52cca44ae327a6a4361dd4ff",
-      "sizeBytes": 156776,
-      "minAppVersion": "0.6.0"
+      "downloadUrl": "https://raw.githubusercontent.com/ghost0211/Braid/main/marketplace/packages/ink-wash-2.1.0.braid-skin",
+      "sha256": "9ee077669568d7a1f72889a92005f7b6973be4ae89c454565725b945c6e0af9f",
+      "sizeBytes": 159982,
+      "minAppVersion": "0.8.8"
     },
     {
       "id": "neon-arcade",
       "name": "Neon Arcade",
       "author": "Neon Forge",
-      "version": "2.0.0",
+      "version": "2.1.0",
       "description": "Synthwave arcade night with neon grid horizon, vivid cyan-magenta accents, and pixel-art icon glyphs.",
       "tags": [
         "dark",
@@ -194,16 +194,16 @@
         "#f472b6"
       ],
       "previewImageUrl": "https://raw.githubusercontent.com/ghost0211/Braid/main/marketplace/previews/neon-arcade.png",
-      "downloadUrl": "https://raw.githubusercontent.com/ghost0211/Braid/main/marketplace/packages/neon-arcade-2.0.0.braid-skin",
-      "sha256": "8c7185becde0510dead0e1cbf1892d19e3fda98edcc4296dd60cb760c21c2ff1",
-      "sizeBytes": 97924,
-      "minAppVersion": "0.6.0"
+      "downloadUrl": "https://raw.githubusercontent.com/ghost0211/Braid/main/marketplace/packages/neon-arcade-2.1.0.braid-skin",
+      "sha256": "9bbb09fee75f2db8b68c01267de95094ef224bd067a10a8d8194885bd4a996e2",
+      "sizeBytes": 101398,
+      "minAppVersion": "0.8.8"
     },
     {
       "id": "ocean-abyss",
       "name": "Ocean Abyss",
       "author": "Tidal Studio",
-      "version": "2.0.0",
+      "version": "2.3.0",
       "description": "Deep-sea teal workspace with caustic light rays, glass panels, and calm high-contrast code colors.",
       "tags": [
         "dark",
@@ -213,7 +213,7 @@
         "glass",
         "fonts",
         "animated",
-        "ripples",
+        "ocean",
         "nature"
       ],
       "previewSwatches": [
@@ -224,16 +224,16 @@
         "#38bdf8"
       ],
       "previewImageUrl": "https://raw.githubusercontent.com/ghost0211/Braid/main/marketplace/previews/ocean-abyss.png",
-      "downloadUrl": "https://raw.githubusercontent.com/ghost0211/Braid/main/marketplace/packages/ocean-abyss-2.0.0.braid-skin",
-      "sha256": "01d97c0f8c01882523c9355beb7d064c83f2a54ccc10b0e519b6089e5ab5d0a6",
-      "sizeBytes": 72440,
-      "minAppVersion": "0.6.0"
+      "downloadUrl": "https://raw.githubusercontent.com/ghost0211/Braid/main/marketplace/packages/ocean-abyss-2.3.0.braid-skin",
+      "sha256": "f57634fa7bafc5cbe540d2ac3f57dac90703fb670471e1910c36424c6b987388",
+      "sizeBytes": 76743,
+      "minAppVersion": "0.8.8"
     },
     {
       "id": "espresso-latte",
       "name": "Espresso Latte",
       "author": "Roast & Co.",
-      "version": "2.0.0",
+      "version": "2.1.0",
       "description": "Cozy café palette with roasted coffee-bean and warm caramel crema wallpaper, caramel accents, and soft rounded surfaces.",
       "tags": [
         "dark",
@@ -254,16 +254,16 @@
         "#9ad6a2"
       ],
       "previewImageUrl": "https://raw.githubusercontent.com/ghost0211/Braid/main/marketplace/previews/espresso-latte.png",
-      "downloadUrl": "https://raw.githubusercontent.com/ghost0211/Braid/main/marketplace/packages/espresso-latte-2.0.0.braid-skin",
-      "sha256": "9b0e83416336af8e722a93eda894aa21c89885351495aa257809ba7f831e3bde",
-      "sizeBytes": 101580,
-      "minAppVersion": "0.6.0"
+      "downloadUrl": "https://raw.githubusercontent.com/ghost0211/Braid/main/marketplace/packages/espresso-latte-2.1.0.braid-skin",
+      "sha256": "3ceb3e1f664f0f1c5f08c7319587673bbac64445f509842342fecc48ee911de2",
+      "sizeBytes": 104657,
+      "minAppVersion": "0.8.8"
     },
     {
       "id": "starlight-idol",
       "name": "Starlight Idol",
       "author": "Aster Stage",
-      "version": "2.0.0",
+      "version": "2.1.0",
       "description": "Starlight concert stage with glowing spotlight beams, pastel neon accents, and sparkling idol emblem.",
       "tags": [
         "dark",
@@ -283,16 +283,16 @@
         "#ffd166"
       ],
       "previewImageUrl": "https://raw.githubusercontent.com/ghost0211/Braid/main/marketplace/previews/starlight-idol.png",
-      "downloadUrl": "https://raw.githubusercontent.com/ghost0211/Braid/main/marketplace/packages/starlight-idol-2.0.0.braid-skin",
-      "sha256": "75e8e25f8bf50b033e8af8da4ad42f5401a527d8cf4032581cfe42ebf64ed7f1",
-      "sizeBytes": 198933,
-      "minAppVersion": "0.6.0"
+      "downloadUrl": "https://raw.githubusercontent.com/ghost0211/Braid/main/marketplace/packages/starlight-idol-2.1.0.braid-skin",
+      "sha256": "ac5c62064b6e6840e790445af97c19e58a846d104b4f2ddc37d32270c787890b",
+      "sizeBytes": 202353,
+      "minAppVersion": "0.8.8"
     },
     {
       "id": "haru-academy",
       "name": "Haru Academy",
       "author": "Studio Sora",
-      "version": "2.0.0",
+      "version": "2.1.0",
       "description": "After-school sky and cherry-blossom classroom nostalgia with crisp ribbon icons and soft rounded surfaces.",
       "tags": [
         "dark",
@@ -312,16 +312,16 @@
         "#7cc4ff"
       ],
       "previewImageUrl": "https://raw.githubusercontent.com/ghost0211/Braid/main/marketplace/previews/haru-academy.png",
-      "downloadUrl": "https://raw.githubusercontent.com/ghost0211/Braid/main/marketplace/packages/haru-academy-2.0.0.braid-skin",
-      "sha256": "b56f3932c43dead5c179a6bcc712ebabecb7335db1be2e27813ba5f66d2c2e30",
-      "sizeBytes": 254742,
-      "minAppVersion": "0.6.0"
+      "downloadUrl": "https://raw.githubusercontent.com/ghost0211/Braid/main/marketplace/packages/haru-academy-2.1.0.braid-skin",
+      "sha256": "151e5e1e746a11a9ee7371de7819a4ab89ecabc17758bd53a6d77cd1140dde4f",
+      "sizeBytes": 258110,
+      "minAppVersion": "0.8.8"
     },
     {
       "id": "prism-wish",
       "name": "Prism Wish",
       "author": "Lumina Atelier",
-      "version": "2.0.0",
+      "version": "2.1.0",
       "description": "Dreamy magical-girl pastel sky with prism sparkles, moonlit wishes, and wand-and-heart icon slots.",
       "tags": [
         "dark",
@@ -341,16 +341,16 @@
         "#ff8fd0"
       ],
       "previewImageUrl": "https://raw.githubusercontent.com/ghost0211/Braid/main/marketplace/previews/prism-wish.png",
-      "downloadUrl": "https://raw.githubusercontent.com/ghost0211/Braid/main/marketplace/packages/prism-wish-2.0.0.braid-skin",
-      "sha256": "3ab1b4f474664f7051e98be780440c79d3a9bfbea490b465615e923557a0dc7c",
-      "sizeBytes": 85494,
-      "minAppVersion": "0.6.0"
+      "downloadUrl": "https://raw.githubusercontent.com/ghost0211/Braid/main/marketplace/packages/prism-wish-2.1.0.braid-skin",
+      "sha256": "e1a004785cafab52faac188dba98d95229f5cfcd11a9c013299fa55142b74519",
+      "sizeBytes": 88902,
+      "minAppVersion": "0.8.8"
     },
     {
       "id": "mecha-hangar",
       "name": "Mecha Hangar",
       "author": "Iron Frame",
-      "version": "2.0.0",
+      "version": "2.1.0",
       "description": "Industrial mecha hangar with HUD grid overlays, hazard amber accents, and angular cockpit surfaces.",
       "tags": [
         "dark",
@@ -370,16 +370,16 @@
         "#38d6ff"
       ],
       "previewImageUrl": "https://raw.githubusercontent.com/ghost0211/Braid/main/marketplace/previews/mecha-hangar.png",
-      "downloadUrl": "https://raw.githubusercontent.com/ghost0211/Braid/main/marketplace/packages/mecha-hangar-2.0.0.braid-skin",
-      "sha256": "8c5bfb631a3b16bf84ec9fe8861b6296283392dac44fb5734dc96afa6ba43df4",
-      "sizeBytes": 199883,
-      "minAppVersion": "0.6.0"
+      "downloadUrl": "https://raw.githubusercontent.com/ghost0211/Braid/main/marketplace/packages/mecha-hangar-2.1.0.braid-skin",
+      "sha256": "b4b85128b50e844cd28b51269158d544ba2056693f4dd50e818a99f6cb1d7636",
+      "sizeBytes": 203276,
+      "minAppVersion": "0.8.8"
     },
     {
       "id": "summer-matsuri",
       "name": "Summer Matsuri",
       "author": "Yoi Studio",
-      "version": "2.0.0",
+      "version": "2.1.0",
       "description": "Night festival fireworks, glowing paper lanterns, and warm yakisoba-stand amber over deep indigo.",
       "tags": [
         "dark",
@@ -398,16 +398,16 @@
         "#ffd166"
       ],
       "previewImageUrl": "https://raw.githubusercontent.com/ghost0211/Braid/main/marketplace/previews/summer-matsuri.png",
-      "downloadUrl": "https://raw.githubusercontent.com/ghost0211/Braid/main/marketplace/packages/summer-matsuri-2.0.0.braid-skin",
-      "sha256": "9f57c2d91a97d8e050522c786b3c2a3c60079396c4e4fcd6f1eb72f8caf95394",
-      "sizeBytes": 226521,
-      "minAppVersion": "0.6.0"
+      "downloadUrl": "https://raw.githubusercontent.com/ghost0211/Braid/main/marketplace/packages/summer-matsuri-2.1.0.braid-skin",
+      "sha256": "ab645cb3fcd97612fdc5968a7788c9435098189c4d3779fcd67740c9a6e78898",
+      "sizeBytes": 229908,
+      "minAppVersion": "0.8.8"
     },
     {
       "id": "manga-panel",
       "name": "Manga Panel",
       "author": "Ink Panel",
-      "version": "2.0.0",
+      "version": "2.1.0",
       "description": "Monochrome manga paper with screentone halftone wallpaper, ink speed-line icons, and cinnabar-red focus rings.",
       "tags": [
         "light",
@@ -426,16 +426,16 @@
         "#45434c"
       ],
       "previewImageUrl": "https://raw.githubusercontent.com/ghost0211/Braid/main/marketplace/previews/manga-panel.png",
-      "downloadUrl": "https://raw.githubusercontent.com/ghost0211/Braid/main/marketplace/packages/manga-panel-2.0.0.braid-skin",
-      "sha256": "b2c985156ff5ffb4fabb491d5d720cc421cb273ef2faf5120f0165c0f6882850",
-      "sizeBytes": 392063,
-      "minAppVersion": "0.6.0"
+      "downloadUrl": "https://raw.githubusercontent.com/ghost0211/Braid/main/marketplace/packages/manga-panel-2.1.0.braid-skin",
+      "sha256": "590104719f7f2d65fe39d57627f36d2cb5f559e1743826312944d8202cd0e9f8",
+      "sizeBytes": 395354,
+      "minAppVersion": "0.8.8"
     },
     {
       "id": "alpine-dawn",
       "name": "Alpine Dawn",
       "author": "North Ridge",
-      "version": "2.0.0",
+      "version": "2.1.0",
       "description": "Snow-capped alpine peaks glowing under a quiet sunrise, with crisp icy surfaces and drifting snow particles.",
       "tags": [
         "dark",
@@ -457,16 +457,16 @@
         "#7cc4ff"
       ],
       "previewImageUrl": "https://raw.githubusercontent.com/ghost0211/Braid/main/marketplace/previews/alpine-dawn.png",
-      "downloadUrl": "https://raw.githubusercontent.com/ghost0211/Braid/main/marketplace/packages/alpine-dawn-2.0.0.braid-skin",
-      "sha256": "ab43b61c9cb43d68ad785752a4aea348c290602343dffa34718060d2009eede7",
-      "sizeBytes": 131214,
-      "minAppVersion": "0.6.0"
+      "downloadUrl": "https://raw.githubusercontent.com/ghost0211/Braid/main/marketplace/packages/alpine-dawn-2.1.0.braid-skin",
+      "sha256": "69ae68f1fc81be4931e84fdd534f7bc2d963fc4c64803ce2df76972669ee27e6",
+      "sizeBytes": 135276,
+      "minAppVersion": "0.8.8"
     },
     {
       "id": "autumn-woods",
       "name": "Autumn Woods",
       "author": "Amber Trail",
-      "version": "2.0.0",
+      "version": "2.1.0",
       "description": "Maple-red forest slopes mirrored in a quiet autumn lake, with warm lantern-like highlights and falling leaves.",
       "tags": [
         "dark",
@@ -488,16 +488,16 @@
         "#e0c6b3"
       ],
       "previewImageUrl": "https://raw.githubusercontent.com/ghost0211/Braid/main/marketplace/previews/autumn-woods.png",
-      "downloadUrl": "https://raw.githubusercontent.com/ghost0211/Braid/main/marketplace/packages/autumn-woods-2.0.0.braid-skin",
-      "sha256": "cb71fe65337728119d23168d01ecd02db76632a93975b1ebd8fc8f2c1d0286a4",
-      "sizeBytes": 280758,
-      "minAppVersion": "0.6.0"
+      "downloadUrl": "https://raw.githubusercontent.com/ghost0211/Braid/main/marketplace/packages/autumn-woods-2.1.0.braid-skin",
+      "sha256": "86f0bfbe53737f77c4956ae47f84586a8c946aa1cd1845f4c6ab2c32ab8743d7",
+      "sizeBytes": 284815,
+      "minAppVersion": "0.8.8"
     },
     {
       "id": "lavender-breeze",
       "name": "Lavender Breeze",
       "author": "Provence Atelier",
-      "version": "2.0.0",
+      "version": "2.1.0",
       "description": "Rolling lavender fields under a pastel sky with a distant windmill, drifting pollen motes, and soft lilac glass.",
       "tags": [
         "dark",
@@ -519,16 +519,16 @@
         "#7c3aed"
       ],
       "previewImageUrl": "https://raw.githubusercontent.com/ghost0211/Braid/main/marketplace/previews/lavender-breeze.png",
-      "downloadUrl": "https://raw.githubusercontent.com/ghost0211/Braid/main/marketplace/packages/lavender-breeze-2.0.0.braid-skin",
-      "sha256": "dfd1d3b6021735e76021ca14a78ae997977a60bfbfde0c1745b04053e5027b01",
-      "sizeBytes": 177408,
-      "minAppVersion": "0.6.0"
+      "downloadUrl": "https://raw.githubusercontent.com/ghost0211/Braid/main/marketplace/packages/lavender-breeze-2.1.0.braid-skin",
+      "sha256": "a5bb3a83a08bf2d8ec808a5f123cde7c698e9ceb7433108c0cc2ee8054ef0fcb",
+      "sizeBytes": 181521,
+      "minAppVersion": "0.8.8"
     },
     {
       "id": "aurora-tundra",
       "name": "Aurora Tundra",
       "author": "Polar Night",
-      "version": "2.0.0",
+      "version": "2.1.0",
       "description": "Green and violet aurora curtains dancing above snowy pine silhouettes and a frozen mirror lake.",
       "tags": [
         "dark",
@@ -549,17 +549,17 @@
         "#8b9bff"
       ],
       "previewImageUrl": "https://raw.githubusercontent.com/ghost0211/Braid/main/marketplace/previews/aurora-tundra.png",
-      "downloadUrl": "https://raw.githubusercontent.com/ghost0211/Braid/main/marketplace/packages/aurora-tundra-2.0.0.braid-skin",
-      "sha256": "8038392b0510e230f3b64d034064be13a947750772403076d6c6e08b5f75bbaa",
-      "sizeBytes": 237974,
-      "minAppVersion": "0.6.0"
+      "downloadUrl": "https://raw.githubusercontent.com/ghost0211/Braid/main/marketplace/packages/aurora-tundra-2.1.0.braid-skin",
+      "sha256": "fb3c7d3339016d8a09a50c621e72c7342da82a855e4cf97269838d3f0cca387a",
+      "sizeBytes": 241918,
+      "minAppVersion": "0.8.8"
     },
     {
       "id": "rain-city",
       "name": "Rain City",
       "author": "Midnight Block",
-      "version": "2.0.0",
-      "description": "Rain-slicked metropolis at night with glowing windows, neon storefront reflections, and amber streetlight warmth.",
+      "version": "2.2.0",
+      "description": "Rain-slicked metropolis at night with delicate falling rain streaks, wet terrace splashes, glowing streetlamps, and neon reflections.",
       "tags": [
         "dark",
         "background",
@@ -580,16 +580,16 @@
         "#fcd34d"
       ],
       "previewImageUrl": "https://raw.githubusercontent.com/ghost0211/Braid/main/marketplace/previews/rain-city.png",
-      "downloadUrl": "https://raw.githubusercontent.com/ghost0211/Braid/main/marketplace/packages/rain-city-2.0.0.braid-skin",
-      "sha256": "319bf758e8a11fbb5ee4240cf89d16e8c31c754c9f657212d57e374133d6b86c",
-      "sizeBytes": 218534,
-      "minAppVersion": "0.6.0"
+      "downloadUrl": "https://raw.githubusercontent.com/ghost0211/Braid/main/marketplace/packages/rain-city-2.2.0.braid-skin",
+      "sha256": "a16d4ed66075ea20b737d5d9108a9f735a278f9ccd8a9e7035e21aaafa704a9a",
+      "sizeBytes": 225260,
+      "minAppVersion": "0.8.8"
     },
     {
       "id": "old-town-water",
       "name": "Old Town Water",
       "author": "Canal Studio",
-      "version": "2.3.0",
+      "version": "2.5.0",
       "description": "Stone bridge, whitewashed walls, dark tiled eaves, flickering Jiangnan eaves lanterns, and shimmering willow-lined canal reflections.",
       "tags": [
         "dark",
@@ -611,16 +611,16 @@
         "#7dd3fc"
       ],
       "previewImageUrl": "https://raw.githubusercontent.com/ghost0211/Braid/main/marketplace/previews/old-town-water.png",
-      "downloadUrl": "https://raw.githubusercontent.com/ghost0211/Braid/main/marketplace/packages/old-town-water-2.3.0.braid-skin",
-      "sha256": "ba1f7b4da7fffb126b2f9355e195dab83a5a3e7153fb00c9abf53528bbe9096c",
-      "sizeBytes": 221574,
-      "minAppVersion": "0.6.0"
+      "downloadUrl": "https://raw.githubusercontent.com/ghost0211/Braid/main/marketplace/packages/old-town-water-2.5.0.braid-skin",
+      "sha256": "f71e5a14bf27ec06a8dd79b2dfb506db700ea584f2f0715f7f832cb5d9a20c56",
+      "sizeBytes": 225717,
+      "minAppVersion": "0.8.8"
     },
     {
       "id": "parisian-morning",
       "name": "Parisian Morning",
       "author": "Boulevard Atelier",
-      "version": "2.0.0",
+      "version": "2.1.0",
       "description": "Sunlit cream-stone boulevard with striped café awnings, plane trees, zinc rooftops, and soft blue-hour evenings.",
       "tags": [
         "dark",
@@ -642,16 +642,16 @@
         "#e6b566"
       ],
       "previewImageUrl": "https://raw.githubusercontent.com/ghost0211/Braid/main/marketplace/previews/parisian-morning.png",
-      "downloadUrl": "https://raw.githubusercontent.com/ghost0211/Braid/main/marketplace/packages/parisian-morning-2.0.0.braid-skin",
-      "sha256": "8634cdc4b723b214ddb14b274bc2c49df6a8ba4f6524d62e486093eef7e269a0",
-      "sizeBytes": 387632,
-      "minAppVersion": "0.6.0"
+      "downloadUrl": "https://raw.githubusercontent.com/ghost0211/Braid/main/marketplace/packages/parisian-morning-2.1.0.braid-skin",
+      "sha256": "1763e353008224669c73d6c8eb569d6cddb0eff63f4f32921b0f4c9129beaf9d",
+      "sizeBytes": 391658,
+      "minAppVersion": "0.8.8"
     },
     {
       "id": "harbor-dusk",
       "name": "Harbor Dusk",
       "author": "Lagoon Studio",
-      "version": "2.3.0",
+      "version": "2.5.0",
       "description": "Pastel hillside harbor glowing at dusk with a sweeping lighthouse beacon, warm village windows, calm shimmering waves, and sunset reflections.",
       "tags": [
         "dark",
@@ -673,16 +673,16 @@
         "#7dd3fc"
       ],
       "previewImageUrl": "https://raw.githubusercontent.com/ghost0211/Braid/main/marketplace/previews/harbor-dusk.png",
-      "downloadUrl": "https://raw.githubusercontent.com/ghost0211/Braid/main/marketplace/packages/harbor-dusk-2.3.0.braid-skin",
-      "sha256": "27814d528704194fd13f0c3590757be200d3b3be40cb12949c8d1cd3e06509f8",
-      "sizeBytes": 132047,
-      "minAppVersion": "0.6.0"
+      "downloadUrl": "https://raw.githubusercontent.com/ghost0211/Braid/main/marketplace/packages/harbor-dusk-2.5.0.braid-skin",
+      "sha256": "064ef27fe159e547e715d4cd9ecfd2192e4acdb01a2928fc8ff46f46896ece4c",
+      "sizeBytes": 136058,
+      "minAppVersion": "0.8.8"
     },
     {
       "id": "bauhaus-grid",
       "name": "Bauhaus Grid",
       "author": "Werkbund Studio",
-      "version": "2.0.0",
+      "version": "2.2.0",
       "description": "Bauhaus poster composition on warm paper: primary red, yellow and blue circles, squares and triangles on a strict modular grid, with square-cornered panels.",
       "tags": [
         "dark",
@@ -704,16 +704,16 @@
         "#1f4fa8"
       ],
       "previewImageUrl": "https://raw.githubusercontent.com/ghost0211/Braid/main/marketplace/previews/bauhaus-grid.png",
-      "downloadUrl": "https://raw.githubusercontent.com/ghost0211/Braid/main/marketplace/packages/bauhaus-grid-2.0.0.braid-skin",
-      "sha256": "a6dc0124f60915f095c1b5f72df14f5047b2a9ad8a6f3f6caf8a1322babcc69e",
-      "sizeBytes": 83222,
-      "minAppVersion": "0.6.0"
+      "downloadUrl": "https://raw.githubusercontent.com/ghost0211/Braid/main/marketplace/packages/bauhaus-grid-2.2.0.braid-skin",
+      "sha256": "48666173abd20015580d8b0f72313a497a744ca27da42a410d0094aaf3400cf3",
+      "sizeBytes": 86281,
+      "minAppVersion": "0.8.8"
     },
     {
       "id": "art-deco-noir",
       "name": "Art Deco Noir",
       "author": "Gilded Atelier",
-      "version": "2.0.0",
+      "version": "2.1.0",
       "description": "Roaring-twenties black lacquer with gilded sunburst rays, stepped arches, fan motifs and chevron friezes; champagne-gold accents and jade status lights.",
       "tags": [
         "dark",
@@ -734,16 +734,16 @@
         "#5cc8b8"
       ],
       "previewImageUrl": "https://raw.githubusercontent.com/ghost0211/Braid/main/marketplace/previews/art-deco-noir.png",
-      "downloadUrl": "https://raw.githubusercontent.com/ghost0211/Braid/main/marketplace/packages/art-deco-noir-2.0.0.braid-skin",
-      "sha256": "8a289c5597fcd8da55cd0b51970ddb5aa08c951a9017ff969aae4e2f1225d928",
-      "sizeBytes": 171791,
-      "minAppVersion": "0.6.0"
+      "downloadUrl": "https://raw.githubusercontent.com/ghost0211/Braid/main/marketplace/packages/art-deco-noir-2.1.0.braid-skin",
+      "sha256": "443d692c34d77a58495bd392957a82c4f23f6033b263ba59dbbd247c5f11d16f",
+      "sizeBytes": 175286,
+      "minAppVersion": "0.8.8"
     },
     {
       "id": "memphis-pop",
       "name": "Memphis Pop",
       "author": "Studio Squiggle",
-      "version": "2.0.0",
+      "version": "2.1.0",
       "description": "Playful 80s Memphis design: candy pastel blobs, black squiggles, zig-zags, confetti sticks and dot grids, with bubbly rounded surfaces and hot-pink accents.",
       "tags": [
         "light",
@@ -764,16 +764,16 @@
         "#1c6fd1"
       ],
       "previewImageUrl": "https://raw.githubusercontent.com/ghost0211/Braid/main/marketplace/previews/memphis-pop.png",
-      "downloadUrl": "https://raw.githubusercontent.com/ghost0211/Braid/main/marketplace/packages/memphis-pop-2.0.0.braid-skin",
-      "sha256": "9290f53680f04193cd0cfeae59cf6e3418a40b6791f154b3182fabf044389190",
-      "sizeBytes": 106864,
-      "minAppVersion": "0.6.0"
+      "downloadUrl": "https://raw.githubusercontent.com/ghost0211/Braid/main/marketplace/packages/memphis-pop-2.1.0.braid-skin",
+      "sha256": "84854d4e5da9629615ec58ad595663b6cf1ec1ee008ef84c71ab954fba3ceb16",
+      "sizeBytes": 110279,
+      "minAppVersion": "0.8.8"
     },
     {
       "id": "dunhuang-mural",
       "name": "Dunhuang Mural",
       "author": "Mogao Atelier",
-      "version": "2.0.0",
+      "version": "2.2.0",
       "description": "Weathered Mogao cave fresco in mineral pigments: lotus caisson ceiling, flying apsara ribbons and auspicious cloud scrolls in ochre, malachite and cinnabar.",
       "tags": [
         "dark",
@@ -795,16 +795,16 @@
         "#b8432f"
       ],
       "previewImageUrl": "https://raw.githubusercontent.com/ghost0211/Braid/main/marketplace/previews/dunhuang-mural.png",
-      "downloadUrl": "https://raw.githubusercontent.com/ghost0211/Braid/main/marketplace/packages/dunhuang-mural-2.0.0.braid-skin",
-      "sha256": "4b7d9b4d50d12b8600fee1f7f5beabf9d34983b00b6ee5909ecd9b4530cc075b",
-      "sizeBytes": 334924,
-      "minAppVersion": "0.6.0"
+      "downloadUrl": "https://raw.githubusercontent.com/ghost0211/Braid/main/marketplace/packages/dunhuang-mural-2.2.0.braid-skin",
+      "sha256": "e3761249fe4abac520d70930dcf105be8e7d8a55141649c89964af223e51e09b",
+      "sizeBytes": 338600,
+      "minAppVersion": "0.8.8"
     },
     {
       "id": "blueprint-draft",
       "name": "Blueprint Draft",
       "author": "Drafting Room",
-      "version": "2.0.0",
+      "version": "2.3.0",
       "description": "Engineering cyanotype with a fine drafting grid, white-line gear schematic, dimension arrows and a title block; crisp technical type and highlighter-yellow accents.",
       "tags": [
         "dark",
@@ -826,16 +826,16 @@
         "#7fd4ff"
       ],
       "previewImageUrl": "https://raw.githubusercontent.com/ghost0211/Braid/main/marketplace/previews/blueprint-draft.png",
-      "downloadUrl": "https://raw.githubusercontent.com/ghost0211/Braid/main/marketplace/packages/blueprint-draft-2.0.0.braid-skin",
-      "sha256": "c80b20d3617dbe73ce32f47c1662cdb1a47fe00b0f2a02e97e36fbdd2c40359a",
-      "sizeBytes": 252948,
-      "minAppVersion": "0.6.0"
+      "downloadUrl": "https://raw.githubusercontent.com/ghost0211/Braid/main/marketplace/packages/blueprint-draft-2.3.0.braid-skin",
+      "sha256": "114c414fdeb1f4a3e1bc8fb3d9390ab01ee0d3c27c233da55dde1b550a5a039b",
+      "sizeBytes": 256229,
+      "minAppVersion": "0.8.8"
     },
     {
       "id": "amber-crt",
       "name": "Amber CRT",
       "author": "Phosphor Labs",
-      "version": "2.0.0",
+      "version": "2.1.0",
       "description": "Vintage amber-phosphor terminal: scanlines, curved-glass vignette, glowing block cursor and monospace everything, for a 1980s mainframe session feel.",
       "tags": [
         "dark",
@@ -855,16 +855,16 @@
         "#b8e05a"
       ],
       "previewImageUrl": "https://raw.githubusercontent.com/ghost0211/Braid/main/marketplace/previews/amber-crt.png",
-      "downloadUrl": "https://raw.githubusercontent.com/ghost0211/Braid/main/marketplace/packages/amber-crt-2.0.0.braid-skin",
-      "sha256": "a748bb3a6bb89c9de7326db40091936218a95147776e9182e6a65e157847489f",
-      "sizeBytes": 72228,
-      "minAppVersion": "0.6.0"
+      "downloadUrl": "https://raw.githubusercontent.com/ghost0211/Braid/main/marketplace/packages/amber-crt-2.1.0.braid-skin",
+      "sha256": "0ebe8e0ddd285eccf6a1c467bfc095e4a02e9a8d86afd7906e929fd3fc11d645",
+      "sizeBytes": 75171,
+      "minAppVersion": "0.8.8"
     },
     {
       "id": "steampunk-brass",
       "name": "Steampunk Brass",
       "author": "Cogwork Guild",
-      "version": "2.0.0",
+      "version": "2.1.0",
       "description": "Victorian engine room of interlocking brass gears, riveted copper pipes, a pressure gauge and drifting steam, set on dark walnut with verdigris highlights.",
       "tags": [
         "dark",
@@ -885,16 +885,16 @@
         "#6fc3b2"
       ],
       "previewImageUrl": "https://raw.githubusercontent.com/ghost0211/Braid/main/marketplace/previews/steampunk-brass.png",
-      "downloadUrl": "https://raw.githubusercontent.com/ghost0211/Braid/main/marketplace/packages/steampunk-brass-2.0.0.braid-skin",
-      "sha256": "fa51fef617c30a3beda8fa34717d5e32b3fad3d698977e373f376c617dc6e5c3",
-      "sizeBytes": 176809,
-      "minAppVersion": "0.6.0"
+      "downloadUrl": "https://raw.githubusercontent.com/ghost0211/Braid/main/marketplace/packages/steampunk-brass-2.1.0.braid-skin",
+      "sha256": "27134c76df499861205f129be36f00dc7e158f0653491cfe7cc0639dba28f730",
+      "sizeBytes": 183239,
+      "minAppVersion": "0.8.8"
     },
     {
       "id": "cosmic-nebula",
       "name": "Cosmic Nebula",
       "author": "Orbit Atelier",
-      "version": "2.3.0",
+      "version": "2.4.0",
       "description": "Deep-space observatory view: magenta and teal nebula clouds, twinkling bright stars, a glowing comet coma and ringed gas giant, with violet glass panels.",
       "tags": [
         "dark",
@@ -915,16 +915,16 @@
         "#67e8f9"
       ],
       "previewImageUrl": "https://raw.githubusercontent.com/ghost0211/Braid/main/marketplace/previews/cosmic-nebula.png",
-      "downloadUrl": "https://raw.githubusercontent.com/ghost0211/Braid/main/marketplace/packages/cosmic-nebula-2.3.0.braid-skin",
-      "sha256": "f90f76b088a1febd7ff608eb0c7df54c22c10827937e68fdc469725d5bcaf818",
-      "sizeBytes": 143717,
-      "minAppVersion": "0.6.0"
+      "downloadUrl": "https://raw.githubusercontent.com/ghost0211/Braid/main/marketplace/packages/cosmic-nebula-2.4.0.braid-skin",
+      "sha256": "94f88339eb8006790d6bbe0676de75acf9173141f1407f19af305375bbfa628d",
+      "sizeBytes": 147854,
+      "minAppVersion": "0.8.8"
     },
     {
       "id": "winter-snow",
       "name": "Winter Snowfall",
       "author": "Snowfield Studio",
-      "version": "2.3.0",
+      "version": "2.5.0",
       "description": "Blue-hour winter valley with snow-laden pines, a warm-lit cabin with flickering windows and curling chimney smoke, moonlit drifts, twinkling stars, and live three-layer parallax snowfall.",
       "tags": [
         "dark",
@@ -946,10 +946,69 @@
         "#ffcf7a"
       ],
       "previewImageUrl": "https://raw.githubusercontent.com/ghost0211/Braid/main/marketplace/previews/winter-snow.png",
-      "downloadUrl": "https://raw.githubusercontent.com/ghost0211/Braid/main/marketplace/packages/winter-snow-2.3.0.braid-skin",
-      "sha256": "975bf701a15881f4c3e9ad97bf04ae64f6bf5481d1596e1208db9ca8e9fdc653",
-      "sizeBytes": 186410,
-      "minAppVersion": "0.7.5"
+      "downloadUrl": "https://raw.githubusercontent.com/ghost0211/Braid/main/marketplace/packages/winter-snow-2.5.0.braid-skin",
+      "sha256": "9723fa38ff3ca6a46eca904ab13d524ad355faa91ed07a4b90fb1215b8ca727c",
+      "sizeBytes": 190417,
+      "minAppVersion": "0.8.8"
+    },
+    {
+      "id": "windmill-coast",
+      "name": "Windmill Coast · 海风磨坊",
+      "author": "Braid",
+      "version": "3.0.0",
+      "description": "风车叶片与白墙投影全部由声明式场景图层在皮肤包内独立驱动，会话运行时随海风加速，配齐海风微光动效与 6 套动态状态图标。Pure skin-package live sails, wall shadow, coastal shimmer effects, and animated status icons.",
+      "tags": [
+        "dark",
+        "light",
+        "background",
+        "hd",
+        "glass",
+        "icons",
+        "animated",
+        "video",
+        "nature"
+      ],
+      "previewSwatches": [
+        "#081e26",
+        "#10313b",
+        "#73e4d4",
+        "#ffbb89",
+        "#fff8e8"
+      ],
+      "previewImageUrl": "https://raw.githubusercontent.com/ghost0211/Braid/main/marketplace/previews/windmill-coast.png",
+      "downloadUrl": "https://raw.githubusercontent.com/ghost0211/Braid/main/marketplace/packages/windmill-coast-3.0.0.braid-skin",
+      "sha256": "28453554cd43de34572a9a4f1c61713254c695c60ae51e55097eb0b7909bf3dc",
+      "sizeBytes": 3786190,
+      "minAppVersion": "0.8.8"
+    },
+    {
+      "id": "coral-aquarium",
+      "name": "Coral Aquarium · 珊瑚水族馆",
+      "author": "Braid",
+      "version": "3.0.0",
+      "description": "发光水母随水流舒展触须，鱼群会躲开移动的鼠标，停下后又好奇地靠近；内置零权限沙箱珊瑚场景、安全动效层与动态海洋状态图标。Self-contained interactive coral reef sandbox with live shoals, glowing jellyfish, visiting sea turtle, reef effects, and animated ocean status icons.",
+      "tags": [
+        "dark",
+        "light",
+        "background",
+        "hd",
+        "glass",
+        "icons",
+        "animated",
+        "nature"
+      ],
+      "previewSwatches": [
+        "#05152f",
+        "#092846",
+        "#5fe4ff",
+        "#ff9975",
+        "#fff0b5"
+      ],
+      "previewImageUrl": "https://raw.githubusercontent.com/ghost0211/Braid/main/marketplace/previews/coral-aquarium.png",
+      "downloadUrl": "https://raw.githubusercontent.com/ghost0211/Braid/main/marketplace/packages/coral-aquarium-3.0.0.braid-skin",
+      "sha256": "869f58dad2c1d986e28271a80b1ea36a4079fd687021b4e1326bc5b5c337abd1",
+      "sizeBytes": 576954,
+      "minAppVersion": "0.8.8"
     }
   ]
 }

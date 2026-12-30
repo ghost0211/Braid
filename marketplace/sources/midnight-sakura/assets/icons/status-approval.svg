@@ -1,0 +1,15 @@
+<svg viewBox="0 0 16 16" fill="none">
+  <style>
+    .lantern { transform-origin: 8px 2px; animation: toro-sway 2.8s ease-in-out infinite; }
+    .light { animation: toro-glow 1.6s ease-in-out infinite; }
+    @keyframes toro-sway { 0%, 100% { transform: rotate(-3deg); } 50% { transform: rotate(3deg); } }
+    @keyframes toro-glow { 0%, 100% { opacity: 0.65; } 50% { opacity: 1; } }
+    @media (prefers-reduced-motion: reduce) { .lantern, .light { animation: none; } }
+  </style>
+  <g class="lantern">
+    <path d="M3.6 5.2L8 2.6l4.4 2.6H3.6z" stroke="currentColor" stroke-width="1.25" stroke-linejoin="round"/>
+    <rect x="5" y="5.4" width="6" height="5.2" rx="0.8" stroke="currentColor" stroke-width="1.25"/>
+    <circle class="light" cx="8" cy="8" r="1.6" fill="currentColor"/>
+    <path d="M5.6 10.8h4.8M8 10.8v2.6M5.2 13.6h5.6" stroke="currentColor" stroke-width="1.25" stroke-linecap="round"/>
+  </g>
+</svg>

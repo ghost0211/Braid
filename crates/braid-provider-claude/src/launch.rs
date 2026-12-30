@@ -85,7 +85,7 @@ pub fn is_unknown_option_error(error_message: &str, flag: &str) -> bool {
 }
 
 /// Configuration options for [`crate::ClaudeProvider`].
-#[derive(Debug, Clone, Default)]
+#[derive(Clone, Default)]
 pub struct ClaudeConfig {
     /// Optional explicit path (or bare command name) to the `claude` executable.
     pub executable: Option<PathBuf>,
@@ -95,6 +95,36 @@ pub struct ClaudeConfig {
     pub extra_args: Vec<String>,
     /// Additional environment variables applied when probing or spawning `claude`.
     pub env: Vec<(String, String)>,
+    /// Extra environment variable names removed from spawned `claude` processes
+    /// (in addition to `STRIPPED_ENV_VARS`, e.g. stripping conflicting `ANTHROPIC_API_KEY`).
+    pub env_remove: Vec<String>,
+    /// Remote SSH env-var indirections `(target, source)` emitted as `export TARGET="${SOURCE}"`
+    /// without transmitting secrets in local `ssh` argv.
+    pub remote_env_aliases: Vec<(String, String)>,
+    /// Custom models configured on an active Braid third-party endpoint profile.
+    pub custom_models: Vec<String>,
+    /// Non-secret display label of an active Braid third-party endpoint profile.
+    pub endpoint_label: Option<String>,
+    /// `true` when the active Braid third-party endpoint requires a key that could not be resolved.
+    pub endpoint_missing_secret: bool,
+}
+
+impl std::fmt::Debug for ClaudeConfig {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let env_keys: Vec<&str> = self.env.iter().map(|(k, _)| k.as_str()).collect();
+        f.debug_struct("ClaudeConfig")
+            .field("executable", &self.executable)
+            .field("is_remote", &self.remote.is_some())
+            .field("remote_command", &self.remote_command)
+            .field("extra_args_len", &self.extra_args.len())
+            .field("env_keys", &env_keys)
+            .field("env_remove", &self.env_remove)
+            .field("remote_env_aliases", &self.remote_env_aliases)
+            .field("custom_models", &self.custom_models)
+            .field("endpoint_label", &self.endpoint_label)
+            .field("endpoint_missing_secret", &self.endpoint_missing_secret)
+            .finish()
+    }
 }
 
 impl ClaudeConfig {
@@ -167,6 +197,33 @@ impl ClaudeConfig {
     /// Sets extra environment variables passed to `claude`.
     pub fn with_env(mut self, env: Vec<(String, String)>) -> Self {
         self.env = env;
+        self
+    }
+
+    /// Sets extra environment variable names removed from child `claude` processes.
+    pub fn with_env_remove(mut self, env_remove: Vec<String>) -> Self {
+        self.env_remove = env_remove;
+        self
+    }
+
+    /// Sets remote shell env-var indirections `(target, source)` for SSH mode.
+    pub fn with_remote_env_aliases(mut self, aliases: Vec<(String, String)>) -> Self {
+        self.remote_env_aliases = aliases;
+        self
+    }
+
+    /// Sets custom model IDs declared by an active third-party endpoint profile.
+    pub fn with_custom_models(mut self, custom_models: Vec<String>) -> Self {
+        self.custom_models = custom_models;
+        self
+    }
+
+    /// Sets the non-secret display label of an active third-party endpoint profile.
+    pub fn with_endpoint_label(mut self, label: impl Into<String>) -> Self {
+        let trimmed = label.into().trim().to_string();
+        if !trimmed.is_empty() {
+            self.endpoint_label = Some(trimmed);
+        }
         self
     }
 
@@ -446,22 +503,40 @@ pub(crate) fn is_valid_posix_env_name(name: &str) -> bool {
         && bytes.all(|b| b.is_ascii_alphanumeric() || b == b'_')
 }
 
-/// Builds safe POSIX `unset CLAUDECODE` + `export KEY='val'` statements.
-pub(crate) fn build_remote_env_setup(env: &[(String, String)]) -> String {
+/// Builds safe POSIX `unset` + `export KEY='val'` + `export TARGET="${SOURCE}"` statements.
+pub(crate) fn build_remote_env_setup_full(
+    env: &[(String, String)],
+    env_remove: &[String],
+    remote_env_aliases: &[(String, String)],
+) -> String {
     let mut lines = vec!["unset CLAUDECODE".to_string()];
+    for removed in env_remove {
+        if is_valid_posix_env_name(removed) && !removed.eq_ignore_ascii_case("CLAUDECODE") {
+            lines.push(format!("unset {removed}"));
+        }
+    }
     for (key, value) in env {
         if is_valid_posix_env_name(key) && !key.eq_ignore_ascii_case("CLAUDECODE") {
             lines.push(format!("export {key}={}", posix_quote(value)));
         }
     }
+    for (target, source) in remote_env_aliases {
+        if is_valid_posix_env_name(target)
+            && is_valid_posix_env_name(source)
+            && !target.eq_ignore_ascii_case("CLAUDECODE")
+        {
+            lines.push(format!("export {target}=\"${{{source}}}\""));
+        }
+    }
     lines.join("\n")
 }
 
-/// Builds a safe remote shell prelude with optional `cd -P -- <cwd> || exit 44`,
-/// `unset CLAUDECODE`, and quoted environment variable exports.
-pub(crate) fn build_remote_setup(
+/// Builds a safe remote shell prelude including `env_remove` unsets and `remote_env_aliases`.
+pub(crate) fn build_remote_setup_full(
     remote_cwd: Option<&str>,
     env: &[(String, String)],
+    env_remove: &[String],
+    remote_env_aliases: &[(String, String)],
 ) -> Result<String> {
     let mut lines = Vec::new();
     if let Some(cwd) = remote_cwd {
@@ -473,7 +548,7 @@ pub(crate) fn build_remote_setup(
         }
         lines.push(format!("cd -P -- {} || exit 44", posix_quote(cwd)));
     }
-    let env_setup = build_remote_env_setup(env);
+    let env_setup = build_remote_env_setup_full(env, env_remove, remote_env_aliases);
     if !env_setup.is_empty() {
         lines.push(env_setup);
     }
@@ -539,7 +614,12 @@ pub fn build_probe_spawn_options(
             })?),
             None => None,
         };
-        let setup = build_remote_setup(remote_cwd, &config.env)?;
+        let setup = build_remote_setup_full(
+            remote_cwd,
+            &config.env,
+            &config.env_remove,
+            &config.remote_env_aliases,
+        )?;
         let arg_refs: Vec<&str> = args.iter().map(String::as_str).collect();
         return Ok(SpawnOptions::new(
             ssh.executable().to_path_buf(),
@@ -556,7 +636,7 @@ pub fn build_probe_spawn_options(
     let (program, resolved_args) = resolve_spawn_target(executable, args);
     Ok(
         SpawnOptions::new(program, resolved_args, effective_cwd, config.env.clone())
-            .with_env_remove(stripped_env_vec()),
+            .with_env_remove(stripped_env_vec_for(config)),
     )
 }
 
@@ -681,7 +761,12 @@ pub fn build_session_spawn_options_with_capabilities(
             )
         })?;
         let env = merge_env_with_case(&config.env, &spec.env, false);
-        let setup = build_remote_setup(Some(remote_cwd), &env)?;
+        let setup = build_remote_setup_full(
+            Some(remote_cwd),
+            &env,
+            &config.env_remove,
+            &config.remote_env_aliases,
+        )?;
         let arg_refs: Vec<&str> = args.iter().map(String::as_str).collect();
         return Ok(SpawnOptions::new(
             ssh.executable().to_path_buf(),
@@ -695,7 +780,7 @@ pub fn build_session_spawn_options_with_capabilities(
     let (program, resolved_args) = resolve_spawn_target(executable, args);
     Ok(
         SpawnOptions::new(program, resolved_args, spec.cwd.clone(), env)
-            .with_env_remove(stripped_env_vec()),
+            .with_env_remove(stripped_env_vec_for(config)),
     )
 }
 
@@ -748,8 +833,17 @@ fn merge_env_with_case(
     out
 }
 
-fn stripped_env_vec() -> Vec<String> {
-    STRIPPED_ENV_VARS.iter().map(|k| (*k).to_string()).collect()
+fn stripped_env_vec_for(config: &ClaudeConfig) -> Vec<String> {
+    let mut removed: Vec<String> = STRIPPED_ENV_VARS.iter().map(|k| (*k).to_string()).collect();
+    for key in &config.env_remove {
+        if !removed
+            .iter()
+            .any(|existing| existing.eq_ignore_ascii_case(key))
+        {
+            removed.push(key.clone());
+        }
+    }
+    removed
 }
 
 fn has_path_separator(path: &Path) -> bool {

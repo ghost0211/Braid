@@ -1,0 +1,11 @@
+<svg viewBox="0 0 16 16" fill="none">
+  <style>
+    .ring { transform-origin: 8px 8px; animation: chime-ring 2.6s ease-out infinite; }
+    .star { transform-origin: 8px 8px; animation: chime-twinkle 2.6s ease-in-out infinite; }
+    @keyframes chime-ring { 0% { transform: scale(0.68); opacity: 0.72; } 80%, 100% { transform: scale(1.22); opacity: 0; } }
+    @keyframes chime-twinkle { 0%, 100% { transform: scale(0.94); } 50% { transform: scale(1.08); } }
+    @media (prefers-reduced-motion: reduce) { .ring, .star { animation: none; } }
+  </style>
+  <circle class="ring" cx="8" cy="8" r="5.4" stroke="currentColor" stroke-width="1.15" stroke-opacity="0.5"/>
+  <path class="star" d="M8 2.4l1.45 4.15L13.6 8l-4.15 1.45L8 13.6l-1.45-4.15L2.4 8l4.15-1.45L8 2.4z" fill="currentColor"/>
+</svg>

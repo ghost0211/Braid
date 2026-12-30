@@ -1,4 +1,4 @@
-import { useEffect, useRef } from "react";
+import { type ReactNode, useEffect, useRef } from "react";
 import type { ResolvedVideoBackdrop } from "./runtime";
 
 export interface SkinVideoBackdropProps {
@@ -6,6 +6,8 @@ export interface SkinVideoBackdropProps {
   focused: boolean;
   reducedMotion: boolean;
   onAspectRatioDetected?: (ratio: number) => void;
+  /** Layers that belong to the wallpaper, such as live windmill sails. They share its opacity, blur and scrim. */
+  children?: ReactNode;
 }
 
 /**
@@ -22,6 +24,7 @@ export function SkinVideoBackdrop({
   focused,
   reducedMotion,
   onAspectRatioDetected,
+  children,
 }: SkinVideoBackdropProps) {
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const shouldPause = reducedMotion || !focused;
@@ -79,44 +82,47 @@ export function SkinVideoBackdrop({
       data-reduced-motion={reducedMotion ? "true" : undefined}
       aria-hidden="true"
     >
-      <video
-        ref={videoRef}
-        className="skin-video-element"
-        data-testid="skin-video-element"
-        src={video.srcUrl}
-        poster={video.posterUrl ?? undefined}
-        autoPlay={!shouldPause}
-        loop
-        muted
-        playsInline
-        disablePictureInPicture
-        preload="auto"
-        aria-hidden="true"
-        tabIndex={-1}
-        style={{
-          objectFit,
-          objectPosition: video.position,
-        }}
-        onLoadedMetadata={(event) => {
-          const el = event.currentTarget;
-          if (el.videoWidth > 0 && el.videoHeight > 0) {
-            onAspectRatioDetected?.(el.videoWidth / el.videoHeight);
-          }
-        }}
-      />
-      {reducedMotion && video.posterUrl && (
-        <img
-          src={video.posterUrl}
-          alt=""
+      <div className="skin-video-media">
+        <video
+          ref={videoRef}
+          className="skin-video-element"
+          data-testid="skin-video-element"
+          src={video.srcUrl}
+          poster={video.posterUrl ?? undefined}
+          autoPlay={!shouldPause}
+          loop
+          muted
+          playsInline
+          disablePictureInPicture
+          preload="auto"
           aria-hidden="true"
-          className="skin-video-poster"
-          data-testid="skin-video-poster"
+          tabIndex={-1}
           style={{
             objectFit,
             objectPosition: video.position,
           }}
+          onLoadedMetadata={(event) => {
+            const el = event.currentTarget;
+            if (el.videoWidth > 0 && el.videoHeight > 0) {
+              onAspectRatioDetected?.(el.videoWidth / el.videoHeight);
+            }
+          }}
         />
-      )}
+        {reducedMotion && video.posterUrl && (
+          <img
+            src={video.posterUrl}
+            alt=""
+            aria-hidden="true"
+            className="skin-video-poster"
+            data-testid="skin-video-poster"
+            style={{
+              objectFit,
+              objectPosition: video.position,
+            }}
+          />
+        )}
+        {children}
+      </div>
     </div>
   );
 }

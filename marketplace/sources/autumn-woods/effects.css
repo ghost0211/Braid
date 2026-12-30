@@ -1,0 +1,164 @@
+/* Autumn Woods — Maple-leaf golden hour, dappled forest light & warm ember hearth glow */
+
+.ui-status[data-status="running"],
+.task-row-status-dot[data-kind="running"],
+.ui-status[data-status="starting"],
+.task-row-status-dot[data-kind="starting"] {
+  color: var(--status-running);
+}
+
+.ui-status[data-status="awaitingApproval"],
+.task-row-status-dot[data-kind="awaitingApproval"] {
+  color: var(--status-approval);
+}
+
+.ui-status[data-status="unread"],
+.task-row-status-dot[data-kind="unread"] {
+  color: var(--status-done);
+}
+
+.ui-status[data-status="failed"],
+.task-row-status-dot[data-kind="failed"] {
+  color: var(--status-error);
+}
+
+.ui-status[data-status="idle"] {
+  color: var(--text-tertiary);
+}
+
+.task-row-status-dot[data-custom-icon="true"] {
+  width: 13px;
+  height: 13px;
+}
+
+.ui-status[data-status="running"][data-custom-icon="true"] .skin-icon-svg,
+.task-row-status-dot[data-kind="running"][data-custom-icon="true"] .skin-icon-svg {
+  filter: drop-shadow(0 0 4px color-mix(in srgb, var(--accent) 56%, transparent));
+}
+
+.ui-status[data-status="awaitingApproval"][data-custom-icon="true"] .skin-icon-svg,
+.task-row-status-dot[data-kind="awaitingApproval"][data-custom-icon="true"] .skin-icon-svg {
+  filter: drop-shadow(0 0 5px color-mix(in srgb, var(--status-approval) 64%, transparent));
+}
+
+/* Running project row — autumn ember bar & dappled canopy warmth */
+.sidebar-project-row[data-running="true"] {
+  --skin-fx-ember: color-mix(in srgb, var(--accent) 26%, transparent);
+  box-shadow:
+    inset 0 0 0 1px color-mix(in srgb, var(--accent) 36%, transparent),
+    0 0 12px color-mix(in srgb, var(--accent) 18%, transparent);
+}
+
+.sidebar-project-row[data-running="true"]::before {
+  content: "";
+  position: absolute;
+  left: 2px;
+  top: 5px;
+  bottom: 5px;
+  width: 2.5px;
+  border-radius: 999px;
+  pointer-events: none;
+  z-index: 1;
+  background: linear-gradient(180deg, var(--accent), var(--status-approval));
+  animation: autumn-ember-breathe 3s ease-in-out infinite;
+}
+
+.task-row[data-status="running"] {
+  background: linear-gradient(
+    90deg,
+    color-mix(in srgb, var(--accent) 11%, transparent),
+    transparent 76%
+  );
+}
+
+/* Composer — golden-hour dappled sunbeam rim inside .prompt-editor-fx */
+.prompt-editor-fx::before {
+  content: "";
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  height: 2px;
+  pointer-events: none;
+  z-index: 1;
+  background: linear-gradient(
+    90deg,
+    transparent 6%,
+    color-mix(in srgb, var(--accent) 70%, transparent) 38%,
+    color-mix(in srgb, var(--status-approval) 60%, transparent) 66%,
+    transparent 94%
+  );
+  background-size: 200% 100%;
+  animation: autumn-sunbeam-drift 6.6s ease-in-out infinite;
+}
+
+.prompt-editor:focus-within {
+  box-shadow:
+    var(--shadow-composer),
+    0 0 0 1px color-mix(in srgb, var(--accent) 48%, transparent),
+    0 0 18px color-mix(in srgb, var(--accent) 20%, transparent);
+}
+
+.prompt-send-btn {
+  transition: transform 180ms ease, box-shadow 180ms ease;
+}
+
+.prompt-send-btn:hover {
+  transform: translateY(-1px);
+  box-shadow: 0 0 12px color-mix(in srgb, var(--accent) 44%, transparent);
+}
+
+.app-rail-item[aria-current="page"],
+.app-rail-item[data-active="true"] {
+  box-shadow: 0 0 10px color-mix(in srgb, var(--accent) 32%, transparent);
+}
+
+.conv-empty-emblem,
+.new-task-emblem {
+  filter: drop-shadow(0 0 8px color-mix(in srgb, var(--accent) 36%, transparent));
+  animation: autumn-leaf-sway 5.2s ease-in-out infinite;
+}
+
+@keyframes autumn-ember-breathe {
+  0%, 100% {
+    opacity: 0.55;
+    transform: scaleY(0.84);
+  }
+  50% {
+    opacity: 1;
+    transform: scaleY(1);
+  }
+}
+
+@keyframes autumn-sunbeam-drift {
+  0%, 100% {
+    background-position: 0% 50%;
+    opacity: 0.52;
+  }
+  50% {
+    background-position: 100% 50%;
+    opacity: 0.92;
+  }
+}
+
+@keyframes autumn-leaf-sway {
+  0%, 100% {
+    transform: translateY(0) rotate(-3deg);
+  }
+  50% {
+    transform: translateY(-2px) rotate(3deg);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .sidebar-project-row[data-running="true"]::before,
+  .prompt-editor-fx::before,
+  .conv-empty-emblem,
+  .new-task-emblem {
+    animation: none;
+  }
+
+  .prompt-send-btn {
+    transition: none;
+  }
+}

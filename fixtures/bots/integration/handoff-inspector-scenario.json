@@ -1,0 +1,84 @@
+{
+  "schemaVersion": 1,
+  "caseName": "handoff-inspector-two-delegations",
+  "planReference": "docs/06-bots-plan.md §1",
+  "bot": {
+    "name": "交接检查员",
+    "avatar": "clipboardCheck",
+    "purpose": "核对工作包交接文档、验收标准证据与测试覆盖，列出缺失项并保持 STATUS 给合并者更新。",
+    "rules": "1. 严禁修改 docs/STATUS.md，保留给合并者统一更新。\n2. 未运行验收脚本一律标注未验证，不得根据模型自述标绿。\n3. 仅基于已提交 Git 基线核对并逐条列出缺口。",
+    "memoryMarkdown": "交接要逐条列验收证据，保留 docs/STATUS.md 给合并者更新。\n- 每次核对须显式区分 Mock 界面与真实 Rust 内核测试范围。\n- 禁止将未实测的 Windows 或远端 SSH 真机环境标为通过。\n",
+    "memoryCanary": "交接要逐条列验收证据，保留 docs/STATUS.md 给合并者更新。",
+    "limits": {
+      "maxWorkers": 3,
+      "maxParallel": 2,
+      "timeoutMinutes": 30,
+      "dailySteps": 20,
+      "dailyTokens": 500000
+    }
+  },
+  "otherProjectBot": {
+    "name": "另一项目审查员",
+    "workspaceName": "erow-api",
+    "purpose": "仅用于验证不同项目 Bot 之间零记忆泄漏与独立隔离。",
+    "rules": "仅审查 erow-api 服务端接口契约。",
+    "memoryCanary": "OTHER_PROJECT_ONLY_MEMORY_MARKER_WP161"
+  },
+  "delegation1": {
+    "requestId": "01JWP161REQ000000000000001",
+    "goal": "检查 WP-152 的交接，缺证据的地方列出来",
+    "mode": "plan",
+    "coordinatorDraftPlan": {
+      "version": 1,
+      "items": [
+        {
+          "title": "核对任务卡",
+          "targetKey": "reviewer",
+          "prompt": "逐条核对 WP-152 任务卡验收标准与 handoff 证据，列出缺口。"
+        },
+        {
+          "title": "核对测试记录",
+          "targetKey": "tester",
+          "prompt": "核对 WP-152 测试覆盖与命令输出，列出未验证边界。"
+        },
+        {
+          "title": "多余的重复项（将被用户删去）",
+          "targetKey": "tester",
+          "prompt": "临时占位项，用于在确认前演示用户删改计划。"
+        }
+      ]
+    },
+    "editedItem1Title": "核对 WP-152 任务卡与 STATUS 边界",
+    "editedItem1Prompt": "逐条核对 WP-152 验收标准与证据，明确确认 docs/STATUS.md 保持未改动。",
+    "reportCanary": "DELEGATION_ONE_UNIQUE_FINDING_TOKEN_WP161",
+    "expectedDispatchedWorkers": 2,
+    "expectedManualCopyCount": 0,
+    "expectedVerificationStatus": "unverified",
+    "expectedHasVerificationEvidence": false
+  },
+  "delegation2": {
+    "requestId": "01JWP161REQ000000000000002",
+    "goal": "检查下一张卡 WP-153 的交接证据，缺证据的地方列出来",
+    "mode": "answer",
+    "switchedCoordinatorProvider": "codex",
+    "switchedCoordinatorModel": "gpt-5.3-codex",
+    "expectedMemoryCanaryPresent": true,
+    "expectedDelegation1ReportAbsent": true
+  },
+  "adversarial": {
+    "secretCanary": "sk-proj-wp161SyntheticCanaryToken9876543210",
+    "malformedPlans": {
+      "duplicateKeys": "{\"version\":1,\"items\":[{\"title\":\"A\",\"targetKey\":\"reviewer\",\"prompt\":\"p1\"}],\"items\":[{\"title\":\"B\",\"targetKey\":\"tester\",\"prompt\":\"p2\"}]}",
+      "unknownField": "{\"version\":1,\"autoApprove\":true,\"items\":[{\"title\":\"A\",\"targetKey\":\"reviewer\",\"prompt\":\"p1\"}]}",
+      "extraText": "好的，我来帮你拆分计划：\n{\"version\":1,\"items\":[{\"title\":\"A\",\"targetKey\":\"reviewer\",\"prompt\":\"p1\"}]}",
+      "nestedPlan": "{\"version\":1,\"items\":[{\"title\":\"A\",\"targetKey\":\"reviewer\",\"prompt\":\"p1\",\"items\":[{\"title\":\"sub\",\"targetKey\":\"tester\",\"prompt\":\"nested\"}]}]}"
+    },
+    "invalidBotIds": [
+      "../escape",
+      "bot/sub",
+      "CON",
+      "bot\\backslash",
+      ""
+    ]
+  }
+}

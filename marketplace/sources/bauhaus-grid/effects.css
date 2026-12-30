@@ -1,0 +1,92 @@
+/* Bauhaus Grid — crisp constructivist geometry & primary-color rhythm */
+.ui-status[data-status="running"],
+.task-row-status-dot[data-kind="running"],
+.ui-status[data-status="starting"],
+.task-row-status-dot[data-kind="starting"] {
+  color: var(--status-running);
+}
+
+.ui-status[data-status="awaitingApproval"],
+.task-row-status-dot[data-kind="awaitingApproval"] {
+  color: var(--status-approval);
+}
+
+.ui-status[data-status="unread"],
+.task-row-status-dot[data-kind="unread"] {
+  color: var(--status-done);
+}
+
+.ui-status[data-status="failed"],
+.task-row-status-dot[data-kind="failed"] {
+  color: var(--status-error);
+}
+
+.ui-status[data-status="idle"] {
+  color: var(--text-tertiary);
+}
+
+.task-row[data-status="running"] {
+  position: relative;
+  border-left: 3px solid var(--status-running);
+}
+
+.sidebar-project-row[data-running="true"] {
+  position: relative;
+  overflow: hidden;
+  border-left: 3px solid var(--accent);
+}
+
+.sidebar-project-row[data-running="true"]::after {
+  content: "";
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  height: 2px;
+  background: linear-gradient(
+    90deg,
+    var(--accent) 0% 33%,
+    var(--status-running) 33% 66%,
+    var(--status-approval) 66% 100%
+  );
+  background-size: 200% 100%;
+  pointer-events: none;
+  z-index: 1;
+  animation: bh-grid-slide 2.8s linear infinite;
+}
+
+.prompt-editor-fx::before {
+  content: "";
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: 0;
+  height: 2px;
+  background: linear-gradient(
+    90deg,
+    var(--accent) 0% 24%,
+    transparent 24% 28%,
+    var(--status-running) 28% 58%,
+    transparent 58% 62%,
+    var(--status-approval) 62% 100%
+  );
+  opacity: 0.72;
+  pointer-events: none;
+  z-index: 1;
+}
+
+.app-rail-item[aria-current="page"],
+.app-rail-item[data-active="true"] {
+  box-shadow: inset 3px 0 0 var(--accent);
+}
+
+@keyframes bh-grid-slide {
+  0% { background-position: 0% 0; }
+  100% { background-position: 200% 0; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .sidebar-project-row[data-running="true"]::after {
+    animation: none;
+  }
+}

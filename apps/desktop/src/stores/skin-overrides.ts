@@ -17,6 +17,10 @@ export const MIN_OVERRIDE_PANEL_OPACITY = 0.45;
 export const MAX_OVERRIDE_PANEL_OPACITY = 1;
 export const MIN_OVERRIDE_BG_SCRIM_OPACITY = 0;
 export const MAX_OVERRIDE_BG_SCRIM_OPACITY = 0.8;
+export const MIN_OVERRIDE_COMPOSER_BLUR_PX = 0;
+export const MAX_OVERRIDE_COMPOSER_BLUR_PX = 24;
+export const MIN_OVERRIDE_COMPOSER_OPACITY = 0.25;
+export const MAX_OVERRIDE_COMPOSER_OPACITY = 1;
 
 export interface SkinDisplayOverride {
   /** Override frosted panel backdrop blur radius in px (`0..24`). */
@@ -25,6 +29,10 @@ export interface SkinDisplayOverride {
   panelOpacity?: number;
   /** Override app wallpaper scrim opacity (`0..0.8`). */
   bgScrimOpacity?: number;
+  /** Override frosted composer backdrop blur radius in px (`0..24`). */
+  composerBlurPx?: number;
+  /** Override frosted composer card opacity (`0.25..1`). */
+  composerOpacity?: number;
 }
 
 export type SkinDisplayOverridesMap = Readonly<
@@ -36,16 +44,22 @@ export const SKIN_DISPLAY_PRESETS = {
     panelBlurPx: 0,
     panelOpacity: 0.62,
     bgScrimOpacity: 0.08,
+    composerBlurPx: 10,
+    composerOpacity: 0.56,
   },
   softGlass: {
     panelBlurPx: 4,
     panelOpacity: 0.68,
     bgScrimOpacity: 0.14,
+    composerBlurPx: 14,
+    composerOpacity: 0.62,
   },
   highReadability: {
     panelBlurPx: 10,
     panelOpacity: 0.82,
     bgScrimOpacity: 0.24,
+    composerBlurPx: 16,
+    composerOpacity: 0.78,
   },
 } as const satisfies Record<string, Required<SkinDisplayOverride>>;
 
@@ -108,6 +122,28 @@ export function clampOverrideBgScrimOpacity(value: number): number {
   );
 }
 
+export function clampOverrideComposerBlurPx(value: number): number {
+  if (!Number.isFinite(value)) return MIN_OVERRIDE_COMPOSER_BLUR_PX;
+  return Math.round(
+    Math.min(
+      MAX_OVERRIDE_COMPOSER_BLUR_PX,
+      Math.max(MIN_OVERRIDE_COMPOSER_BLUR_PX, value),
+    ),
+  );
+}
+
+export function clampOverrideComposerOpacity(value: number): number {
+  if (!Number.isFinite(value)) return 0.62;
+  return (
+    Math.round(
+      Math.min(
+        MAX_OVERRIDE_COMPOSER_OPACITY,
+        Math.max(MIN_OVERRIDE_COMPOSER_OPACITY, value),
+      ) * 100,
+    ) / 100
+  );
+}
+
 function sanitizeOverride(raw: unknown): Readonly<SkinDisplayOverride> | null {
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
   const obj = raw as Record<string, unknown>;
@@ -128,9 +164,23 @@ function sanitizeOverride(raw: unknown): Readonly<SkinDisplayOverride> | null {
     out.bgScrimOpacity = clampOverrideBgScrimOpacity(obj.bgScrimOpacity);
   }
   if (
+    typeof obj.composerBlurPx === "number" &&
+    Number.isFinite(obj.composerBlurPx)
+  ) {
+    out.composerBlurPx = clampOverrideComposerBlurPx(obj.composerBlurPx);
+  }
+  if (
+    typeof obj.composerOpacity === "number" &&
+    Number.isFinite(obj.composerOpacity)
+  ) {
+    out.composerOpacity = clampOverrideComposerOpacity(obj.composerOpacity);
+  }
+  if (
     out.panelBlurPx === undefined &&
     out.panelOpacity === undefined &&
-    out.bgScrimOpacity === undefined
+    out.bgScrimOpacity === undefined &&
+    out.composerBlurPx === undefined &&
+    out.composerOpacity === undefined
   ) {
     return null;
   }
@@ -255,7 +305,9 @@ export function setSkinDisplayOverride(
   if (
     prev.panelBlurPx === merged.panelBlurPx &&
     prev.panelOpacity === merged.panelOpacity &&
-    prev.bgScrimOpacity === merged.bgScrimOpacity
+    prev.bgScrimOpacity === merged.bgScrimOpacity &&
+    prev.composerBlurPx === merged.composerBlurPx &&
+    prev.composerOpacity === merged.composerOpacity
   ) {
     return;
   }

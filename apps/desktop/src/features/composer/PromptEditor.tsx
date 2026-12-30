@@ -580,6 +580,7 @@ export function PromptEditor({
       className={clsx("prompt-editor", `prompt-editor--${kind}`)}
       ref={editor}
     >
+      <span className="prompt-editor-fx" aria-hidden="true" />
       {(draft.images.length > 0 || Boolean(draft.files?.length)) && (
         <div className="prompt-attachments">
           {draft.files?.map(({ id, path, name }) => (

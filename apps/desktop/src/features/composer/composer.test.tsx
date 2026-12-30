@@ -15,6 +15,7 @@ import { bindShortcuts } from "../../app/shortcuts";
 import { TooltipProvider } from "../../components/ui";
 import { api } from "../../lib/ipc";
 import { useDraftsStore } from "../../stores/drafts";
+import { useProviderAuthStore } from "../../stores/provider-auth";
 import { useProvidersStore } from "../../stores/providers";
 import { useQueueStore } from "../../stores/queue";
 import {
@@ -3052,6 +3053,74 @@ test("locks composer readOnly during in-flight sendDirect so stray edits cannot 
     expect(input.value).toBe("失败保留文本");
     expect(promptSpy).toHaveBeenCalledTimes(2);
   } finally {
+    promptSpy.mockRestore();
+  }
+});
+
+test("Composer intercepts /login and /logout for built-in agents without calling taskPrompt", async () => {
+  const promptSpy = vi.spyOn(api, "taskPrompt");
+  useProviderAuthStore.setState({ request: null });
+  try {
+    const task = await api.taskCreate({
+      workspaceId: SCRATCH_WORKSPACE_ID,
+      provider: "codex",
+      model: null,
+      mode: null,
+      effort: null,
+      approvalPolicy: "ask",
+      useWorktree: false,
+      title: "Auth slash command test",
+      initialPrompt: [],
+    });
+    useTasksStore.setState({
+      tasks: [{ ...task, status: "idle" }],
+      ready: true,
+    });
+    useUiStore.getState().selectTask(task.id);
+
+    render(
+      <TooltipProvider delayDuration={0}>
+        <Composer />
+      </TooltipProvider>,
+    );
+
+    const input = await screen.findByRole<HTMLTextAreaElement>(
+      "textbox",
+      { name: "继续输入" },
+      waitOptions,
+    );
+
+    // First Enter accepts the `/login` slash completion (`/login `); second Enter submits it.
+    type(input, "/login");
+    enter(input);
+    expect(input.value).toBe("/login ");
+    enter(input);
+    await waitFor(() => {
+      expect(useProviderAuthStore.getState().request).toEqual({
+        providerId: "codex",
+        action: "login",
+        initialTarget: null,
+      });
+    }, waitOptions);
+    expect(input.value).toBe("");
+    expect(promptSpy).not.toHaveBeenCalled();
+
+    useProviderAuthStore.setState({ request: null });
+    type(input, "/logout");
+    enter(input);
+    expect(input.value).toBe("/logout ");
+    enter(input);
+    await waitFor(() => {
+      expect(useProviderAuthStore.getState().request).toEqual({
+        providerId: "codex",
+        action: "logout",
+        initialTarget: null,
+      });
+    }, waitOptions);
+    expect(input.value).toBe("");
+    expect(promptSpy).not.toHaveBeenCalled();
+  } finally {
+    useProviderAuthStore.setState({ request: null });
     promptSpy.mockRestore();
   }
 });

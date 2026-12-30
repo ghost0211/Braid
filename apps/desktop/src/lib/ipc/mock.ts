@@ -6,6 +6,7 @@ import type {
   AgentQualityQuery,
   AgentQualityReport,
   AgentRecommendation,
+  BotRunId,
   CategoryQualitySummary,
   CompareCandidateCheckStatus,
   CompareCandidateMetrics,
@@ -40,7 +41,10 @@ import type {
   PendingApproval,
   PendingQuestion,
   PermissionOption,
+  ProviderAuthInfo,
   ProviderConfig,
+  ProviderEndpointProfile,
+  ProviderEndpointSecretStatus,
   ProviderEnvEntry,
   ProviderId,
   ProviderInfo,
@@ -104,6 +108,7 @@ import {
   filterSafeTokens,
   normalizeSafeAssetPath,
   sanitizeAndRewriteCustomCss,
+  sanitizeAndRewriteEffectsCss,
 } from "../../features/skins/contrast";
 import {
   buildSkinSummary,
@@ -111,6 +116,12 @@ import {
   getBuiltinSkinDetails,
   isBuiltinSkinId,
 } from "../../features/skins/presets";
+import {
+  DEFAULT_SCENE_HTML_PATH,
+  inspectSceneHtmlIssues,
+  normalizeSafeSceneHtmlPath,
+} from "../../features/skins/scene-sandbox";
+import { createMockBotsModule, type MockBotsOptions } from "./mock/bots";
 import {
   conditionMatches,
   type FixtureStep,
@@ -126,6 +137,18 @@ import type { BraidApi, BraidError, Unsubscribe } from "./types";
 export interface MockApiOptions {
   /** Playback speed multiplier (`> 0`). Defaults to `VITE_BRAID_MOCK_SPEED` or `1`. */
   speed?: number;
+  /** Optional deterministic Bot mock configuration (clock, default seed, and async transition controls). */
+  bots?: MockBotsOptions;
+}
+
+/** Extended browser mock API returned by {@link createMockApi} with deterministic test controls. */
+export interface MockBraidApi extends BraidApi {
+  /** Deterministically advances queued `[mock:async-*]` Bot transitions without waiting for timers. */
+  advanceAsyncTransitions(runId?: BotRunId): number;
+  /** Returns the number of queued `[mock:async-*]` Bot transitions awaiting execution. */
+  pendingAsyncTransitionCount(): number;
+  /** Resets in-memory Bot mock state and clears any pending async transition timers. */
+  resetBots(): void;
 }
 
 interface MockMarketplaceSkin {
@@ -135,6 +158,8 @@ interface MockMarketplaceSkin {
   >;
   manifest: SkinManifest;
   customCss?: string | null;
+  effectsCss?: string | null;
+  sceneHtml?: string | null;
   assets?: SkinAssetData[];
 }
 
@@ -452,6 +477,84 @@ function sanitizeProviderConfig(raw: unknown): ProviderConfig {
       disabledModels.push(trimmed);
     }
   }
+  const endpoints: ProviderEndpointProfile[] = [];
+  const seenEndpoints = new Set<string>();
+  if (Array.isArray(record.endpoints)) {
+    for (const item of record.endpoints) {
+      if (!item || typeof item !== "object") continue;
+      const ep = item as Record<string, unknown>;
+      const id = typeof ep.id === "string" ? ep.id.trim() : "";
+      const baseUrl =
+        typeof ep.baseUrl === "string"
+          ? ep.baseUrl.trim().replace(/\/+$/, "")
+          : "";
+      if (!id || !baseUrl || seenEndpoints.has(id)) continue;
+      seenEndpoints.add(id);
+      const models = Array.isArray(ep.models)
+        ? ep.models
+            .filter((m): m is string => typeof m === "string")
+            .map((m) => m.trim())
+            .filter(Boolean)
+        : [];
+      const mapping =
+        ep.modelMapping && typeof ep.modelMapping === "object"
+          ? (ep.modelMapping as Record<string, unknown>)
+          : null;
+      endpoints.push({
+        id,
+        name:
+          typeof ep.name === "string" && ep.name.trim().length > 0
+            ? ep.name.trim()
+            : id,
+        preset:
+          typeof ep.preset === "string" && ep.preset.trim().length > 0
+            ? ep.preset.trim()
+            : null,
+        baseUrl,
+        keySource:
+          ep.keySource === "envVar" || ep.keySource === "none"
+            ? ep.keySource
+            : "keychain",
+        envVarName:
+          typeof ep.envVarName === "string" && ep.envVarName.trim().length > 0
+            ? ep.envVarName.trim()
+            : null,
+        authHeader: ep.authHeader === "apiKey" ? "apiKey" : "authToken",
+        wireApi: "responses",
+        defaultModel:
+          typeof ep.defaultModel === "string" &&
+          ep.defaultModel.trim().length > 0
+            ? ep.defaultModel.trim()
+            : null,
+        models,
+        modelMapping: mapping
+          ? {
+              sonnet:
+                typeof mapping.sonnet === "string" &&
+                mapping.sonnet.trim().length > 0
+                  ? mapping.sonnet.trim()
+                  : null,
+              opus:
+                typeof mapping.opus === "string" &&
+                mapping.opus.trim().length > 0
+                  ? mapping.opus.trim()
+                  : null,
+              haiku:
+                typeof mapping.haiku === "string" &&
+                mapping.haiku.trim().length > 0
+                  ? mapping.haiku.trim()
+                  : null,
+            }
+          : null,
+        disableNonessentialTraffic: ep.disableNonessentialTraffic !== false,
+      });
+    }
+  }
+  const activeEndpointId =
+    typeof record.activeEndpointId === "string" &&
+    seenEndpoints.has(record.activeEndpointId.trim())
+      ? record.activeEndpointId.trim()
+      : null;
   return {
     processMode,
     executable,
@@ -459,6 +562,8 @@ function sanitizeProviderConfig(raw: unknown): ProviderConfig {
     env,
     enabled: record.enabled !== false,
     disabledModels,
+    ...(activeEndpointId ? { activeEndpointId } : {}),
+    ...(endpoints.length > 0 ? { endpoints } : {}),
   };
 }
 
@@ -938,7 +1043,7 @@ function rewriteFixtureEvent(
 }
 
 /** Creates an in-memory fixture-backed mock implementing the full {@link BraidApi}. */
-export function createMockApi(options?: MockApiOptions): BraidApi {
+export function createMockApi(options?: MockApiOptions): MockBraidApi {
   const speed = sanitizeSpeed(options?.speed);
   const seed = createSeedState();
 
@@ -1135,6 +1240,125 @@ export function createMockApi(options?: MockApiOptions): BraidApi {
   const providerConfigs = loadPersistedProviderConfigs();
   const installedVersions = new Map<ProviderId, string>();
   const updatingProviders = new Set<ProviderId>();
+  const authTimers = new Map<string, ReturnType<typeof setTimeout>>();
+  const endpointSecrets = new Map<string, string>();
+  let authSeq = 0;
+
+  function activeMockEndpoint(
+    providerId: string,
+  ): ProviderEndpointProfile | null {
+    const cfg = providerConfigs.get(providerId);
+    if (!cfg?.activeEndpointId || !cfg.endpoints?.length) return null;
+    return cfg.endpoints.find((ep) => ep.id === cfg.activeEndpointId) ?? null;
+  }
+
+  function mockAuthSourceFor(providerId: string): string | null {
+    const provider = providers.get(providerId);
+    if (provider?.status !== "ready") return null;
+    const activeEp = activeMockEndpoint(providerId);
+    if (activeEp) return `第三方网关 · ${activeEp.name}`;
+    const kind = providerKind(providerId);
+    if (kind === "codex") return "ChatGPT · Plus";
+    if (kind === "claude") {
+      const cfg = providerConfigs.get(providerId);
+      const hasBase = cfg?.env.some(
+        (e) =>
+          e.key.toUpperCase() === "ANTHROPIC_BASE_URL" &&
+          e.value.trim().length > 0,
+      );
+      if (hasBase) return "第三方兼容网关";
+      return "Claude 订阅";
+    }
+    if (kind === "agy") return "Antigravity 账号";
+    if (kind === "mock") return "Mock 会话";
+    return null;
+  }
+
+  function mockBuildAuthInfo(providerId: string): ProviderAuthInfo {
+    const remote = parseRemoteProviderId(providerId);
+    const isRemote = remote !== null;
+    const kind = providerKind(providerId);
+    const host = remote ? sshHosts.get(remote.hostId) : undefined;
+    const isCustom =
+      providerId.startsWith("acp:") || remote?.isCustomAcp === true;
+    if (isCustom) {
+      return {
+        providerId,
+        supportsLogin: false,
+        supportsLogout: false,
+        loginMode: "unsupported",
+        isRemote,
+        loginCommand: "",
+        logoutCommand: null,
+        authSource: null,
+        requiresTarget: false,
+        targetSuggestions: [],
+      };
+    }
+    const sshPrefix = host
+      ? `ssh -t${host.port ? ` -p ${host.port}` : ""} ${host.user ? `${host.user}@` : ""}${host.host} `
+      : isRemote
+        ? "ssh -t <host> "
+        : "";
+    const loginInner =
+      kind === "codex"
+        ? isRemote
+          ? "codex login --device-auth"
+          : "codex login"
+        : kind === "claude"
+          ? "claude auth login"
+          : kind === "agy"
+            ? isRemote
+              ? "agy login --no-browser"
+              : "agy login"
+            : kind === "opencode"
+              ? "opencode auth login"
+              : kind === "pi"
+                ? isRemote
+                  ? "pi auth login <provider> --no-browser"
+                  : "pi auth login <provider>"
+                : kind === "kimi"
+                  ? "kimi"
+                  : kind === "minimax"
+                    ? "mcode login"
+                    : "mock";
+    const logoutInner =
+      kind === "codex"
+        ? "codex logout"
+        : kind === "claude"
+          ? "claude auth logout"
+          : kind === "agy"
+            ? "agy logout"
+            : kind === "opencode"
+              ? "opencode auth logout"
+              : kind === "pi"
+                ? "pi auth logout <provider>"
+                : kind === "mock"
+                  ? "mock logout"
+                  : null;
+    return {
+      providerId,
+      supportsLogin: true,
+      supportsLogout: logoutInner !== null,
+      loginMode: kind === "codex" || kind === "mock" ? "native" : "terminal",
+      isRemote,
+      loginCommand: `${sshPrefix}${loginInner}`,
+      logoutCommand: logoutInner ? `${sshPrefix}${logoutInner}` : null,
+      authSource: mockAuthSourceFor(providerId),
+      requiresTarget: kind === "pi",
+      targetSuggestions:
+        kind === "pi"
+          ? [
+              "anthropic",
+              "openai",
+              "google",
+              "deepseek",
+              "openrouter",
+              "github-copilot",
+            ]
+          : [],
+    };
+  }
   let settings = loadPersistedSettings({
     ...seed.settings,
     theme: "system",
@@ -1325,6 +1549,8 @@ export function createMockApi(options?: MockApiOptions): BraidApi {
     raw: SkinManifest,
     availableAssets: Set<string>,
     customCss: string | null,
+    effectsCss: string | null = null,
+    sceneHtml: string | null = null,
   ): SkinDetail {
     const id = validateMockSkinId(raw.id);
     if (isBuiltinSkinId(id)) {
@@ -1366,6 +1592,38 @@ export function createMockApi(options?: MockApiOptions): BraidApi {
         );
       }
     }
+    if (effectsCss) {
+      const validatedEffects = sanitizeAndRewriteEffectsCss(
+        effectsCss,
+        (rel) => (availableAssets.has(rel) ? `blob:mock/${rel}` : undefined),
+      );
+      if (validatedEffects === null) {
+        throw makeError(
+          "invalid_path",
+          "effects.css contains disallowed selectors, properties, or external URLs.",
+        );
+      }
+    }
+    if (sceneHtml) {
+      const htmlIssues = inspectSceneHtmlIssues(sceneHtml);
+      if (htmlIssues.length > 0) {
+        throw makeError("invalid_path", htmlIssues[0]);
+      }
+    }
+    const rawBg = raw.background ?? null;
+    const normalizedBackground = sceneHtml
+      ? {
+          ...(rawBg ?? {}),
+          sceneSandbox: {
+            ...(rawBg?.sceneSandbox ?? {}),
+            entry:
+              normalizeSafeSceneHtmlPath(rawBg?.sceneSandbox?.entry) ??
+              DEFAULT_SCENE_HTML_PATH,
+          },
+        }
+      : rawBg
+        ? { ...rawBg, sceneSandbox: null }
+        : null;
     const manifest: SkinManifest = {
       schemaVersion: 1,
       id,
@@ -1379,17 +1637,20 @@ export function createMockApi(options?: MockApiOptions): BraidApi {
         : [],
       variants: { dark, light },
       codeTheme: raw.codeTheme ?? null,
-      background: raw.background ?? null,
+      background: normalizedBackground,
       fonts: Array.isArray(raw.fonts) ? raw.fonts : [],
       icons: raw.icons ?? {},
       iconStrokeWidth: raw.iconStrokeWidth ?? null,
       customCssPath: customCss ? (raw.customCssPath ?? "custom.css") : null,
+      effectsCssPath: effectsCss ? (raw.effectsCssPath ?? "effects.css") : null,
       effects: raw.effects ?? null,
     };
     const contrastWarnings = computeSkinContrastWarnings(manifest.variants);
     const summary = buildSkinSummary(manifest, {
       builtin: false,
       hasCustomCss: Boolean(customCss),
+      hasEffectsCss: Boolean(effectsCss),
+      hasSceneSandbox: Boolean(sceneHtml),
       installedAt: Date.now(),
       sha256: `mock-${id}-${Date.now()}`,
     });
@@ -1397,6 +1658,8 @@ export function createMockApi(options?: MockApiOptions): BraidApi {
       summary,
       manifest,
       customCss,
+      effectsCss,
+      sceneHtml,
       contrastWarnings,
       assetFiles: [...availableAssets].sort(),
     };
@@ -3063,7 +3326,44 @@ export function createMockApi(options?: MockApiOptions): BraidApi {
     return turn.turnId;
   }
 
-  const mockApi: BraidApi = {
+  const botsModule = createMockBotsModule({
+    workspaces,
+    workspaceBranches,
+    tasks,
+    eventsByTask,
+    diffsByTask,
+    pendingApprovals,
+    pendingQuestions,
+    resolveProvider: (providerId) => {
+      const remote = parseRemoteProviderId(providerId);
+      const hostId = remote?.hostId ?? null;
+      const enabled = isProviderEffectivelyEnabled(providerId);
+      const info = remote
+        ? (() => {
+            const host = sshHosts.get(remote.hostId);
+            if (!host?.enabled) return undefined;
+            return remote.isCustomAcp
+              ? providers.get(providerId)
+              : (buildRemoteProviderInfo(host, remote.kind) ?? undefined);
+          })()
+        : (providers.get(providerId) ?? seedProviders.get(providerId));
+      return {
+        exists: Boolean(info),
+        ready: info?.status === "ready",
+        enabled,
+        hostId,
+      };
+    },
+    emitTaskEvent,
+    emitTaskUpdated,
+    clearPendingForTask: (taskId) => {
+      clearPendingApprovalsForTask(taskId);
+      clearAllPendingQuestionsForTask(taskId);
+    },
+    options: options?.bots,
+  });
+
+  const mockApi: MockBraidApi = {
     sshHostList: async () => structuredClone([...sshHosts.values()]),
     sshHostSave: async (host) => {
       validateSshHost(host);
@@ -3369,12 +3669,199 @@ export function createMockApi(options?: MockApiOptions): BraidApi {
       }
     },
 
+    providerAuthInfo: async (providerId) => mockBuildAuthInfo(providerId),
+
+    providerAuthLoginStart: async (providerId, options, onEvent) => {
+      const provider = providers.get(providerId);
+      if (!provider) {
+        throw makeError("not_found", `Provider '${providerId}' not found`);
+      }
+      if (provider.status === "notInstalled") {
+        throw makeError(
+          "provider_unavailable",
+          `尚未检测到 ${provider.displayName}，请先安装对应 CLI。`,
+        );
+      }
+      if (
+        [...tasks.values()].some(
+          (task) => task.provider === providerId && activeTurns.has(task.id),
+        )
+      ) {
+        throw makeError(
+          "conflict",
+          `请先等待或停止 ${provider.displayName} 当前正在运行的会话，再执行登录或切换账号。`,
+        );
+      }
+      const kind = providerKind(providerId);
+      const method = options.method ?? "default";
+      if (kind === "pi" && !options.target?.trim()) {
+        throw makeError(
+          "invalid_path",
+          "请选择或输入要操作的模型供应方名称（例如 anthropic、openai、deepseek）。",
+        );
+      }
+      const markReady = () => {
+        const current = providers.get(providerId);
+        if (!current) return null;
+        const next: ProviderInfo = {
+          ...current,
+          status: "ready",
+          statusDetail: null,
+        };
+        providers.set(providerId, next);
+        emitProviderUpdated(next);
+        return structuredClone(next);
+      };
+      if (kind === "mock") {
+        const ready = markReady() ?? structuredClone(provider);
+        return {
+          kind: "completed",
+          provider: ready,
+          output: "Mock Agent 已完成登录。",
+        };
+      }
+      const sessionId = `mock-auth-${++authSeq}`;
+      if (kind === "codex" && method !== "terminal") {
+        const isRemote = parseRemoteProviderId(providerId) !== null;
+        const useDevice = method === "deviceCode" || isRemote;
+        const timer = setTimeout(() => {
+          authTimers.delete(sessionId);
+          const ready = markReady();
+          onEvent({
+            type: "completed",
+            success: true,
+            error: null,
+            provider: ready,
+            authSource: mockAuthSourceFor(providerId),
+          });
+        }, 320);
+        authTimers.set(sessionId, timer);
+        if (useDevice) {
+          return {
+            kind: "deviceCode",
+            sessionId,
+            verificationUrl: "https://auth.openai.com/codex/device",
+            userCode: "BRAID-2026",
+          };
+        }
+        return {
+          kind: "oAuth",
+          sessionId,
+          authUrl: "https://auth.openai.com/oauth/authorize?client=codex",
+        };
+      }
+      const info = mockBuildAuthInfo(providerId);
+      const commandDisplay = options.target?.trim()
+        ? info.loginCommand.replace("<provider>", options.target.trim())
+        : info.loginCommand;
+      const terminalId = `mock-auth-term-${authSeq}`;
+      const timer = setTimeout(() => {
+        authTimers.delete(sessionId);
+        onEvent({
+          type: "output",
+          data: `$ ${commandDisplay}\r\nOpening browser for authentication...\r\nhttps://example.invalid/login?provider=${encodeURIComponent(kind)}\r\nAuthenticated successfully.\r\n`,
+        });
+        onEvent({ type: "exited", exitCode: 0, success: true });
+        const ready = markReady();
+        onEvent({
+          type: "completed",
+          success: true,
+          error: null,
+          provider: ready,
+          authSource: mockAuthSourceFor(providerId),
+        });
+      }, 180);
+      authTimers.set(sessionId, timer);
+      return {
+        kind: "pty",
+        sessionId,
+        terminalId,
+        commandDisplay,
+      };
+    },
+
+    providerAuthLoginCancel: async (sessionId) => {
+      const timer = authTimers.get(sessionId);
+      if (timer) {
+        clearTimeout(timer);
+        authTimers.delete(sessionId);
+      }
+    },
+
+    providerAuthLogout: async (providerId, target) => {
+      const provider = providers.get(providerId);
+      if (!provider) {
+        throw makeError("not_found", `Provider '${providerId}' not found`);
+      }
+      if (provider.status === "notInstalled") {
+        throw makeError(
+          "provider_unavailable",
+          `尚未检测到 ${provider.displayName}，请先安装对应 CLI。`,
+        );
+      }
+      if (
+        [...tasks.values()].some(
+          (task) => task.provider === providerId && activeTurns.has(task.id),
+        )
+      ) {
+        throw makeError(
+          "conflict",
+          `请先等待或停止 ${provider.displayName} 当前正在运行的会话，再退出登录。`,
+        );
+      }
+      const kind = providerKind(providerId);
+      if (kind === "pi" && !target?.trim()) {
+        throw makeError(
+          "invalid_path",
+          "请选择或输入要操作的模型供应方名称（例如 anthropic、openai、deepseek）。",
+        );
+      }
+      const info = mockBuildAuthInfo(providerId);
+      if (!info.supportsLogout) {
+        throw makeError(
+          "not_implemented",
+          `${provider.displayName} 暂不支持非交互退出登录。`,
+        );
+      }
+      const next: ProviderInfo = {
+        ...provider,
+        status: "notLoggedIn",
+        statusDetail: `已退出 ${provider.displayName} 登录，请运行 \`${info.loginCommand}\` 重新登录。`,
+      };
+      providers.set(providerId, next);
+      emitProviderUpdated(next);
+      return {
+        provider: structuredClone(next),
+        output: `已退出 ${provider.displayName} 账号登录。`,
+        authSource: null,
+      };
+    },
+
+    providerAuthOpenExternalTerminal: async () => {
+      // Mock mode no-op (succeeded).
+    },
+
     providerModels: async (providerId, _refresh) => {
       if (!providers.has(providerId)) {
         throw makeError("not_found", `Provider '${providerId}' not found`);
       }
       if (!isProviderEffectivelyEnabled(providerId)) {
         return [];
+      }
+      const activeEp = activeMockEndpoint(providerId);
+      if (activeEp) {
+        const ids = [
+          ...(activeEp.defaultModel ? [activeEp.defaultModel] : []),
+          ...activeEp.models,
+        ].filter((id, idx, arr) => id && arr.indexOf(id) === idx);
+        if (ids.length > 0) {
+          return ids.map((id, idx) => ({
+            id,
+            displayName: id,
+            efforts: ["low", "medium", "high"] as Effort[],
+            isDefault: idx === 0,
+          }));
+        }
       }
       return structuredClone(
         seed.modelsByProvider[providerKind(providerId)] ?? [],
@@ -3565,8 +4052,35 @@ export function createMockApi(options?: MockApiOptions): BraidApi {
           "远端 Agent 命令须为命令名或 POSIX 绝对路径。",
         );
       }
+      const previous = providerConfigs.get(id);
+      if (previous?.endpoints?.length) {
+        const retained = new Set((sanitized.endpoints ?? []).map((e) => e.id));
+        for (const ep of previous.endpoints) {
+          if (!retained.has(ep.id)) {
+            endpointSecrets.delete(`${id}::${ep.id}`);
+          }
+        }
+      }
       providerConfigs.set(id, sanitized);
       savePersistedProviderConfigs(providerConfigs);
+
+      // In mock mode, activating a configured third-party endpoint immediately marks
+      // an unauthenticated local Claude/Codex provider ready so settings UX can be tested cleanly.
+      const existingProvider = providers.get(id);
+      if (
+        existingProvider &&
+        sanitized.enabled &&
+        sanitized.activeEndpointId &&
+        existingProvider.status === "notLoggedIn"
+      ) {
+        const readyProvider: ProviderInfo = {
+          ...existingProvider,
+          status: "ready",
+          statusDetail: null,
+        };
+        providers.set(id, readyProvider);
+        emitProviderUpdated(readyProvider);
+      }
 
       if (remote && !remote.isCustomAcp) {
         const host = sshHosts.get(remote.hostId);
@@ -3602,6 +4116,103 @@ export function createMockApi(options?: MockApiOptions): BraidApi {
       }
 
       return structuredClone(sanitized);
+    },
+
+    providerEndpointSecretSet: async (providerId, endpointId, secret) => {
+      const id = providerId.trim();
+      const epId = endpointId.trim();
+      if (!epId || !secret.trim()) {
+        throw makeError("invalid_endpoint", "API Key 不能为空。");
+      }
+      if (id.startsWith("ssh:")) {
+        throw makeError(
+          "invalid_endpoint",
+          "远端 SSH 主机请改用「环境变量引用」模式。",
+        );
+      }
+      endpointSecrets.set(`${id}::${epId}`, secret.trim());
+      return {
+        endpointId: epId,
+        hasKeychainSecret: true,
+        envVarPresent: false,
+      };
+    },
+
+    providerEndpointSecretDelete: async (providerId, endpointId) => {
+      const id = providerId.trim();
+      const epId = endpointId.trim();
+      endpointSecrets.delete(`${id}::${epId}`);
+      return {
+        endpointId: epId,
+        hasKeychainSecret: false,
+        envVarPresent: false,
+      };
+    },
+
+    providerEndpointSecretStatus: async (providerId, endpointIds) => {
+      const id = providerId.trim();
+      const cfg = providerConfigs.get(id);
+      const ids =
+        endpointIds && endpointIds.length > 0
+          ? endpointIds
+          : (cfg?.endpoints ?? []).map((e) => e.id);
+      return ids.map((epId): ProviderEndpointSecretStatus => {
+        const ep = cfg?.endpoints?.find((item) => item.id === epId);
+        return {
+          endpointId: epId,
+          hasKeychainSecret: endpointSecrets.has(`${id}::${epId}`),
+          envVarPresent: Boolean(ep?.envVarName && !id.startsWith("ssh:")),
+        };
+      });
+    },
+
+    providerEndpointTest: async (request) => {
+      const base = request.endpoint.baseUrl.trim();
+      if (!/^https?:\/\/\S+/i.test(base)) {
+        return {
+          ok: false,
+          latencyMs: 5,
+          statusCode: null,
+          models: [],
+          message: "网关 Base URL 格式无效。",
+        };
+      }
+      const key =
+        request.apiKeyOverride?.trim() ||
+        endpointSecrets.get(`${request.providerId}::${request.endpoint.id}`);
+      if (request.endpoint.keySource === "keychain" && !key) {
+        return {
+          ok: false,
+          latencyMs: 12,
+          statusCode: null,
+          models: [],
+          message:
+            "尚未配置 API Key，请先输入 API Key 或保存到系统密钥链后再测试。",
+        };
+      }
+      const lower = base.toLowerCase();
+      const models = lower.includes("deepseek")
+        ? ["deepseek-chat", "deepseek-reasoner"]
+        : lower.includes("bigmodel") || lower.includes("zhipu")
+          ? ["glm-4.7", "glm-4.6"]
+          : lower.includes("moonshot") || lower.includes("kimi")
+            ? ["kimi-k2.5", "kimi-k2-thinking"]
+            : lower.includes("openrouter")
+              ? [
+                  "anthropic/claude-sonnet-4",
+                  "openai/gpt-4.1",
+                  "deepseek/deepseek-r1",
+                ]
+              : lower.includes("11434") || lower.includes("ollama")
+                ? ["qwen3-coder:latest", "deepseek-r1:14b"]
+                : ["custom-model-pro", "custom-model-fast"];
+      return {
+        ok: true,
+        latencyMs: 68,
+        statusCode: 200,
+        models,
+        message: `连接成功（HTTP 200，68ms），已拉取 ${models.length} 个可用模型。`,
+      };
     },
 
     workspaceList: async () =>
@@ -3756,6 +4367,7 @@ export function createMockApi(options?: MockApiOptions): BraidApi {
         );
       }
       requireWorkspace(workspaceId);
+      botsModule.onWorkspaceRemoved(workspaceId);
       workspaces.delete(workspaceId);
       workspaceFiles.delete(workspaceId);
       workspaceBranches.delete(workspaceId);
@@ -5084,6 +5696,7 @@ export function createMockApi(options?: MockApiOptions): BraidApi {
           cmp.winnerTaskId = null;
         }
       }
+      botsModule.onTaskDeleted(taskId);
     },
 
     taskRetry: async (taskId) => {
@@ -5115,7 +5728,10 @@ export function createMockApi(options?: MockApiOptions): BraidApi {
         );
       }
 
-      const turnId = control?.turnId ?? "turn-seed-await-1";
+      const turnId =
+        control?.turnId ??
+        botsModule.getManagedTurnId(taskId) ??
+        "turn-seed-await-1";
       emitTaskEvent(task, turnId, {
         type: "permissionResolved",
         requestId,
@@ -5143,6 +5759,8 @@ export function createMockApi(options?: MockApiOptions): BraidApi {
         }
       } else if (taskId === "task-awaiting" && requestId === "r-seed-1") {
         resolveSeededApproval(task, requestId, optionId);
+      } else {
+        botsModule.onApprovalResolved(taskId, requestId, optionId);
       }
     },
 
@@ -5172,12 +5790,16 @@ export function createMockApi(options?: MockApiOptions): BraidApi {
       if (pending.mode === "blockingRpc") {
         pendingQuestions.delete(key);
         const control = activeTurns.get(taskId);
-        emitTaskEvent(task, control?.turnId ?? null, {
-          type: "questionResolved",
-          requestId,
-          answers: normalized,
-          dismissed,
-        });
+        emitTaskEvent(
+          task,
+          control?.turnId ?? botsModule.getManagedTurnId(taskId),
+          {
+            type: "questionResolved",
+            requestId,
+            answers: normalized,
+            dismissed,
+          },
+        );
         const hasOtherPending =
           [...pendingApprovals.values()].some(
             (item) => item.taskId === taskId,
@@ -5200,6 +5822,8 @@ export function createMockApi(options?: MockApiOptions): BraidApi {
               dismissed,
             });
           }
+        } else {
+          botsModule.onQuestionResolved(taskId, requestId, dismissed);
         }
         return;
       }
@@ -7904,11 +8528,37 @@ export function createMockApi(options?: MockApiOptions): BraidApi {
           size: Math.floor((asset.dataBase64.length * 3) / 4),
         });
       }
-      const css = input.customCss?.trim() ? input.customCss : null;
+      const css =
+        input.customCss != null
+          ? input.customCss.trim()
+            ? input.customCss
+            : null
+          : input.preserveExistingAssets && input.manifest.customCssPath
+            ? (existing?.detail.customCss ?? null)
+            : null;
+      const effectsCss =
+        input.effectsCss != null
+          ? input.effectsCss.trim()
+            ? input.effectsCss
+            : null
+          : input.preserveExistingAssets && input.manifest.effectsCssPath
+            ? (existing?.detail.effectsCss ?? null)
+            : null;
+      const sceneHtml =
+        input.sceneHtml != null
+          ? input.sceneHtml.trim()
+            ? input.sceneHtml
+            : null
+          : input.preserveExistingAssets &&
+              input.manifest.background?.sceneSandbox
+            ? (existing?.detail.sceneHtml ?? null)
+            : null;
       const detail = normalizeMockSkinManifest(
         input.manifest,
         new Set(assetMap.keys()),
         css,
+        effectsCss,
+        sceneHtml,
       );
       installedSkins.set(id, { detail, assets: assetMap });
       return structuredClone(detail.summary);
@@ -8087,10 +8737,16 @@ export function createMockApi(options?: MockApiOptions): BraidApi {
         structuredClone(blueprint.manifest),
         new Set(assetMap.keys()),
         blueprint.customCss ?? null,
+        blueprint.effectsCss ?? null,
+        blueprint.sceneHtml ?? null,
       );
       installedSkins.set(detail.summary.id, { detail, assets: assetMap });
       return structuredClone(detail.summary);
     },
+    ...botsModule.api,
+    advanceAsyncTransitions: botsModule.advanceAsyncTransitions,
+    pendingAsyncTransitionCount: botsModule.pendingAsyncTransitionCount,
+    resetBots: botsModule.reset,
   };
 
   function isMockTaskActive(task: Task | undefined): boolean {

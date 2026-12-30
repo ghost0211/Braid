@@ -1,0 +1,15 @@
+{
+  "version": 1,
+  "items": [
+    {
+      "title": "核对任务卡",
+      "targetKey": "reviewer",
+      "prompt": "逐条对照任务卡验收标准检查交接文档，列出缺少证据或范围越界的条目。"
+    },
+    {
+      "title": "核对测试",
+      "targetKey": "tester",
+      "prompt": "检查新增测试覆盖与回归命令结果，列出未验证或跳过场景。"
+    }
+  ]
+}

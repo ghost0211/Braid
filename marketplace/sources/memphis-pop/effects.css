@@ -1,0 +1,98 @@
+/* Memphis Pop — playful 80s Milano confetti bounce & graphic stripe accents */
+.ui-status[data-status="running"],
+.task-row-status-dot[data-kind="running"],
+.ui-status[data-status="starting"],
+.task-row-status-dot[data-kind="starting"] {
+  color: var(--status-running);
+}
+
+.ui-status[data-status="awaitingApproval"],
+.task-row-status-dot[data-kind="awaitingApproval"] {
+  color: var(--status-approval);
+}
+
+.ui-status[data-status="unread"],
+.task-row-status-dot[data-kind="unread"] {
+  color: var(--status-done);
+}
+
+.ui-status[data-status="failed"],
+.task-row-status-dot[data-kind="failed"] {
+  color: var(--status-error);
+}
+
+.ui-status[data-status="idle"] {
+  color: var(--text-tertiary);
+}
+
+.ui-status[data-status="running"] .skin-icon-svg,
+.task-row-status-dot[data-kind="running"] .skin-icon-svg {
+  animation: mp-pop-bounce 1.6s ease-in-out infinite;
+}
+
+.task-row[data-status="running"] {
+  position: relative;
+  border-left: 3px solid var(--accent);
+  box-shadow: inset 3px 0 0 color-mix(in srgb, var(--status-running) 28%, transparent);
+}
+
+.sidebar-project-row[data-running="true"] {
+  position: relative;
+  overflow: hidden;
+  box-shadow:
+    inset 0 0 0 1.5px color-mix(in srgb, var(--accent) 55%, transparent),
+    2px 2px 0 color-mix(in srgb, var(--status-running) 30%, transparent);
+}
+
+.sidebar-project-row[data-running="true"]::after {
+  content: "";
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  height: 2.5px;
+  background: repeating-linear-gradient(
+    -45deg,
+    var(--accent) 0px 6px,
+    var(--status-running) 6px 12px,
+    #f5a623 12px 18px
+  );
+  background-size: 36px 100%;
+  pointer-events: none;
+  z-index: 1;
+  animation: mp-confetti-bar 1.8s linear infinite;
+}
+
+.prompt-editor-fx::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  border: 1.5px solid color-mix(in srgb, var(--accent) 40%, transparent);
+  box-shadow: 2px 2px 0 color-mix(in srgb, var(--status-running) 22%, transparent);
+  pointer-events: none;
+  z-index: 0;
+}
+
+.app-rail-item[aria-current="page"],
+.app-rail-item[data-active="true"] {
+  box-shadow: 2px 2px 0 color-mix(in srgb, var(--accent) 45%, transparent);
+}
+
+@keyframes mp-pop-bounce {
+  0%, 100% { transform: scale(1); }
+  50% { transform: scale(1.1); }
+}
+
+@keyframes mp-confetti-bar {
+  0% { background-position: 0 0; }
+  100% { background-position: 36px 0; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .ui-status[data-status="running"] .skin-icon-svg,
+  .task-row-status-dot[data-kind="running"] .skin-icon-svg,
+  .sidebar-project-row[data-running="true"]::after {
+    animation: none;
+  }
+}

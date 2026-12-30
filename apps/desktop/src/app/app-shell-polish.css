@@ -54,3 +54,10 @@
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+
+/* Full-bleed flex host for Bots workspace inside shell main frame */
+.feature-page--bots {
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}

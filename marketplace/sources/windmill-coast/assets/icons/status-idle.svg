@@ -1,0 +1,16 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" fill="none">
+  <style>
+    .wc-tide {
+      animation: wc-tide-rest 4s ease-in-out infinite;
+    }
+    @keyframes wc-tide-rest {
+      0%, 100% { opacity: 0.55; }
+      50% { opacity: 0.92; }
+    }
+    @media (prefers-reduced-motion: reduce) {
+      .wc-tide { animation: none; }
+    }
+  </style>
+  <circle cx="8" cy="8" r="5.5" stroke="currentColor" stroke-width="1.35" stroke-opacity="0.82"/>
+  <path class="wc-tide" d="M4.6 8.5Q6.3 7.1 8 8.5T11.4 8.5" stroke="currentColor" stroke-width="1.3" stroke-linecap="round"/>
+</svg>

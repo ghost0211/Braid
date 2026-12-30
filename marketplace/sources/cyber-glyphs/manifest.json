@@ -3,7 +3,7 @@
   "id": "cyber-glyphs",
   "name": "Cyber Glyphs",
   "author": "Neon Forge",
-  "version": "2.0.0",
+  "version": "2.1.0",
   "description": "High-contrast dual dark/light skin featuring geometric icon styling and vivid cyan focus rings.",
   "tags": [
     "dark",
@@ -119,8 +119,15 @@
     "navNewChat": "assets/icons/hex-plus.svg",
     "navSettings": "assets/icons/hex-gear.svg",
     "composerSend": "assets/icons/glyph-send.svg",
-    "emptyStateEmblem": "assets/icons/hex-glyph.svg"
+    "emptyStateEmblem": "assets/icons/hex-glyph.svg",
+    "statusRunning": "assets/icons/status-running.svg",
+    "statusStarting": "assets/icons/status-starting.svg",
+    "statusApproval": "assets/icons/status-approval.svg",
+    "statusUnread": "assets/icons/status-unread.svg",
+    "statusIdle": "assets/icons/status-idle.svg",
+    "statusFailed": "assets/icons/status-failed.svg"
   },
   "iconStrokeWidth": 2,
-  "customCssPath": null
+  "customCssPath": null,
+  "effectsCssPath": "effects.css"
 }

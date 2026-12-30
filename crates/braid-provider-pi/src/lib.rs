@@ -380,6 +380,12 @@ impl Provider for PiProvider {
         result
     }
 
+    async fn logout_cli(&self, target: Option<&str>) -> Result<Option<String>> {
+        let result = probe::logout_pi(&self.config(), target).await;
+        self.clear_caches();
+        result
+    }
+
     async fn fork_session(
         &self,
         spec: &SessionSpec,

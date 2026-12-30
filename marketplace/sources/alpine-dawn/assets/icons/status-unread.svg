@@ -1,0 +1,12 @@
+<svg viewBox="0 0 16 16" fill="none">
+  <style>
+    .star { transform-origin: 8px 5px; animation: dawn-star 2.4s ease-in-out infinite; }
+    .halo { transform-origin: 8px 5px; animation: dawn-halo 2.4s ease-out infinite; }
+    @keyframes dawn-star { 0%, 100% { transform: scale(0.9); } 50% { transform: scale(1.12); } }
+    @keyframes dawn-halo { 0% { transform: scale(0.6); opacity: 0.78; } 85%, 100% { transform: scale(1.28); opacity: 0; } }
+    @media (prefers-reduced-motion: reduce) { .star, .halo { animation: none; } }
+  </style>
+  <circle class="halo" cx="8" cy="5" r="3.4" stroke="currentColor" stroke-width="1.05" stroke-opacity="0.5"/>
+  <path class="star" d="M8 2.2l.8 2 2 .8-2 .8-.8 2-.8-2-2-.8 2-.8.8-2z" fill="currentColor"/>
+  <path d="M2.4 13.4L6.4 8.6l2 2.4 1.6-1.8 3.6 4.2H2.4z" stroke="currentColor" stroke-width="1.25" stroke-linejoin="round" fill="currentColor" fill-opacity="0.22"/>
+</svg>

@@ -1,0 +1,95 @@
+/* Manga Panel — crisp ink speed-lines, screentone accents & cinnabar focus rules */
+.ui-status[data-status="running"],
+.task-row-status-dot[data-kind="running"],
+.ui-status[data-status="starting"],
+.task-row-status-dot[data-kind="starting"] {
+  color: var(--status-running);
+}
+
+.ui-status[data-status="awaitingApproval"],
+.task-row-status-dot[data-kind="awaitingApproval"] {
+  color: var(--status-approval);
+}
+
+.ui-status[data-status="unread"],
+.task-row-status-dot[data-kind="unread"] {
+  color: var(--status-done);
+}
+
+.ui-status[data-status="failed"],
+.task-row-status-dot[data-kind="failed"] {
+  color: var(--status-error);
+}
+
+.ui-status[data-status="idle"] {
+  color: var(--text-tertiary);
+}
+
+.ui-status[data-status="running"] .skin-icon-svg,
+.task-row-status-dot[data-kind="running"] .skin-icon-svg {
+  animation: mg-action-pop 1.2s steps(2, end) infinite;
+}
+
+.task-row[data-status="running"] {
+  position: relative;
+  border-left: 3px solid var(--accent);
+}
+
+.sidebar-project-row[data-running="true"] {
+  position: relative;
+  overflow: hidden;
+  box-shadow: inset 0 0 0 1.5px var(--text-primary);
+}
+
+.sidebar-project-row[data-running="true"]::after {
+  content: "";
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  height: 2.5px;
+  background: repeating-linear-gradient(
+    -65deg,
+    var(--text-primary) 0px 4px,
+    transparent 4px 7px,
+    var(--accent) 7px 11px,
+    transparent 11px 14px
+  );
+  background-size: 28px 100%;
+  pointer-events: none;
+  z-index: 1;
+  animation: mg-speed-lines 1.1s linear infinite;
+}
+
+.prompt-editor-fx::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  border: 1.5px solid color-mix(in srgb, var(--accent) 55%, var(--text-primary));
+  pointer-events: none;
+  z-index: 0;
+}
+
+.app-rail-item[aria-current="page"],
+.app-rail-item[data-active="true"] {
+  box-shadow: inset 3px 0 0 var(--accent);
+}
+
+@keyframes mg-action-pop {
+  0%, 100% { transform: scale(1); }
+  50% { transform: scale(1.08); }
+}
+
+@keyframes mg-speed-lines {
+  0% { background-position: 0 0; }
+  100% { background-position: 28px 0; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .ui-status[data-status="running"] .skin-icon-svg,
+  .task-row-status-dot[data-kind="running"] .skin-icon-svg,
+  .sidebar-project-row[data-running="true"]::after {
+    animation: none;
+  }
+}

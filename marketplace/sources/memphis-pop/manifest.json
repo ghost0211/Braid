@@ -3,7 +3,7 @@
   "id": "memphis-pop",
   "name": "Memphis Pop",
   "author": "Studio Squiggle",
-  "version": "2.0.0",
+  "version": "2.1.0",
   "description": "Playful 80s Memphis design: candy pastel blobs, black squiggles, zig-zags, confetti sticks and dot grids, with bubbly rounded surfaces and hot-pink accents.",
   "tags": [
     "light",
@@ -97,7 +97,13 @@
     "appLogo": "assets/icons/memphis-squiggle.svg",
     "navNewChat": "assets/icons/memphis-plus.svg",
     "composerSend": "assets/icons/memphis-send.svg",
-    "emptyStateEmblem": "assets/icons/memphis-shapes.svg"
+    "emptyStateEmblem": "assets/icons/memphis-shapes.svg",
+    "statusRunning": "assets/icons/status-running.svg",
+    "statusStarting": "assets/icons/status-starting.svg",
+    "statusApproval": "assets/icons/status-approval.svg",
+    "statusUnread": "assets/icons/status-unread.svg",
+    "statusIdle": "assets/icons/status-idle.svg",
+    "statusFailed": "assets/icons/status-failed.svg"
   },
   "iconStrokeWidth": 2,
   "customCssPath": null,
@@ -106,5 +112,6 @@
     "dockStyle": "floating",
     "folderStyle": "badge",
     "projectRunningEffect": "border"
-  }
+  },
+  "effectsCssPath": "effects.css"
 }

@@ -6,7 +6,13 @@ import type {
 import type { CSSProperties } from "react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useSkinsStore } from "../../stores/skins";
+import { useTasksStore } from "../../stores/tasks";
+import { createAquarium } from "./aquarium";
+import { LiveBackdrop } from "./LiveBackdrop";
+import { SceneLayersStage } from "./SceneLayersStage";
+import { SkinSandboxBackdrop } from "./SkinSandboxBackdrop";
 import { SkinVideoBackdrop } from "./SkinVideoBackdrop";
+import { WindmillSails } from "./WindmillSails";
 
 function readReducedMotion(): boolean {
   if (
@@ -688,7 +694,8 @@ function renderMotionLayers(kind: string, intensity: number) {
               {
                 "--skin-motion-x": `${(index * 37 + 9) % 100}%`,
                 "--skin-motion-y": `${(index * 53 + 17) % 100}%`,
-                "--skin-motion-delay": `${(index % 7) * -0.9}s`,
+                "--skin-motion-phase": -(index / PARTICLE_KEYS.length),
+                "--skin-motion-drift": `${index % 2 === 0 ? 40 : -40}px`,
                 "--skin-motion-scale": 0.55 + (index % 4) * 0.22,
               } as CSSProperties
             }
@@ -707,7 +714,7 @@ function renderMotionLayers(kind: string, intensity: number) {
             style={
               {
                 "--skin-motion-x": `${(index * 41 + 5) % 96}%`,
-                "--skin-motion-delay": `${(index % 5) * -1.15}s`,
+                "--skin-motion-phase": -(index / PETAL_KEYS.length),
                 "--skin-motion-drift": `${(index % 2 === 0 ? 1 : -1) * (18 + index * 3)}px`,
                 "--skin-motion-rotate": `${(index * 47) % 360}deg`,
                 "--skin-motion-scale": 0.7 + (index % 3) * 0.2,
@@ -742,14 +749,28 @@ function renderMotionLayers(kind: string, intensity: number) {
  * Zero-script GPU-composited dynamic skin backdrop layer:
  * 1. Controlled muted looping local video wallpaper (`SkinVideoBackdrop`)
  * 2. Pixel-locked cover-aligned scene anchor micro-effects (`sceneEffects`)
- * 3. Full-screen atmospheric motion (`snow` / `petals` / `ripples` / `particles` / `aurora` / `grid`)
+ * 3. Real-time aquarium, compositor-driven windmill sails, or full-screen atmospheric motion (`snow` / `petals` / `ripples` / `particles` / `aurora` / `grid`)
  *
  * Automatically pauses on window blur and degrades under `prefers-reduced-motion: reduce`.
  */
 export function SkinDynamicBackdrop() {
   const motion = useSkinsStore((state) => state.backgroundMotion);
   const sceneBackdrop = useSkinsStore((state) => state.sceneBackdrop);
+  const sceneSandbox = useSkinsStore((state) => state.sceneSandbox);
   const videoBackdrop = useSkinsStore((state) => state.videoBackdrop);
+  const effectiveTheme = useSkinsStore((state) => state.effectiveTheme);
+  const skinRev = useSkinsStore((state) => state.skinRev);
+  const activeSkinId = useSkinsStore(
+    (state) => state.activeDetail?.summary.id ?? state.settings.activeSkinId,
+  );
+  const runningTaskCount = useTasksStore((state) =>
+    state.tasks.reduce(
+      (count, task) =>
+        count +
+        (task.status === "running" || task.status === "starting" ? 1 : 0),
+      0,
+    ),
+  );
   const reducedMotion = usePrefersReducedMotion();
   const focused = useWindowFocused();
   const containerRef = useRef<HTMLDivElement | null>(null);
@@ -758,9 +779,20 @@ export function SkinDynamicBackdrop() {
   );
 
   const hasMotion = Boolean(motion && motion.kind !== "none");
-  const hasScene = Boolean(sceneBackdrop && sceneBackdrop.effects.length > 0);
+  const hasSceneEffects = Boolean(
+    sceneBackdrop && sceneBackdrop.effects.length > 0,
+  );
+  const hasSceneLayers = Boolean(
+    sceneBackdrop && sceneBackdrop.layers.length > 0,
+  );
+  const hasScene = hasSceneEffects || hasSceneLayers;
+  const hasSandbox = Boolean(sceneSandbox);
   const hasVideo = Boolean(videoBackdrop);
-  const containerSize = useContainerDimensions(containerRef, hasScene);
+  const hasWindmill = motion?.kind === "windmill";
+  const containerSize = useContainerDimensions(
+    containerRef,
+    hasScene || hasWindmill || hasSandbox,
+  );
 
   // Fallback natural aspect ratio probe when `sceneAspectRatio` is not declared in manifest.
   const sceneImageUrl = sceneBackdrop?.imageUrl ?? null;
@@ -790,18 +822,17 @@ export function SkinDynamicBackdrop() {
     }
   }, []);
 
-  if (!hasMotion && !hasScene && !hasVideo) return null;
+  if (!hasMotion && !hasScene && !hasVideo && !hasSandbox) return null;
 
   const intensity = clamp(motion?.intensity, 0.1, 1, 0.5);
   const speed = clamp(motion?.speed, 0.25, 2, 1);
   const paused = reducedMotion || !focused;
   const style = hasMotion
     ? ({
-        "--skin-motion-intensity": intensity,
-        "--skin-motion-opacity": Math.max(0.08, intensity * 0.52),
+        // Apply intensity once. Small details also pass through the blurred glass panels.
+        "--skin-motion-opacity": Math.sqrt(intensity),
         "--skin-motion-fast": `${Math.round(9000 / speed)}ms`,
         "--skin-motion-medium": `${Math.round(14000 / speed)}ms`,
-        "--skin-motion-slow": `${Math.round(20000 / speed)}ms`,
       } as CSSProperties)
     : undefined;
 
@@ -817,6 +848,20 @@ export function SkinDynamicBackdrop() {
           sceneBackdrop.position,
         )
       : null;
+  const sails = hasWindmill ? (
+    <WindmillSails
+      stage={computeCoverLayout(
+        containerSize.width,
+        containerSize.height,
+        effectiveAspectRatio,
+        sceneBackdrop?.fit ?? videoBackdrop?.fit ?? "cover",
+        sceneBackdrop?.position ?? videoBackdrop?.position,
+      )}
+      paused={paused}
+      reducedMotion={reducedMotion}
+      speed={speed}
+    />
+  ) : null;
 
   return (
     <div
@@ -824,6 +869,12 @@ export function SkinDynamicBackdrop() {
       className="skin-dynamic-backdrop"
       data-skin-motion={hasMotion && motion ? motion.kind : undefined}
       data-skin-scene={hasScene ? "true" : undefined}
+      data-skin-scene-layers={
+        hasSceneLayers && sceneBackdrop
+          ? String(sceneBackdrop.layers.length)
+          : undefined
+      }
+      data-skin-sandbox={hasSandbox ? "true" : undefined}
       data-skin-video={hasVideo ? "true" : undefined}
       data-paused={paused ? "true" : undefined}
       data-reduced-motion={reducedMotion ? "true" : undefined}
@@ -839,6 +890,23 @@ export function SkinDynamicBackdrop() {
           focused={focused}
           reducedMotion={reducedMotion}
           onAspectRatioDetected={handleVideoAspectRatioDetected}
+        >
+          {sails}
+        </SkinVideoBackdrop>
+      )}
+      {hasSandbox && sceneSandbox && (
+        <SkinSandboxBackdrop
+          key={`${activeSkinId}:${sceneSandbox.entry}`}
+          sandbox={sceneSandbox}
+          skinId={activeSkinId}
+          skinRev={skinRev}
+          effectiveTheme={effectiveTheme}
+          paused={paused}
+          reducedMotion={reducedMotion}
+          focused={focused}
+          runningTaskCount={runningTaskCount}
+          viewportWidth={containerSize.width}
+          viewportHeight={containerSize.height}
         />
       )}
       {hasScene && sceneBackdrop && sceneLayout && (
@@ -862,13 +930,29 @@ export function SkinDynamicBackdrop() {
               height: `${sceneLayout.height}px`,
             }}
           >
+            {sceneBackdrop.layers.length > 0 && (
+              <SceneLayersStage
+                layers={sceneBackdrop.layers}
+                stage={sceneLayout}
+                paused={paused}
+                reducedMotion={reducedMotion}
+                runningTaskCount={runningTaskCount}
+                effectiveTheme={effectiveTheme}
+              />
+            )}
             {sceneBackdrop.effects.map((effect, index) =>
               renderSceneEffectItem(effect, index, sceneLayout.width),
             )}
           </div>
         </div>
       )}
-      {hasMotion && motion && renderMotionLayers(motion.kind, intensity)}
+      {motion?.kind === "aquarium" ? (
+        <LiveBackdrop create={createAquarium} paused={paused} speed={speed} />
+      ) : hasWindmill ? (
+        !hasVideo && <div className="skin-windmill-still">{sails}</div>
+      ) : (
+        hasMotion && motion && renderMotionLayers(motion.kind, intensity)
+      )}
     </div>
   );
 }

@@ -1,0 +1,17 @@
+<svg viewBox="0 0 16 16" fill="none">
+  <style>
+    .halo { transform-origin: 8px 8px; animation: floret-halo 2.5s ease-out infinite; }
+    .floret { transform-origin: 8px 8px; animation: floret-bloom 2.5s ease-in-out infinite; }
+    @keyframes floret-halo { 0% { transform: scale(0.66); opacity: 0.72; } 85%, 100% { transform: scale(1.24); opacity: 0; } }
+    @keyframes floret-bloom { 0%, 100% { transform: scale(0.92); } 50% { transform: scale(1.08); } }
+    @media (prefers-reduced-motion: reduce) { .halo, .floret { animation: none; } }
+  </style>
+  <circle class="halo" cx="8" cy="8" r="5.3" stroke="currentColor" stroke-width="1.1" stroke-opacity="0.52"/>
+  <g class="floret" fill="currentColor">
+    <circle cx="8" cy="4.8" r="1.7"/>
+    <circle cx="8" cy="11.2" r="1.7"/>
+    <circle cx="4.8" cy="8" r="1.7"/>
+    <circle cx="11.2" cy="8" r="1.7"/>
+  </g>
+  <circle cx="8" cy="8" r="1.35" fill="currentColor" fill-opacity="0.45"/>
+</svg>

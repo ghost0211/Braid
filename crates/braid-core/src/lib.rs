@@ -1,6 +1,9 @@
 //! Public interfaces and runtime services for Braid's session coordination.
 
 pub mod approval;
+pub mod bot_context;
+pub mod bot_execution;
+pub mod bot_runner;
 pub mod cli_resume;
 pub mod compare;
 pub mod compare_verify;
@@ -17,6 +20,8 @@ mod office_preview;
 pub mod process;
 mod project_config;
 pub mod provider;
+pub mod provider_auth;
+pub mod provider_endpoints;
 pub mod question;
 pub mod registry;
 pub mod review;
@@ -32,6 +37,7 @@ mod workspace_backend;
 pub mod worktree;
 
 pub use approval::ApprovalBroker;
+pub use bot_runner::{BotRecoveryReport, BotRunner, BotRunnerConfig};
 pub use compare::CompareService;
 pub use core::BraidCore;
 pub use diff::DiffService;
@@ -45,6 +51,8 @@ pub use session::SessionManager;
 pub use workspace::WorkspaceService;
 pub use worktree::{PreparedWorktree, WorktreeService};
 
+pub mod skin_effects_css;
+pub mod skin_sandbox;
 pub mod skin_store;
 pub mod skins;
 pub mod ssh;

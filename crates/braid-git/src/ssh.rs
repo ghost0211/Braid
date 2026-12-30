@@ -251,6 +251,57 @@ impl Ssh {
         self.argv(&format!("{AGENT_PATH_SETUP}{setup}\nexec \"$@\""), &argv)
     }
 
+    /// Builds an interactive TTY SSH launch (`-tt`, without `BatchMode=yes`) for CLI flows
+    /// that need terminal prompts (such as `/login` inside an embedded PTY or system terminal).
+    pub fn interactive_agent_argv(&self, program: &str, args: &[&str], setup: &str) -> Vec<String> {
+        let mut argv = [
+            "-tt",
+            "-o",
+            "ConnectTimeout=10",
+            "-o",
+            "ServerAliveInterval=15",
+            "-o",
+            "ServerAliveCountMax=3",
+            "-o",
+            "StrictHostKeyChecking=yes",
+            "-o",
+            "ControlMaster=no",
+            "-o",
+            "ControlPath=none",
+            "-o",
+            "ClearAllForwardings=yes",
+            "-o",
+            "ForwardAgent=no",
+            "-o",
+            "ForwardX11=no",
+        ]
+        .map(str::to_owned)
+        .to_vec();
+        if let Some(port) = self.host.port {
+            argv.extend(["-p".into(), port.to_string()]);
+        }
+        if let Some(user) = &self.host.user {
+            argv.extend(["-l".into(), user.clone()]);
+        }
+        if let Some(identity) = &self.host.identity_file {
+            argv.extend(["-i".into(), identity.clone()]);
+        }
+        argv.extend(self.host.extra_ssh_args.iter().cloned());
+        argv.extend(["--".into(), self.host.host.clone()]);
+        let command = format!("{PATH_SETUP}\n{AGENT_PATH_SETUP}{setup}\nexec \"$@\"");
+        let positional = [program]
+            .into_iter()
+            .chain(args.iter().copied())
+            .map(posix_quote)
+            .collect::<Vec<_>>()
+            .join(" ");
+        argv.push(format!(
+            "exec sh -lc {} braid {positional}",
+            posix_quote(&command)
+        ));
+        argv
+    }
+
     /// Executes a bounded operation that has no stdin.
     pub async fn output(&self, script: &str, args: &[&str]) -> Result<Output, SshError> {
         self.run(self.argv(script, args), OUTPUT_TIMEOUT).await

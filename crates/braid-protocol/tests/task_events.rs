@@ -151,6 +151,7 @@ fn provider_config_and_diagnostics_round_trip() {
         }],
         enabled: true,
         disabled_models: vec!["gemini-pro-orchestrator".into(), "claude-sonnet-5-5".into()],
+        ..ProviderConfig::default()
     };
     let wire = serde_json::to_value(&custom).unwrap();
     assert_eq!(

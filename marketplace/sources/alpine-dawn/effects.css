@@ -1,0 +1,171 @@
+/* Alpine Dawn — Alpenglow peach horizon, crisp glacier-blue clarity & sunlit summit elevation */
+
+.ui-status[data-status="running"],
+.task-row-status-dot[data-kind="running"],
+.ui-status[data-status="starting"],
+.task-row-status-dot[data-kind="starting"] {
+  color: var(--status-running);
+}
+
+.ui-status[data-status="awaitingApproval"],
+.task-row-status-dot[data-kind="awaitingApproval"] {
+  color: var(--status-approval);
+}
+
+.ui-status[data-status="unread"],
+.task-row-status-dot[data-kind="unread"] {
+  color: var(--status-done);
+}
+
+.ui-status[data-status="failed"],
+.task-row-status-dot[data-kind="failed"] {
+  color: var(--status-error);
+}
+
+.ui-status[data-status="idle"] {
+  color: var(--text-tertiary);
+}
+
+.task-row-status-dot[data-custom-icon="true"] {
+  width: 13px;
+  height: 13px;
+}
+
+.ui-status[data-status="running"][data-custom-icon="true"] .skin-icon-svg,
+.task-row-status-dot[data-kind="running"][data-custom-icon="true"] .skin-icon-svg {
+  filter: drop-shadow(0 0 4px color-mix(in srgb, var(--accent) 52%, transparent));
+}
+
+.ui-status[data-status="awaitingApproval"][data-custom-icon="true"] .skin-icon-svg,
+.task-row-status-dot[data-kind="awaitingApproval"][data-custom-icon="true"] .skin-icon-svg {
+  filter: drop-shadow(0 0 5px color-mix(in srgb, var(--status-approval) 60%, transparent));
+}
+
+/* Running project row — sunlit alpenglow ridge line */
+.sidebar-project-row[data-running="true"] {
+  --skin-fx-alpenglow: color-mix(in srgb, var(--accent) 26%, transparent);
+  box-shadow:
+    inset 0 0 0 1px color-mix(in srgb, var(--accent) 34%, transparent),
+    0 0 12px color-mix(in srgb, var(--accent) 16%, transparent);
+}
+
+.sidebar-project-row[data-running="true"]::before {
+  content: "";
+  position: absolute;
+  left: 6px;
+  right: 6px;
+  top: 0;
+  height: 1.5px;
+  border-radius: 999px;
+  pointer-events: none;
+  z-index: 1;
+  background: linear-gradient(
+    90deg,
+    transparent,
+    var(--accent) 44%,
+    var(--status-running) 72%,
+    transparent
+  );
+  animation: alpine-ridge-glow 3.8s ease-in-out infinite;
+}
+
+.task-row[data-status="running"] {
+  background: linear-gradient(
+    90deg,
+    color-mix(in srgb, var(--accent) 10%, transparent),
+    color-mix(in srgb, var(--status-running) 7%, transparent) 52%,
+    transparent 82%
+  );
+}
+
+/* Composer — dawn alpenglow warm-to-ice rim inside .prompt-editor-fx */
+.prompt-editor-fx::before {
+  content: "";
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  height: 2px;
+  pointer-events: none;
+  z-index: 1;
+  background: linear-gradient(
+    90deg,
+    transparent 6%,
+    color-mix(in srgb, var(--accent) 68%, transparent) 38%,
+    color-mix(in srgb, var(--status-running) 60%, transparent) 68%,
+    transparent 94%
+  );
+  background-size: 200% 100%;
+  animation: alpine-dawn-sweep 7s ease-in-out infinite;
+}
+
+.prompt-editor:focus-within {
+  box-shadow:
+    var(--shadow-composer),
+    0 0 0 1px color-mix(in srgb, var(--accent) 46%, transparent),
+    0 0 18px color-mix(in srgb, var(--accent) 20%, transparent);
+}
+
+.prompt-send-btn {
+  transition: transform 180ms ease, box-shadow 180ms ease;
+}
+
+.prompt-send-btn:hover {
+  transform: translateY(-1px);
+  box-shadow: 0 0 12px color-mix(in srgb, var(--accent) 42%, transparent);
+}
+
+.app-rail-item[aria-current="page"],
+.app-rail-item[data-active="true"] {
+  box-shadow: 0 0 10px color-mix(in srgb, var(--accent) 30%, transparent);
+}
+
+.conv-empty-emblem,
+.new-task-emblem {
+  filter: drop-shadow(0 0 9px color-mix(in srgb, var(--accent) 34%, transparent));
+  animation: alpine-summit-lift 5.4s ease-in-out infinite;
+}
+
+@keyframes alpine-ridge-glow {
+  0%, 100% {
+    opacity: 0.48;
+    transform: scaleX(0.84);
+  }
+  50% {
+    opacity: 0.96;
+    transform: scaleX(1);
+  }
+}
+
+@keyframes alpine-dawn-sweep {
+  0%, 100% {
+    background-position: 0% 50%;
+    opacity: 0.52;
+  }
+  50% {
+    background-position: 100% 50%;
+    opacity: 0.92;
+  }
+}
+
+@keyframes alpine-summit-lift {
+  0%, 100% {
+    transform: translateY(0);
+  }
+  50% {
+    transform: translateY(-2.5px);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .sidebar-project-row[data-running="true"]::before,
+  .prompt-editor-fx::before,
+  .conv-empty-emblem,
+  .new-task-emblem {
+    animation: none;
+  }
+
+  .prompt-send-btn {
+    transition: none;
+  }
+}

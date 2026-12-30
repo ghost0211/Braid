@@ -6,6 +6,7 @@ export const en: Record<MessageKey, string> = {
   "common.saving": "Saving…",
   "common.cancel": "Cancel",
   "common.close": "Close",
+  "common.done": "Done",
   "common.back": "Back",
   "common.delete": "Delete",
   "common.deleting": "Deleting…",
@@ -588,7 +589,7 @@ export const en: Record<MessageKey, string> = {
   "settings.providers.guide.agyInstall":
     "Install the Antigravity CLI and ensure `agy` is available on PATH.",
   "settings.providers.guide.agyLogin":
-    "Run `agy` in a terminal to sign in, then click Recheck.",
+    "Run `agy login` in a terminal to sign in, then click Recheck.",
   "settings.providers.guide.codexInstall":
     "Install the OpenAI Codex CLI and ensure `codex` is available on PATH.",
   "settings.providers.guide.codexLogin":
@@ -596,7 +597,7 @@ export const en: Record<MessageKey, string> = {
   "settings.providers.guide.claudeInstall":
     "Install the Claude Code CLI and ensure `claude` is available on PATH.",
   "settings.providers.guide.claudeLogin":
-    "Run `claude login` in a terminal to sign in, then click Recheck.",
+    "Run `claude auth login` in a terminal to sign in, then click Recheck.",
   "settings.providers.guide.opencodeInstall":
     "Install the OpenCode CLI and ensure `opencode` is available on PATH.",
   "settings.providers.guide.opencodeLogin":
@@ -604,7 +605,7 @@ export const en: Record<MessageKey, string> = {
   "settings.providers.guide.piInstall":
     "Install the Pi Agent CLI (@earendil-works/pi-coding-agent) and ensure `pi` is on PATH.",
   "settings.providers.guide.piLogin":
-    "Run `pi auth` in a terminal or configure provider API key env vars, then click Recheck.",
+    "Run `pi auth login` in a terminal or configure provider API key env vars, then click Recheck.",
   "settings.providers.guide.kimiInstall":
     "Install Kimi Code CLI (@moonshot-ai/kimi-code) first, for example `npm i -g @moonshot-ai/kimi-code` in PowerShell or via winget (Git Bash is required on Windows), then make sure `kimi` is on PATH.",
   "settings.providers.guide.kimiLogin":
@@ -2082,6 +2083,13 @@ export const en: Record<MessageKey, string> = {
   "conversation.timeline.turnOf": "Turn {current} / {total}",
   "conversation.timeline.rangeTurns": "{range} · {count} turns",
   "conversation.timeline.splitTitle": "{title} · Turns {range}",
+  "conversation.timeline.clusterTitle": "{start} – {end}",
+  "conversation.timeline.clusterTurns":
+    "{title} · {groups} groups · {count} turns",
+  "conversation.timeline.clusterSummary": "{groups} groups · {count} turns",
+  "conversation.timeline.clusterRegionAria": "Groups and turns from {title}",
+  "conversation.timeline.clusterGroupsAria": "Section groups",
+  "conversation.timeline.groupCountBadge": "{count}",
   "conversation.timeline.image": "Image",
   "conversation.timeline.emptyMessage": "Empty message",
   "conversation.subagent.badge": "Subagent",
@@ -3317,6 +3325,183 @@ export const en: Record<MessageKey, string> = {
   "settings.providers.enableHostNow": "Enable Host",
   "settings.providers.dismissResult": "Dismiss connection test result",
   "settings.providers.sshDetectedNone": "No built-in Agents detected",
+  "settings.providers.auth.loginAction": "Sign In",
+  "settings.providers.auth.reloginAction": "Switch Account",
+  "settings.providers.auth.logoutAction": "Sign Out",
+  "settings.providers.auth.loginAria": "Sign in to {name}",
+  "settings.providers.auth.logoutAria": "Sign out of {name}",
+  "settings.providers.auth.loginTitle": "Sign in to {name}",
+  "settings.providers.auth.logoutTitle": "Sign out of {name}",
+  "settings.providers.auth.loginDesc":
+    "Authentication runs directly through the official CLI. Braid never reads or stores credential files.",
+  "settings.providers.auth.logoutDesc":
+    "Runs the official CLI logout command and drains idle pooled connections for this agent.",
+  "settings.providers.auth.loadingInfo": "Loading authentication options…",
+  "settings.providers.auth.startingLogin": "Starting official sign-in flow…",
+  "settings.providers.auth.unsupportedLogin":
+    "This provider does not support built-in sign-in. Authenticate via its CLI in your terminal.",
+  "settings.providers.auth.unsupportedLogout":
+    "This provider's CLI does not expose a non-interactive logout command.",
+  "settings.providers.auth.methodAria": "Sign-in method",
+  "settings.providers.auth.methodBrowser": "Browser OAuth",
+  "settings.providers.auth.methodDeviceCode": "Device Code",
+  "settings.providers.auth.methodTerminal": "Embedded Terminal",
+  "settings.providers.auth.waitingBrowser":
+    "Opened the sign-in page in your browser. Waiting for confirmation…",
+  "settings.providers.auth.openBrowser": "Open Browser Again",
+  "settings.providers.auth.copyUrl": "Copy Sign-in URL",
+  "settings.providers.auth.urlCopied": "Sign-in URL copied",
+  "settings.providers.auth.waitingDeviceCode":
+    "Open the verification page and enter the one-time code below…",
+  "settings.providers.auth.copyCode": "Copy Code",
+  "settings.providers.auth.codeCopied": "Device code copied",
+  "settings.providers.auth.openVerificationPage": "Open Verification Page",
+  "settings.providers.auth.openDetectedUrl": "Open Sign-in Link",
+  "settings.providers.auth.ptyWaiting": "Waiting for CLI output…",
+  "settings.providers.auth.openExternalTerminal": "Open in System Terminal",
+  "settings.providers.auth.openedExternalTerminal":
+    "Opened sign-in command in system terminal",
+  "settings.providers.auth.targetLabel": "Choose provider to sign in (Pi)",
+  "settings.providers.auth.logoutTargetLabel":
+    "Choose provider to sign out (Pi)",
+  "settings.providers.auth.targetPlaceholder":
+    "e.g. anthropic, openai, deepseek",
+  "settings.providers.auth.startLogin": "Start Sign-in",
+  "settings.providers.auth.loginSuccess":
+    "Signed in. Provider status and models refreshed.",
+  "settings.providers.auth.loginSuccessToast":
+    "Signed in and refreshed provider status",
+  "settings.providers.auth.loginFailed":
+    "Sign-in did not complete. Retry or use the system terminal.",
+  "settings.providers.auth.logoutWarning":
+    "Runs the official CLI logout for {name}. Finish or stop any running sessions on this agent first.",
+  "settings.providers.auth.confirmLogout": "Confirm Sign Out",
+  "settings.providers.auth.loggingOut": "Signing out…",
+  "settings.providers.auth.logoutSuccessToast": "Signed out of {name}",
+  "settings.providers.endpoints.heading":
+    "Third-Party Models / Compatible Gateways",
+  "settings.providers.endpoints.officialBadge": "Official Account",
+  "settings.providers.endpoints.activeBadge": "Gateway · {name}",
+  "settings.providers.endpoints.modeAria": "Choose model source",
+  "settings.providers.endpoints.modeOfficial": "Official Account",
+  "settings.providers.endpoints.modeThirdParty": "Third-Party Gateway",
+  "settings.providers.endpoints.claudeHint":
+    "Injects ANTHROPIC_BASE_URL and auth env vars per process without altering ~/.claude. API keys live in OS Keychain or an external env var — never in SQLite.",
+  "settings.providers.endpoints.codexHint":
+    "Applies process-level -c model_provider=... overrides without touching ~/.codex/config.toml. Codex 0.173+ requires an OpenAI Responses API (/v1/responses) gateway.",
+  "settings.providers.endpoints.listAria": "Saved third-party gateway profiles",
+  "settings.providers.endpoints.inUse": "Active",
+  "settings.providers.endpoints.credNone": "No Key",
+  "settings.providers.endpoints.credEnvUnset": "Env Var Unset",
+  "settings.providers.endpoints.credKeychainSet": "Keychain Saved",
+  "settings.providers.endpoints.credKeychainMissing": "Key Missing",
+  "settings.providers.endpoints.editAria": "Edit gateway {name}",
+  "settings.providers.endpoints.deleteAria": "Delete gateway {name}",
+  "settings.providers.endpoints.addProfile": "Add Gateway Profile",
+  "settings.providers.endpoints.editorAddTitle":
+    "New Third-Party Gateway Profile",
+  "settings.providers.endpoints.editorEditTitle": "Edit Gateway: {name}",
+  "settings.providers.endpoints.presetsLabel": "Quick Presets",
+  "settings.providers.endpoints.nameLabel": "Profile Name",
+  "settings.providers.endpoints.namePlaceholder":
+    "e.g. DeepSeek / Company Proxy",
+  "settings.providers.endpoints.baseUrlLabel": "Base URL",
+  "settings.providers.endpoints.keySourceLabel": "API Key Source",
+  "settings.providers.endpoints.keySourceKeychain": "OS Keychain (Recommended)",
+  "settings.providers.endpoints.keySourceEnvVar": "Environment Variable",
+  "settings.providers.endpoints.keySourceNone": "No Key Required",
+  "settings.providers.endpoints.remoteKeyNotice":
+    "SSH remote hosts read secrets from remote environment variables so plaintext keys are never sent via SSH arguments.",
+  "settings.providers.endpoints.apiKeyLabel": "API Key",
+  "settings.providers.endpoints.keyInputPlaceholder":
+    "Enter API key (stored only in OS Keychain)",
+  "settings.providers.endpoints.keyStoredPlaceholder":
+    "Saved securely in OS Keychain — enter a new value to replace",
+  "settings.providers.endpoints.saveKey": "Save to Keychain",
+  "settings.providers.endpoints.clearKey": "Clear Key",
+  "settings.providers.endpoints.keychainStoredNote":
+    "Secret is stored in your OS Keychain, never written to braid.db and never displayed back.",
+  "settings.providers.endpoints.keychainSecurityNote":
+    "Saving stores this API key in your OS Keychain (Windows Credential Manager / macOS Keychain / Linux Secret Service) — never in SQLite.",
+  "settings.providers.endpoints.envVarLabel": "Environment Variable Name",
+  "settings.providers.endpoints.envDetected": "Detected locally",
+  "settings.providers.endpoints.envNotDetected": "Not set locally",
+  "settings.providers.endpoints.envVarLocalNote":
+    "Reads the secret from this local environment variable at launch time.",
+  "settings.providers.endpoints.envVarRemoteNote":
+    "Expanded inside the remote SSH shell from the remote host environment (e.g. ~/.bashrc / ~/.profile).",
+  "settings.providers.endpoints.authHeaderLabel": "Auth Environment Variable",
+  "settings.providers.endpoints.disableTrafficLabel":
+    "Disable non-essential official traffic",
+  "settings.providers.endpoints.disableTrafficDesc":
+    "Sets CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1 so third-party gateways skip Anthropic telemetry/update calls.",
+  "settings.providers.endpoints.defaultModelLabel": "Default Model ID",
+  "settings.providers.endpoints.addModelLabel": "Add Selectable Model",
+  "settings.providers.endpoints.addModelPlaceholder":
+    "Enter model ID and press Enter",
+  "settings.providers.endpoints.addModelBtn": "Add",
+  "settings.providers.endpoints.setDefaultModelTitle":
+    "Click to set as default model",
+  "settings.providers.endpoints.removeModelAria": "Remove model {model}",
+  "settings.providers.endpoints.mappingToggle":
+    "Claude Alias Mapping (Sonnet / Opus / Haiku, optional)",
+  "settings.providers.endpoints.testAndFetch": "Test Connection & Fetch Models",
+  "settings.providers.endpoints.testing": "Testing…",
+  "settings.providers.endpoints.discoveredLabel":
+    "Found {count} models (click to add/remove):",
+  "settings.providers.endpoints.importModels": "Import First 12",
+  "settings.providers.endpoints.saveOnly": "Save Only",
+  "settings.providers.endpoints.saveAndActivate": "Save & Activate",
+  "settings.providers.endpoints.keyEmpty": "Enter an API key.",
+  "settings.providers.endpoints.keySaved": "API key saved to OS Keychain",
+  "settings.providers.endpoints.keyCleared": "API key removed from OS Keychain",
+  "settings.providers.endpoints.baseUrlRequired":
+    "Enter a gateway Base URL first.",
+  "settings.providers.endpoints.baseUrlInvalid":
+    "Enter a valid http:// or https:// gateway URL.",
+  "settings.providers.endpoints.envVarInvalid":
+    "Environment variable name must use letters, digits, and underscores only.",
+  "settings.providers.endpoints.switchedOfficial":
+    "Switched back to official account mode",
+  "settings.providers.endpoints.switchedEndpoint":
+    "Activated third-party gateway “{name}”",
+  "settings.providers.endpoints.savedToast": "Saved gateway profile “{name}”",
+  "settings.providers.endpoints.savedAndActivated":
+    "Saved and activated gateway “{name}”",
+  "settings.providers.endpoints.deletedToast":
+    "Deleted gateway profile “{name}”",
+  "settings.providers.endpoints.mapSonnet": "Sonnet Mapping",
+  "settings.providers.endpoints.mapOpus": "Opus Mapping",
+  "settings.providers.endpoints.mapHaiku": "Haiku Mapping",
+  "settings.providers.endpoints.preset.deepseekLabel": "DeepSeek",
+  "settings.providers.endpoints.preset.deepseekName": "DeepSeek Official",
+  "settings.providers.endpoints.preset.deepseekResponsesName":
+    "DeepSeek / Responses Gateway",
+  "settings.providers.endpoints.preset.glmLabel": "Zhipu GLM",
+  "settings.providers.endpoints.preset.glmName": "Zhipu GLM",
+  "settings.providers.endpoints.preset.kimiLabel": "Kimi",
+  "settings.providers.endpoints.preset.kimiName": "Moonshot Kimi",
+  "settings.providers.endpoints.preset.minimaxLabel": "MiniMax",
+  "settings.providers.endpoints.preset.minimaxName": "MiniMax",
+  "settings.providers.endpoints.preset.openrouterLabel": "OpenRouter",
+  "settings.providers.endpoints.preset.openrouterName": "OpenRouter",
+  "settings.providers.endpoints.preset.openrouterResponsesName":
+    "OpenRouter (Responses)",
+  "settings.providers.endpoints.preset.dashscopeLabel": "DashScope",
+  "settings.providers.endpoints.preset.dashscopeName": "Alibaba DashScope",
+  "settings.providers.endpoints.preset.siliconflowLabel": "SiliconFlow",
+  "settings.providers.endpoints.preset.siliconflowName": "SiliconFlow",
+  "settings.providers.endpoints.preset.ollamaLabel": "Local Ollama",
+  "settings.providers.endpoints.preset.ollamaName": "Local Ollama",
+  "settings.providers.endpoints.preset.lmstudioLabel": "LM Studio",
+  "settings.providers.endpoints.preset.lmstudioName": "Local LM Studio",
+  "settings.providers.endpoints.preset.customLabel": "Custom Gateway",
+  "settings.providers.endpoints.preset.customClaudeName":
+    "Custom Anthropic Gateway",
+  "settings.providers.endpoints.preset.customCodexName":
+    "Custom OpenAI-Compatible Gateway",
+  "composer.slash.loginDesc": "Sign in or switch the current agent account",
+  "composer.slash.logoutDesc": "Sign out of the current agent account",
 
   // WP-101: Embedded browser preview panel
   "preview.command.open": "Open Browser Preview",
@@ -4181,6 +4366,8 @@ export const en: Record<MessageKey, string> = {
   "skins.studio.surface.radiusControl": "Control Radius (--radius-control)",
   "skins.studio.surface.panelOpacity": "Panel Opacity",
   "skins.studio.surface.panelBlur": "Panel Backdrop Blur",
+  "skins.studio.surface.composerOpacity": "Composer Opacity",
+  "skins.studio.surface.composerBlur": "Composer Backdrop Blur",
   "skins.studio.bg.app": "Whole Window Wallpaper",
   "skins.studio.bg.sidebar": "Sidebar Wallpaper",
   "skins.studio.bg.conversation": "Conversation Wallpaper",
@@ -4241,6 +4428,11 @@ export const en: Record<MessageKey, string> = {
   "skins.studio.iconSlot.composerSend": "Composer: Send Action",
   "skins.studio.iconSlot.emptyStateEmblem": "Empty State Emblem",
   "skins.studio.iconSlot.statusRunning": "Running Status Indicator",
+  "skins.studio.iconSlot.statusIdle": "Idle Status Indicator",
+  "skins.studio.iconSlot.statusStarting": "Starting Status Indicator",
+  "skins.studio.iconSlot.statusApproval": "Approval Status Indicator",
+  "skins.studio.iconSlot.statusFailed": "Failed Status Indicator",
+  "skins.studio.iconSlot.statusUnread": "Unread Done Status Indicator",
   "skins.studio.iconSlot.navThemeToggle": "Dock: Theme Toggle",
   "skins.studio.iconSlot.navQuota": "Dock: Account Quota",
   "skins.studio.iconSlot.folderClosed": "Folder: Closed",
@@ -4276,6 +4468,22 @@ export const en: Record<MessageKey, string> = {
   "skins.studio.effects.projectRunning.border": "Illuminated border (border)",
   "skins.studio.effects.projectRunning.aurora": "Flowing aurora tint (aurora)",
   "skins.studio.effects.projectRunning.minimal": "Subtle badge only (minimal)",
+  "skins.studio.effects.composerStyleLabel": "Composer style",
+  "skins.studio.effects.composerStyle.default": "Classic card (default)",
+  "skins.studio.effects.composerStyle.glass": "Frosted glass rim (glass)",
+  "skins.studio.effects.composerStyle.pill": "Rounded capsule (pill)",
+  "skins.studio.effects.composerStyle.minimal": "Minimal borderless (minimal)",
+  "skins.studio.effects.composerStyle.bordered":
+    "Double accent border (bordered)",
+  "skins.studio.effects.composerStyle.floating": "Elevated floating (floating)",
+  "skins.studio.effects.composerEffectLabel": "Composer dynamic effect",
+  "skins.studio.effects.composerEffect.none": "None (none)",
+  "skins.studio.effects.composerEffect.glow": "Soft breathing glow (glow)",
+  "skins.studio.effects.composerEffect.borderFlow":
+    "Flowing border beam (borderFlow)",
+  "skins.studio.effects.composerEffect.shimmer": "Glass sheen sweep (shimmer)",
+  "skins.studio.effects.composerEffect.aurora": "Drifting aurora tint (aurora)",
+  "skins.studio.effects.composerEffect.pulse": "Rhythmic border pulse (pulse)",
   "skins.studio.effects.motionLabel": "Dynamic backdrop preset",
   "skins.studio.effects.motion.none": "None (none)",
   "skins.studio.effects.motion.aurora": "Flowing aurora (aurora)",
@@ -4284,11 +4492,37 @@ export const en: Record<MessageKey, string> = {
   "skins.studio.effects.motion.grid": "Neon grid (grid)",
   "skins.studio.effects.motion.ripples": "Water ripples (ripples)",
   "skins.studio.effects.motion.snow": "Snowfall (snow)",
+  "skins.studio.effects.motion.aquarium": "Live aquarium (aquarium)",
+  "skins.studio.effects.motion.windmill": "Live windmill (windmill)",
   "skins.studio.effects.motionTitle": "Dynamic Backdrop Intensity & Speed",
   "skins.studio.effects.motionHint":
     "Can layer together with static wallpapers and pauses automatically under reduced motion or on window blur.",
   "skins.studio.effects.motionIntensity": "Dynamic backdrop intensity",
   "skins.studio.effects.motionSpeed": "Dynamic backdrop speed",
+  "skins.studio.sceneLayers.title": "Declarative Scene Layers (sceneLayers)",
+  "skins.studio.sceneLayers.hint":
+    "Pure JSON + image/SVG GPU compositor layers locked to wallpaper coordinates (rotate / sway / bob / drift / orbit / pulse, clipPolygon, syncGroup, and running-session speed boost) without modifying Braid.",
+  "skins.studio.sceneLayers.uploadAsset": "Upload layer asset",
+  "skins.studio.sceneLayers.aspectRatioLabel":
+    "Source wallpaper aspect ratio (optional, e.g. 1.7778)",
+  "skins.studio.sceneLayers.label": "sceneLayers JSON array",
+  "skins.studio.sceneLayers.placeholder":
+    '[\n  {\n    "id": "sails",\n    "asset": "assets/scene/sails.png",\n    "x": 0.7835, "y": 0.3666, "width": 0.4187,\n    "motion": { "kind": "rotate", "periodMs": 20000, "runningSpeedMultiplier": 1.8 }\n  }\n]',
+  "skins.studio.sceneLayers.valid":
+    "Validated {count} declarative scene layer(s)",
+  "skins.studio.sceneSandbox.title":
+    "Zero-Privilege Sandboxed Scene (scene/index.html)",
+  "skins.studio.sceneSandbox.hint":
+    'Self-contained Canvas/WebGL procedural backdrop (<=256 KiB): executes inside an opaque sandbox="allow-scripts" iframe with zero network/DOM/Tauri access and one-way read-only state push (theme, tokens, runningCount, pointer).',
+  "skins.studio.sceneSandbox.uploadHtml": "Upload scene HTML",
+  "skins.studio.sceneSandbox.fpsCapLabel": "Frame rate cap hint (10-60 FPS)",
+  "skins.studio.sceneSandbox.pointerLabel":
+    "Forward passive normalized pointer coordinates",
+  "skins.studio.sceneSandbox.htmlLabel": "scene/index.html source",
+  "skins.studio.sceneSandbox.placeholder":
+    '<canvas id="c"></canvas>\n<script>\nwindow.BraidScene.onState((s) => { /* render with s.theme / s.runningCount / s.paused */ });\n</script>',
+  "skins.studio.sceneSandbox.valid":
+    "Sandboxed scene HTML static security check passed",
   "skins.studio.icons.formatHint":
     "Supports SVG / PNG / WebP / GIF (raster <= 8 MiB per image, SVG <= 512 KiB); GIF files must carry a valid GIF87a/GIF89a header.",
   "skins.studio.error.invalidGif":
@@ -4297,6 +4531,15 @@ export const en: Record<MessageKey, string> = {
     'File "{name}" is not a valid WebM / MP4 video (missing EBML or ftyp header).',
   "skins.studio.error.packageTooLarge":
     "The skin package exceeds the 25 MiB total size limit.",
+  "skins.badge.effectsCss": "Effects CSS",
+  "skins.badge.sceneSandbox": "Sandbox Scene",
+  "skins.studio.effectsCss.label": "Safe effects.css (auto-enabled by default)",
+  "skins.studio.effectsCss.hint":
+    "Allowlist-validated CSS (<=64 KiB) for session status animations, running project effects, and composer motion. Permits only @keyframes, safe @media, public skin hook selectors (.task-row-status-dot, .ui-status, .sidebar-project-row, .prompt-editor, etc.), and decorative/motion properties. Auto-applied on install.",
+  "skins.studio.effectsCss.placeholder":
+    '/* Example: custom running-session animation without editing Braid */\n.task-row-status-dot[data-kind="running"] > span {\n  animation: my-pulse 1.4s ease-in-out infinite;\n}\n@keyframes my-pulse {\n  0%, 100% { transform: scale(1); opacity: 0.85; }\n  50% { transform: scale(1.25); opacity: 1; }\n}',
+  "skins.studio.effectsCss.valid":
+    "Safe effects allowlist check passed (auto-enabled)",
   "skins.studio.css.label": "Controlled custom.css (optional)",
   "skins.studio.css.hint":
     'Only local url("asset://assets/...") references are permitted; @import, http(s):// external URLs, expression(), data:, and script protocols are blocked. Active rendering also requires enabling "Allow skin custom CSS" in Appearance.',
@@ -4307,6 +4550,10 @@ export const en: Record<MessageKey, string> = {
     "Forbidden @import rule detected ({detail})",
   "skins.studio.css.issue.forbiddenAtRule":
     "Forbidden CSS at-rule detected ({detail})",
+  "skins.studio.css.issue.forbiddenSelector":
+    "Forbidden or out-of-scope selector detected ({detail})",
+  "skins.studio.css.issue.forbiddenProperty":
+    "Disallowed CSS property or value detected ({detail})",
   "skins.studio.css.issue.forbiddenExternalUrl":
     "Forbidden external or non-asset:// URL detected ({detail})",
   "skins.studio.css.issue.forbiddenExpression":
@@ -4332,6 +4579,8 @@ export const en: Record<MessageKey, string> = {
     'File "{name}" has an unsupported format.',
   "skins.studio.error.cssUnsafe":
     "Resolve the static security warnings in Advanced CSS before saving.",
+  "skins.studio.error.tooManySceneLayers":
+    "Scene layer limit reached (maximum {limit} layers).",
   "skins.studio.action.cancel": "Cancel",
   "skins.studio.action.export": "Export .braid-skin",
   "skins.studio.action.saveApply": "Save & Apply",
@@ -4378,6 +4627,8 @@ export const en: Record<MessageKey, string> = {
   "skins.store.preview.paletteAria": "Color palette for {name}",
   "skins.store.preview.featuresTitle": "Effects & Capability Summary",
   "skins.store.preview.standardEffects": "Standard static skin",
+  "skins.store.preview.motionHint":
+    "This preview is static. Apply the skin to see motion. Animation pauses when the window loses focus or reduced motion is enabled.",
   "skins.store.preview.dynamicBadge": "Dynamic backdrop motion",
   "skins.store.preview.close": "Close",
   "skins.store.sources.title": "Manage Skin Sources",
@@ -4500,6 +4751,8 @@ export const en: Record<MessageKey, string> = {
   "skins.tuning.blurOff": "Off (0px)",
   "skins.tuning.panelOpacity": "Panel Opacity",
   "skins.tuning.bgScrim": "Background Scrim",
+  "skins.tuning.composerBlur": "Composer Glass Blur",
+  "skins.tuning.composerOpacity": "Composer Opacity",
   "changes.aiDraft.actionsAria": "AI draft actions",
   "changes.aiDraft.commitButton": "AI Draft Commit",
   "changes.aiDraft.prButton": "AI Draft PR",
@@ -4528,4 +4781,617 @@ export const en: Record<MessageKey, string> = {
     "Filled the PR draft. Review and create manually.",
   "changes.aiDraft.applyFailed":
     "Could not find the commit/PR form to fill. Open the dialog and try again.",
+
+  // Bots workspace (WP-157)
+  "bots.title": "My Bots",
+  "bots.workspaceAria": "Bot workspace",
+  "bots.listAria": "Bots list",
+  "bots.newBot": "New Bot",
+  "bots.editBot": "Edit Config",
+  "bots.createFromTemplate": "Create from Handoff Inspector Template",
+  "bots.searchPlaceholder": "Search bots by name, purpose, or project…",
+  "bots.searchAria": "Search bots",
+  "bots.showArchived": "Show archived",
+  "bots.hideArchived": "Hide archived",
+  "bots.toggleListAria": "Toggle bots list",
+  "bots.backToList": "Back to Bots",
+  "bots.stopAll": "Stop All Bots",
+  "bots.stopAllRunning": "Stopping all…",
+  "bots.stopAllDone":
+    "Sent stop requests to {count} active bot run(s) (ordinary tasks untouched).",
+  "bots.stopAllUnverified":
+    "Requested stop for {requested} run(s); {unverified} stop(s) remain unverified—inspect linked sessions and worktrees manually.",
+  "bots.stopAllNone": "No active bot runs to stop.",
+  "bots.emptyTitle": "No Bots Configured Yet",
+  "bots.emptyDesc":
+    "Create a Bot with a persistent role for recurring project work: keep reviewable Markdown project memory and choose direct answers or confirmed multi-agent plans per delegation.",
+  "bots.emptyFiltered": "No matching bots",
+  "bots.selectPromptTitle": "Select a Bot to Delegate",
+  "bots.selectPromptDesc":
+    "Choose an existing Bot from the list or create one bound to a Git project.",
+  "bots.hostLocal": "Local",
+  "bots.hostSsh": "SSH · {host}",
+  "bots.badge.enabled": "Enabled",
+  "bots.badge.disabled": "Disabled",
+  "bots.badge.archived": "Archived",
+  "bots.badge.workspaceMissing": "Project Missing",
+  "bots.badge.activeRun": "Active",
+  "bots.list.pendingCount": "{count} pending",
+  "bots.list.dailyQuota": "Today {used}/{limit} steps",
+  "bots.list.workersCount": "{count} worker target(s)",
+
+  "bots.tabs.aria": "Bot workspace tabs",
+  "bots.tabs.chat": "Chat",
+  "bots.tabs.runs": "Tasks",
+  "bots.tabs.memory": "Memory",
+  "bots.tabs.settings": "Settings",
+
+  "bots.runStatus.planning": "Planning",
+  "bots.runStatus.awaitingPlan": "Awaiting Plan",
+  "bots.runStatus.executing": "Executing",
+  "bots.runStatus.cancelling": "Cancelling",
+  "bots.runStatus.reconciling": "Unverified",
+  "bots.runStatus.review": "Needs Review",
+  "bots.runStatus.accepted": "Accepted",
+  "bots.runStatus.partial": "Partial",
+  "bots.runStatus.failed": "Failed",
+  "bots.runStatus.cancelled": "Cancelled",
+  "bots.runStatus.interrupted": "Interrupted",
+
+  "bots.stepStatus.reserved": "Reserved",
+  "bots.stepStatus.preparing": "Preparing",
+  "bots.stepStatus.running": "Running",
+  "bots.stepStatus.waitingApproval": "Awaiting Approval",
+  "bots.stepStatus.waitingQuestion": "Awaiting Answer",
+  "bots.stepStatus.cancelling": "Cancelling",
+  "bots.stepStatus.reconciling": "Unverified",
+  "bots.stepStatus.completed": "Completed",
+  "bots.stepStatus.incomplete": "Incomplete",
+  "bots.stepStatus.failed": "Failed",
+  "bots.stepStatus.cancelled": "Cancelled",
+  "bots.stepStatus.blocked": "Blocked",
+  "bots.stepStatus.interrupted": "Interrupted",
+
+  "bots.stopReason.endTurn": "Completed Turn",
+  "bots.stopReason.cancelled": "Cancelled",
+  "bots.stopReason.maxTokens": "Truncated (MaxTokens)",
+  "bots.stopReason.refusal": "Refusal",
+  "bots.stopReason.error": "Error",
+
+  "bots.outcome.succeeded": "Succeeded",
+  "bots.outcome.partial": "Partial",
+  "bots.outcome.failed": "Failed",
+  "bots.outcome.cancelled": "Cancelled",
+  "bots.outcome.interrupted": "Interrupted",
+
+  "bots.verification.unverified": "Unverified",
+  "bots.verification.passed": "Verified Passed",
+  "bots.verification.failed": "Verification Failed",
+  "bots.verification.unverifiedDefaultNote":
+    "No verification script ran under Braid control; model claims never mark verification passed.",
+
+  "bots.pending.planConfirm": "Confirm Plan",
+  "bots.pending.approval": "Approval Needed",
+  "bots.pending.question": "Question Pending",
+  "bots.pending.reviewAccept": "Review & Accept",
+  "bots.pending.reconcile": "Verify Stop",
+
+  "bots.usage.complete": "Complete Usage",
+  "bots.usage.partial": "Partial Usage",
+  "bots.usage.unknown": "Usage Unknown",
+  "bots.usage.tokensSummary":
+    "Total {total} tokens (in {input} · out {output})",
+  "bots.usage.stepUnknown": "Token usage not reported",
+  "bots.usage.measuredCounts": "{measured} measured, {unmeasured} unmeasured",
+
+  "bots.mode.answer": "Direct Answer",
+  "bots.mode.answerDesc":
+    "Coordinator answers directly in one managed task without splitting workers.",
+  "bots.mode.plan": "Split into Tasks",
+  "bots.mode.planDesc":
+    "Coordinator drafts a structured plan; workers launch in isolated worktrees only after your confirmation.",
+
+  "bots.avatar.bot": "Bot",
+  "bots.avatar.shield": "Shield",
+  "bots.avatar.search": "Search",
+  "bots.avatar.code": "Code",
+  "bots.avatar.wrench": "Wrench",
+  "bots.avatar.clipboardCheck": "Checklist",
+  "bots.avatar.compass": "Compass",
+  "bots.avatar.sparkles": "Sparkles",
+
+  "bots.template.handoffInspector.button": "Prefill Handoff Inspector",
+  "bots.template.handoffInspector.name": "Handoff Inspector",
+  "bots.template.handoffInspector.purpose":
+    "Audit work-package handoff docs, acceptance evidence, and test coverage to highlight missing proof.",
+  "bots.template.handoffInspector.rules":
+    "1. Never edit docs/STATUS.md; leave it for the merger.\n2. Mark checks as Unverified unless a verification script actually ran.\n3. Audit against the committed Git baseline only and list missing evidence item by item.",
+  "bots.template.handoffInspector.coordLabel": "Coordinator",
+  "bots.template.handoffInspector.reviewerLabel": "Spec Reviewer",
+  "bots.template.handoffInspector.testerLabel": "Test Auditor",
+  "bots.template.handoffInspector.appliedToast":
+    "Prefilled Handoff Inspector from currently available Git workspace and detected providers.",
+  "bots.template.handoffInspector.noGitWorkspace":
+    "No Git workspace available. Add a Git project first before creating a Bot.",
+  "bots.template.handoffInspector.noReadyProvider":
+    "No ready provider found on the selected workspace host. Probe and sign in under Settings first.",
+
+  "bots.editor.createTitle": "New Bot",
+  "bots.editor.editTitle": "Edit Bot · {name}",
+  "bots.editor.description":
+    "Each Bot binds to a single Git project and runs managed turns in isolated worktrees with Ask policy.",
+  "bots.editor.templateHint":
+    "Prefill the Handoff Inspector example dynamically from your available Git workspaces and ready providers.",
+  "bots.editor.nameLabel": "Name",
+  "bots.editor.namePlaceholder": "e.g. Handoff Inspector",
+  "bots.editor.avatarLabel": "Icon",
+  "bots.editor.workspaceLabel": "Bound Git Workspace",
+  "bots.editor.workspacePlaceholder": "Select a Git workspace",
+  "bots.editor.workspaceLockedHint":
+    "Project binding is locked after creation. Create a new Bot to switch projects (long-term memory is never carried across projects).",
+  "bots.editor.workspaceGitOnlyHint":
+    "Only initialized Git workspaces are listed. Use ordinary sessions for non-Git folders.",
+  "bots.editor.workspaceNoneGit": "No initialized Git workspaces found.",
+  "bots.editor.workspaceMissingNotice":
+    "The bound workspace is missing. You can only read history or archive this Bot.",
+  "bots.editor.purposeLabel": "Persistent Purpose",
+  "bots.editor.purposePlaceholder":
+    "Describe the recurring role this Bot handles…",
+  "bots.editor.rulesLabel": "Project Rules (Injected per Delegation)",
+  "bots.editor.rulesPlaceholder":
+    "List mandatory project constraints (never paste secrets or keys)…",
+  "bots.editor.coordinatorSection": "Coordinator Agent (Same Host as Project)",
+  "bots.editor.workersSection": "Allowed Worker Targets",
+  "bots.editor.workersEmpty":
+    "Without worker targets, only Direct Answer mode is available. Add targets to enable Split into Tasks.",
+  "bots.editor.addWorker": "Add Worker Target",
+  "bots.editor.removeWorkerAria": "Remove worker target {key}",
+  "bots.editor.targetKeyLabel": "Target Key",
+  "bots.editor.targetKeyPlaceholder": "e.g. reviewer",
+  "bots.editor.targetLabelLabel": "Display Label (optional)",
+  "bots.editor.targetLabelPlaceholder": "e.g. Spec Reviewer",
+  "bots.editor.providerLabel": "Agent (CLI)",
+  "bots.editor.providerPlaceholder": "Select ready agent",
+  "bots.editor.modelLabel": "Model (optional)",
+  "bots.editor.modelDefault": "Follow agent default",
+  "bots.editor.effortLabel": "Reasoning Effort (optional)",
+  "bots.editor.effortDefault": "Follow model default",
+  "bots.editor.noCompatibleProviders":
+    "No ready providers compatible with this workspace host.",
+  "bots.editor.limitsSection": "Scale & Daily Limits",
+  "bots.editor.maxWorkersLabel": "Max Workers per Plan (1–{max})",
+  "bots.editor.maxParallelLabel": "Max Parallel Workers (1–{max})",
+  "bots.editor.timeoutMinutesLabel": "Step Timeout (minutes, {min}–{max})",
+  "bots.editor.dailyStepsLabel": "Daily Step Cap (UTC, {min}–{max})",
+  "bots.editor.dailyTokensLabel": "Daily Token Cap (optional, blank = off)",
+  "bots.editor.dailyTokensPlaceholder": "e.g. 500000",
+  "bots.editor.dailyTokensHint":
+    "Accounted post-hoc as input + output (cached already included in input). If set and any step lacks usage data, new dispatches are blocked.",
+  "bots.editor.riskNotice":
+    "Risk notice: Worktrees isolate code edits and Ask policy varies by CLI; neither is an OS sandbox. Built-in CLI tools, network, and MCP servers run outside Bot quota accounting.",
+  "bots.editor.activeRunGuard":
+    "An active delegation is running. Only disabling is allowed until it finishes or is cancelled.",
+  "bots.editor.lifecycleSection": "Status & Lifecycle",
+  "bots.editor.enabledLabel": "Enable Bot (allow new delegations)",
+  "bots.editor.archiveButton": "Archive Bot",
+  "bots.editor.restoreButton": "Restore Bot",
+  "bots.editor.reloadProfile": "Reload Latest Config",
+  "bots.editor.bytesCount": "{used} / {max} bytes",
+  "bots.editor.savedToast": "Saved Bot configuration",
+  "bots.editor.createdToast": 'Created Bot "{name}"',
+  "bots.editor.validation.nameRequired": "Please enter a Bot name.",
+  "bots.editor.validation.purposeRequired": "Please enter a Bot purpose.",
+  "bots.editor.validation.workspaceRequired": "Please select a Git workspace.",
+  "bots.editor.validation.coordinatorRequired":
+    "Please choose a ready coordinator CLI.",
+  "bots.editor.validation.duplicateKey":
+    'Target key "{key}" is duplicated. Keys must be unique within a Bot.',
+  "bots.editor.validation.emptyWorkerKey":
+    "Every worker target needs a non-empty key.",
+  "bots.editor.validation.emptyWorkerProvider":
+    'Choose a ready CLI for worker "{key}".',
+  "bots.editor.validation.limitsInvalid":
+    "Invalid limits: maxParallel cannot exceed maxWorkers and all values must stay within bounds.",
+  "bots.editor.validation.byteLimit":
+    "One or more fields exceed their UTF-8 byte limit. Trim the text before saving.",
+
+  "bots.chat.aria": "Bot delegation chat",
+  "bots.chat.emptyTitle": "No Delegations Yet",
+  "bots.chat.emptyDesc":
+    "Enter a goal below and pick Direct Answer or Split into Tasks. Each delegation starts a fresh coordinator task; previous reports are not auto-injected.",
+  "bots.chat.composerAria": "Start a new delegation",
+  "bots.chat.modeGroupAria": "Delegation execution mode",
+  "bots.chat.goalLabel": "Delegation Goal",
+  "bots.chat.goalPlaceholder":
+    "Describe the goal to check or deliver, e.g. Audit WP-152 handoff evidence and list gaps…",
+  "bots.chat.send": "Delegate",
+  "bots.chat.sending": "Starting…",
+  "bots.chat.retrySend": "Retry with Same Request",
+  "bots.chat.retrySameRequestHint":
+    "Preserved request ID ({requestId}) and draft so retrying will not create duplicate runs.",
+  "bots.chat.recipientsLabel": "Will send to ({host}): {targets}",
+  "bots.chat.baselineNotice":
+    "Uses committed Git baseline only; excludes uncommitted edits.",
+  "bots.chat.isolationNotice":
+    "Managed first turns always use isolated worktrees and Ask approval policy (not an OS sandbox). Verify host and CLI risk before sending.",
+  "bots.chat.blockedDisabled":
+    "This Bot is disabled. Re-enable it to start new delegations.",
+  "bots.chat.blockedArchived":
+    "This Bot is archived. Restore it before starting new delegations.",
+  "bots.chat.blockedMissingWorkspace":
+    "Bound project is missing. Read history or archive only.",
+  "bots.chat.blockedActiveRun":
+    "An active delegation already occupies this Bot's slot. Wait for it to finish or cancel it first.",
+  "bots.chat.goalTooLong":
+    "Goal is {used} bytes, exceeding the {max}-byte UTF-8 limit. Shorten it before sending.",
+  "bots.chat.loadEarlier": "Load earlier delegations",
+  "bots.chat.loadingRunDetail": "Loading delegation details…",
+  "bots.chat.reopenInComposer": "Reopen in Composer",
+  "bots.chat.reopenedToast":
+    "Copied goal into the composer. Review and start a fresh delegation.",
+  "bots.chat.rawPlanTitle":
+    "Malformed Plan JSON (Raw Reply Preserved, No Auto-Retry)",
+  "bots.chat.rawPlanDesc":
+    "The coordinator output did not match the strict plan schema. Inspect the raw reply below and reopen manually if needed.",
+  "bots.chat.cancelRun": "Cancel Run",
+  "bots.chat.cancellingLabel": "Cancelling…",
+  "bots.chat.cancellingBanner":
+    "Cancellation intent recorded. Waiting for active managed turns to confirm stop.",
+  "bots.chat.reconcilingTitle": "Stop or Recovery Unverified (Slot Held)",
+  "bots.chat.reconcilingDesc":
+    "Could not verify that the process or remote session stopped. Braid will not falsely report stopped or auto-retry—inspect linked tasks and worktrees manually.",
+  "bots.reconcile.reprobeButton": "Re-check Status",
+  "bots.reconcile.reprobing": "Checking…",
+  "bots.reconcile.openSessionButton": "Open Session",
+  "bots.reconcile.noLinkedSession":
+    "No linked session available to open. Inspect worktrees and remote processes manually.",
+  "bots.reconcile.confirmStoppedButton": "Confirm Stopped & Release Slot",
+  "bots.reconcile.confirmingStopped": "Releasing slot…",
+  "bots.reconcile.reprobeStillPending":
+    "Re-check completed, but process exit is still unverified (slot remains held). Open the linked session or inspect the host before confirming stopped.",
+  "bots.reconcile.reprobeStillPendingToast":
+    "Still unverified after re-check; execution slot remains held.",
+  "bots.reconcile.planRecoveredToast":
+    "Plan recovered and awaiting your review and confirmation (execution slot remains held).",
+  "bots.reconcile.stillActiveToast":
+    "Delegation is still active; execution slot has not been released.",
+  "bots.reconcile.reprobeSettledToast":
+    "Re-check verified stop and released the execution slot.",
+  "bots.reconcile.confirmedSettledToast":
+    "Settled from persisted results and released the execution slot. You can start a new delegation now.",
+  "bots.reconcile.confirmedStoppedToast":
+    "Confirmed stopped and released the execution slot. You can start a new delegation now.",
+  "bots.reconcile.confirmDialogTitle": "Confirm Stopped & Release Slot?",
+  "bots.reconcile.confirmDialogDesc":
+    "This exits the unverified slot-holding state, preserves completed steps and evidence, and marks unverified steps as interrupted.",
+  "bots.reconcile.confirmDialogWarning":
+    "Please confirm that the remote SSH host or child process has already stopped. This action only marks the delegation as interrupted/partial inside Braid and releases the execution slot—it will NOT terminate orphan remote processes and will NOT automatically clean up isolated Git worktrees.",
+  "bots.reconcile.confirmDialogWorktreesLabel":
+    "Related isolated worktrees (not auto-cleaned; inspect manually):",
+  "bots.reconcile.confirmDialogAction": "Confirm & Release Slot",
+  "bots.chat.acceptRun": "Accept Result",
+  "bots.chat.accepting": "Accepting…",
+  "bots.chat.acceptedRecord": "Explicitly accepted by user at {time}",
+  "bots.chat.acceptHint":
+    "Accepting records your manual sign-off separately and never marks Unverified checks as passed.",
+  "bots.chat.acceptedToast": "Recorded explicit user acceptance for this run.",
+  "bots.chat.cancelledToast": "Requested cancellation for this run.",
+  "bots.chat.openOriginalSession": "Open Original Session",
+  "bots.chat.takeoverNotice":
+    "Continuing in the original session is not counted toward this Run",
+  "bots.chat.taskMissingNotice":
+    "Linked session was deleted; historical summary and records remain preserved.",
+  "bots.chat.sendToMemoryDraft": "Send Excerpt to Memory Draft",
+  "bots.chat.sentToMemoryDraftToast":
+    "Appended excerpt to Memory draft. Preview and save manually (never auto-written).",
+  "bots.chat.waitingApprovalHint":
+    "Waiting on tool approval. Respond in the original session or Approval Inbox; other workers keep running.",
+  "bots.chat.waitingQuestionHint":
+    "Waiting on questionnaire response. Answer in the original session or Inbox; other workers keep running.",
+  "bots.chat.stepCoordinator": "Coordinator",
+  "bots.chat.stepWorker": "Worker #{ordinal}",
+  "bots.chat.diffStats": "{files} file(s) +{additions} −{deletions}",
+  "bots.chat.worktreeLabel": "Worktree: {branch}",
+  "bots.chat.baseCommitLabel": "Baseline: {branch} @ {commit}",
+  "bots.chat.revisionTag": "Rev r{revision}",
+  "bots.chat.refreshRun": "Refresh Status",
+  "bots.chat.refreshAndRetry": "Refresh Config & Memory",
+  "bots.chat.retryLoadDetail": "Retry loading details",
+  "bots.chat.staleDetailErrorBanner":
+    "Failed to refresh delegation details; shown status may be outdated: {error}",
+  "bots.chat.staleDetailExhaustedBanner":
+    "Delegation status has updated, but automatic detail retries reached the limit. Retry manually.",
+  "bots.chat.detailLoadErrorBanner":
+    "Failed to refresh delegation details: {error}",
+
+  "bots.plan.title": "Plan Awaiting Confirmation",
+  "bots.plan.zeroWorkersNotice":
+    "Zero worker tasks created before confirmation. Edit or remove items below; confirming dispatches this batch once.",
+  "bots.plan.previewBaseline":
+    "Baseline commit: {branch} @ {commit} (committed baseline only; excludes uncommitted edits)",
+  "bots.plan.previewPolicy":
+    "Isolation & permissions: isolated Worktree + Ask policy per worker (not an OS sandbox)",
+  "bots.plan.previewScale":
+    "Scale: {count}/{maxWorkers} items, up to {maxParallel} parallel, {timeout} min step timeout",
+  "bots.plan.previewQuota": "Daily quota: {used}/{limit} steps used today",
+  "bots.plan.itemIndex": "Item #{index}",
+  "bots.plan.itemTitleLabel": "Title",
+  "bots.plan.itemTargetLabel": "Worker Target (whitelist only)",
+  "bots.plan.itemPromptLabel": "Item Prompt",
+  "bots.plan.deleteItemAria": "Remove plan item {title}",
+  "bots.plan.minOneItemHint":
+    "Keep at least 1 item, or click Abandon Plan to cancel.",
+  "bots.plan.diffSummary":
+    "Changes vs proposed plan: {edited} edited, {removed} removed ({current}/{original} items)",
+  "bots.plan.diffModifiedBadge": "Edited",
+  "bots.plan.diffRemovedList": "Removed items: {titles}",
+  "bots.plan.diffTargetChanged": "Target changed: {from} → {to}",
+  "bots.plan.diffUnchanged": "No edits compared to proposed plan",
+  "bots.plan.resetEdits": "Reset to Proposed",
+  "bots.plan.confirmButton": "Confirm & Dispatch ({count})",
+  "bots.plan.confirmingButton": "Dispatching…",
+  "bots.plan.abandonButton": "Abandon Plan",
+  "bots.plan.confirmedAt": "Confirmed and frozen at {time}",
+  "bots.plan.staleReloadButton": "Reload Latest Plan",
+  "bots.plan.confirmedToast": "Plan confirmed and worker tasks dispatched.",
+  "bots.plan.validationEmptyFields":
+    "All kept plan items must have non-empty titles and prompts within UTF-8 byte limits.",
+
+  "bots.runs.aria": "Bot task history",
+  "bots.runs.listAria": "Historical delegations list",
+  "bots.runs.detailAria": "Delegation details",
+  "bots.runs.filterAria": "Filter delegations by status",
+  "bots.runs.filterAll": "All",
+  "bots.runs.filterActive": "Active",
+  "bots.runs.filterReview": "Review",
+  "bots.runs.filterAccepted": "Accepted",
+  "bots.runs.filterIssues": "Issues / Partial",
+  "bots.runs.filterCancelled": "Cancelled / Interrupted",
+  "bots.runs.empty": "No delegations recorded yet",
+  "bots.runs.selectPrompt":
+    "Select a delegation to inspect its plan, steps, usage, diff stats, and acceptance record.",
+  "bots.runs.loadMore": "Load More Runs",
+  "bots.runs.stepsCount": "{done}/{total} steps completed",
+  "bots.runs.sectionMeta": "Run Metadata",
+  "bots.runs.sectionPlan": "Plan Snapshot",
+  "bots.runs.sectionSteps": "Coordinator & Worker Steps",
+  "bots.runs.sectionResult": "Execution Result & Usage",
+  "bots.runs.sectionAcceptance": "Manual Acceptance Record",
+  "bots.runs.requestIdLabel": "Request ID",
+  "bots.runs.profileRevLabel": "Profile Rev",
+  "bots.runs.memoryRevLabel": "Memory Rev",
+  "bots.runs.notAcceptedYet": "Not explicitly accepted by user yet.",
+  "bots.runs.resultOutcomeLabel": "Outcome",
+  "bots.runs.verificationLabel": "Verification",
+  "bots.runs.usageLabel": "Token Usage",
+  "bots.runs.diffLabel": "Total Diff",
+  "bots.runs.backToList": "Back to Runs",
+
+  "bots.memory.aria": "Bot long-term memory editor",
+  "bots.memory.title": "Long-Term Project Memory (MEMORY.md)",
+  "bots.memory.recipientsTitle": "Recipients & Privacy Boundary",
+  "bots.memory.recipientsDesc":
+    "These same-host CLIs will receive this memory on future delegations (host: {host}):",
+  "bots.memory.privacyBoundary":
+    "Memory is injected as background context only—it cannot grant permissions, alter hosts, or trigger auto-execution. Content is processed by the listed CLIs and may appear in session history or model provider logs.",
+  "bots.memory.clearScopeNotice":
+    "Clearing memory affects future injections only and cannot erase content already sent to CLIs or model providers.",
+  "bots.memory.projectBindingNotice":
+    'Strictly scoped to project "{workspace}". Switching projects requires a new Bot and never carries this memory across.',
+  "bots.memory.editorLabel": "Markdown memory content",
+  "bots.memory.editorPlaceholder":
+    "Document durable project lessons and rules (never paste secrets or credentials)…",
+  "bots.memory.bytesCounter": "{used} / {max} bytes (16 KiB limit)",
+  "bots.memory.overLimitWarning":
+    "Content exceeds the 16 KiB UTF-8 byte limit. Trim manually before saving (rules are never silently truncated).",
+  "bots.memory.revisionLabel": "Content Rev: {revision}",
+  "bots.memory.updatedAtLabel": "Last saved: {time}",
+  "bots.memory.neverSaved": "Not saved yet",
+  "bots.memory.unsavedBadge": "Unsaved changes",
+  "bots.memory.disabledActiveRun":
+    "Editing memory is disabled while a delegation is active.",
+  "bots.memory.disabledArchived":
+    "Restore this archived Bot before editing memory.",
+  "bots.memory.disabledMissingWorkspace":
+    "Bound project is missing; memory is read-only.",
+  "bots.memory.saveButton": "Save Memory",
+  "bots.memory.discardButton": "Discard Unsaved",
+  "bots.memory.clearButton": "Clear Memory",
+  "bots.memory.reloadButton": "Reload",
+  "bots.memory.savedToast": "Saved long-term memory",
+  "bots.memory.clearedToast":
+    "Cleared long-term memory (affects future injections only)",
+  "bots.memory.clearDialogTitle": "Clear long-term memory?",
+  "bots.memory.clearDialogDesc":
+    "This writes an empty MEMORY.md file. Clearing affects future delegations only and cannot erase content previously sent to CLIs or model services.",
+  "bots.memory.clearDialogConfirm": "Confirm Clear",
+  "bots.memory.conflictTitle":
+    "External Memory Edit Conflict (Your Draft Is Preserved)",
+  "bots.memory.conflictDesc":
+    "The memory file changed while you were editing. Your draft is preserved; regular save and clear are disabled until you load the latest version and choose how to resolve the conflict.",
+  "bots.memory.conflictDescReady":
+    "The latest version from disk is shown below while your draft remains preserved. Regular save and clear stay disabled until you replace your draft with the latest version or explicitly save your draft over it.",
+  "bots.memory.conflictReloadKeepDraft": "Load Latest (Keep My Draft)",
+  "bots.memory.conflictServerHeading":
+    "Latest saved content on disk (rev {revision})",
+  "bots.memory.conflictUseServer": "Replace Draft with Latest",
+  "bots.memory.conflictKeepDraft": "Save My Draft Over Latest",
+  "bots.memory.secretWarningTitle": "Security Guard: Suspected Secret Detected",
+  "bots.memory.secretWarningDesc":
+    "Suspected API keys, tokens, or private keys were detected and blocked from saving. Remove sensitive values and try again.",
+  "bots.memory.draftFromResultNotice":
+    "Excerpt appended to draft from a run result. Review and click Save Memory manually (never auto-saved).",
+  "bots.memory.externalUpdateNotice":
+    "MEMORY.md was updated on disk. Reload to view the latest content.",
+  "bots.memory.loadFailedNotice":
+    "Long-term memory has not loaded yet. Editing and saving are disabled until MEMORY.md loads—please retry.",
+  "bots.memory.retryLoadButton": "Retry Loading Memory",
+
+  "bots.settings.aria": "Bot settings",
+  "bots.settings.projectCard": "Bound Project & Host",
+  "bots.settings.identityCard": "Identity & Rules",
+  "bots.settings.targetsCard": "Coordinator & Worker Whitelist",
+  "bots.settings.limitsCard": "Limits & Today's Quota",
+  "bots.settings.riskCard": "Permissions & Isolation Boundary",
+  "bots.settings.lifecycleCard": "Status & Lifecycle",
+  "bots.settings.workspaceIdLabel": "Workspace ID",
+  "bots.settings.hostLabel": "Execution Host",
+  "bots.settings.immutableNotice":
+    "Project binding cannot change after creation. Create a new Bot to switch projects without carrying memory.",
+  "bots.settings.missingWorkspaceBanner":
+    "The bound workspace was removed or is missing. This Bot is restricted to read-only history and archiving.",
+  "bots.settings.coordinatorRole": "Coordinator",
+  "bots.settings.workerRole": "Worker · {key}",
+  "bots.settings.noWorkersConfigured": "No worker targets whitelisted",
+  "bots.settings.dailyStepsUsed": "Today's steps: {used} / {limit}",
+  "bots.settings.dailyTokensUsed": "Today's tokens: {used} / {limit}",
+  "bots.settings.dailyTokensUnlimited": "Today's tokens: {used} (unlimited)",
+  "bots.settings.quotaResetsAt": "Resets at (UTC): {time}",
+  "bots.settings.editButton": "Edit Configuration",
+  "bots.settings.disableButton": "Disable Bot",
+  "bots.settings.enableButton": "Re-enable Bot",
+  "bots.settings.archiveButton": "Archive Bot",
+  "bots.settings.restoreButton": "Restore Bot",
+  "bots.settings.archiveDialogTitle": 'Archive Bot "{name}"?',
+  "bots.settings.archiveDialogDesc":
+    "Archiving hides this Bot from the default list and prevents new runs while preserving history and memory. You can restore it anytime.",
+  "bots.settings.archiveDialogConfirm": "Confirm Archive",
+  "bots.settings.disabledToast": "Bot disabled",
+  "bots.settings.enabledToast": "Bot enabled",
+  "bots.settings.archivedToast": "Bot archived",
+  "bots.settings.restoredToast": "Bot restored",
+  "bots.settings.editBlockedActive":
+    "Configuration edits are blocked during an active run; you may still disable the Bot.",
+  "bots.settings.archiveBlockedActive":
+    "Archiving is blocked while a run is active. Cancel or wait for it to settle first.",
+
+  "bots.reason.revisionMismatch":
+    "Version conflict: configuration or run changed elsewhere. Refresh and retry.",
+  "bots.reason.idempotencyConflict":
+    "Request ID conflicted with different content. Request key reset—please submit again.",
+  "bots.reason.botDisabled": "Bot is disabled; new dispatches are blocked.",
+  "bots.reason.botArchived": "Bot is archived. Restore it first.",
+  "bots.reason.activeRunExists": "An active delegation is already running.",
+  "bots.reason.invalidStateTransition":
+    "Action is not valid in the current state.",
+  "bots.reason.workspaceMissing":
+    "Bound workspace is missing. Only history reading and archiving are allowed.",
+  "bots.reason.workspaceNotGit":
+    "Only initialized Git workspaces are supported.",
+  "bots.reason.workspaceHostMismatch":
+    "Workspace host no longer matches the Bot host.",
+  "bots.reason.workspaceImmutable":
+    "Bound project cannot be changed after creation.",
+  "bots.reason.workspaceNoCommit":
+    "Git repository has no commits to pin as a baseline.",
+  "bots.reason.targetNotFound": "Target configuration not found.",
+  "bots.reason.targetUnavailable":
+    "Selected agent CLI is unavailable or not ready.",
+  "bots.reason.targetHostMismatch":
+    "Target agent host does not match the bound project host.",
+  "bots.reason.duplicateTargetKey": "Duplicate target key.",
+  "bots.reason.isolationViolation":
+    "Could not satisfy isolated worktree/policy constraints.",
+  "bots.reason.worktreePrepareFailed": "Failed to prepare isolated worktree.",
+  "bots.reason.validationFailed":
+    "Validation failed. Check required fields and bounds.",
+  "bots.reason.byteLimitExceeded": "Content exceeds UTF-8 byte limit.",
+  "bots.reason.secretDetected":
+    "Suspected secret or credential detected and blocked.",
+  "bots.reason.invalidMemoryPath": "Memory path failed safety validation.",
+  "bots.reason.memoryDecodeFailed":
+    "Memory file could not be decoded as valid UTF-8.",
+  "bots.reason.memoryConflict":
+    "Memory was modified externally. Reload before saving.",
+  "bots.reason.planParseFailed":
+    "Coordinator plan JSON was malformed or contained unknown fields.",
+  "bots.reason.planEmpty":
+    "At least 1 plan item is required; use Abandon Plan to cancel.",
+  "bots.reason.planDuplicateItemId": "Duplicate plan item ID.",
+  "bots.reason.planUnknownItemId":
+    "Unknown plan item ID not in the proposed plan.",
+  "bots.reason.planUnauthorizedTarget":
+    "Target is outside the allowed worker whitelist.",
+  "bots.reason.planLimitExceeded":
+    "Plan item count exceeds the maxWorkers limit.",
+  "bots.reason.dailyStepLimitReached": "Daily UTC step quota reached.",
+  "bots.reason.dailyTokenLimitReached": "Daily token threshold reached.",
+  "bots.reason.tokenUsageIncomplete":
+    "Token usage is incomplete for today while a daily token cap is active.",
+  "bots.reason.userCancelled": "Cancelled by user.",
+  "bots.reason.botDisabledCancelled": "Cancelled because the Bot was disabled.",
+  "bots.reason.stepTimedOut": "Step timed out.",
+  "bots.reason.turnMaxTokens":
+    "Output truncated at MaxTokens; recorded as incomplete.",
+  "bots.reason.turnRefusal": "Model refused the request; not marked succeeded.",
+  "bots.reason.turnError": "Agent execution error.",
+  "bots.reason.emptyResponse": "No usable reply or artifact returned.",
+  "bots.reason.taskDeleted": "Linked Braid session was deleted.",
+  "bots.reason.taskTakenOver":
+    "Linked Braid session was taken over interactively.",
+  "bots.reason.reconciliationPending": "Status reconciliation pending.",
+  "bots.reason.interruptedOnRestart":
+    "Interrupted during app restart without a complete result.",
+  "bots.reason.stopUnverified":
+    "Stop signal sent, but process exit is not yet verified.",
+  "bots.reason.timeout":
+    "Request timed out. Your draft and request ID are preserved for safe retry.",
+
+  // Bot shell navigation, sidebar entry, return banner & unified inbox (WP-160)
+  "nav.bots": "My Bots",
+  "nav.botsRunning": "My Bots · {count} running",
+  "nav.botsPending": "My Bots · {count} pending",
+  "shell.collapseBotsSidebar": "Collapse Bots sidebar",
+  "command.botsOpen": "Open My Bots",
+  "command.botsNew": "New Bot",
+  "command.botsStopAll": "Stop All Bots",
+
+  "botShell.sidebar.sectionAria": "My Bots",
+  "botShell.sidebar.toggleAria": "Toggle My Bots ({count})",
+  "botShell.sidebar.openAll": "Open Bots workspace",
+  "botShell.sidebar.viewAllCount": "View all {count} Bots",
+  "botShell.sidebar.emptyAction": "No bots yet · Create",
+  "botShell.sidebar.runningBadge": "{count} bot(s) running",
+  "botShell.sidebar.pendingBadge": "{count} bot item(s) pending",
+  "botShell.sidebar.loadFailed": "Failed to load Bots",
+
+  "botShell.return.bannerAria": "Return to originating Bot Run",
+  "botShell.return.fromBot": 'From Bot "{botName}" delegation',
+  "botShell.return.viewDiff": "View Diff",
+  "botShell.return.backToRun": "Back to Bot Run",
+  "botShell.missingTask.toast":
+    "Original session was deleted or is unavailable; historical Bot Run summary and records remain preserved.",
+  "botShell.missingTask.bannerTitle":
+    "Linked original session is no longer available ({taskId})",
+  "botShell.missingTask.bannerDesc":
+    "The original task was deleted or could not be loaded. This run's summary, usage, and records remain preserved.",
+  "botShell.missingTask.deletedReturned":
+    "The linked Bot session was deleted; returned safely to the originating Bot Run.",
+  "botShell.missingTask.dismiss": "Dismiss",
+
+  "botShell.stopAll.aria": "Stop all active Bot runs",
+  "botShell.stopAll.scopeNote":
+    "Cancels active Bot-managed turns only; ordinary project and scratch chats are unaffected",
+  "botShell.stopAll.reportSummary":
+    "Requested stop for {requested}, {unverified} unverified",
+
+  "attention.kind.botPlanConfirm": "Confirm Plan",
+  "attention.kind.botReviewAccept": "Review & Accept",
+  "attention.kind.botReconcile": "Verify Stop",
+  "attention.bot.planConfirmTitle": "Plan awaiting confirmation: {goal}",
+  "attention.bot.planConfirmFallback":
+    "Execution plan awaiting confirmation (0 workers before confirm)",
+  "attention.bot.reviewAcceptTitle": "Run ready for acceptance: {goal}",
+  "attention.bot.reviewAcceptFallback":
+    "Delegation finished; review results before accepting",
+  "attention.bot.reconcileTitle": "Status needs verification: {goal}",
+  "attention.bot.reconcileFallback":
+    "Stop or recovery is unverified; inspect linked sessions and worktrees manually",
+  "attention.bot.openPlanAction": "Review Plan",
+  "attention.bot.openReviewAction": "Review & Accept",
+  "attention.bot.openReconcileAction": "Inspect Status",
+  "attention.bot.planShortcutGuardNote":
+    "Review and confirm manually in workspace (unaffected by Y/A/N approval shortcuts)",
+  "attention.bot.originBadge": "Bot · {name}",
+  "attention.bot.openRunLink": "Open Bot Run",
 };

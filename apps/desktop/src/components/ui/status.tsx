@@ -1,4 +1,4 @@
-import type { ProviderId, TaskStatus } from "@braid/protocol-ts";
+import type { ProviderId, SkinIconSlot, TaskStatus } from "@braid/protocol-ts";
 import {
   Circle,
   CircleDashed,
@@ -47,6 +47,17 @@ const statusGlyphs = {
   disconnected: CircleDashed,
 };
 
+const statusSkinIconSlots: Partial<
+  Record<TaskStatus | "unread", SkinIconSlot>
+> = {
+  running: "statusRunning",
+  idle: "statusIdle",
+  starting: "statusStarting",
+  awaitingApproval: "statusApproval",
+  failed: "statusFailed",
+  unread: "statusUnread",
+};
+
 /** Shows the protocol status, with an unread marker for an idle completed task. */
 export function StatusIcon({
   status,
@@ -56,14 +67,16 @@ export function StatusIcon({
   unread?: boolean;
 }) {
   const tr = useT();
-  const customRunningIcon = useSkinsStore(
-    (state) => state.iconAssets.statusRunning,
+  const kind = status === "idle" && unread ? "unread" : status;
+  const customSlot = statusSkinIconSlots[kind];
+  const customIcon = useSkinsStore((state) =>
+    customSlot ? state.iconAssets[customSlot] : undefined,
   );
   const runningEffect = useSkinsStore((state) => state.runningEffect);
-  const kind = status === "idle" && unread ? "unread" : status;
   const Glyph =
     kind === "running" || kind === "unread" ? null : statusGlyphs[kind];
-  const showCustomRunning = kind === "running" && Boolean(customRunningIcon);
+  const showCustomIcon = Boolean(customSlot && customIcon);
+  const showCustomRunning = kind === "running" && showCustomIcon;
   return (
     <span
       role="img"
@@ -75,10 +88,11 @@ export function StatusIcon({
       className="ui-status"
       data-status={kind}
       data-running-effect={kind === "running" ? runningEffect : undefined}
+      data-custom-icon={showCustomIcon ? "true" : undefined}
       data-running-custom={showCustomRunning ? "true" : undefined}
     >
-      {showCustomRunning ? (
-        <SkinIcon slot="statusRunning" size={13} />
+      {showCustomIcon && customSlot ? (
+        <SkinIcon slot={customSlot} size={13} />
       ) : Glyph ? (
         <Glyph size={kind === "idle" ? 11 : 13} aria-hidden="true" />
       ) : (

@@ -3,7 +3,7 @@
   "id": "mecha-hangar",
   "name": "Mecha Hangar",
   "author": "Iron Frame",
-  "version": "2.0.0",
+  "version": "2.1.0",
   "description": "Industrial mecha hangar with HUD grid overlays, hazard amber accents, and angular cockpit surfaces.",
   "tags": [
     "dark",
@@ -91,8 +91,15 @@
     "appLogo": "assets/icons/mecha-crest.svg",
     "navWorkflows": "assets/icons/mecha-reticle.svg",
     "composerSend": "assets/icons/mecha-send.svg",
-    "emptyStateEmblem": "assets/icons/mecha-hazard.svg"
+    "emptyStateEmblem": "assets/icons/mecha-hazard.svg",
+    "statusRunning": "assets/icons/status-running.svg",
+    "statusStarting": "assets/icons/status-starting.svg",
+    "statusApproval": "assets/icons/status-approval.svg",
+    "statusUnread": "assets/icons/status-unread.svg",
+    "statusIdle": "assets/icons/status-idle.svg",
+    "statusFailed": "assets/icons/status-failed.svg"
   },
   "iconStrokeWidth": 2,
-  "customCssPath": null
+  "customCssPath": null,
+  "effectsCssPath": "effects.css"
 }

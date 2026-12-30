@@ -1,0 +1,273 @@
+/* Coral Aquarium — Layer 1 safe auto-applied motion & glow effects (v3.0.0) */
+
+/* 1. Status indicators: semantic reef tinting + gentle swimming / bioluminescent glow */
+.task-row-status-dot[data-kind="running"],
+.ui-status[data-status="running"] {
+  --skin-fx-reef-glow: color-mix(in srgb, var(--status-running) 58%, transparent);
+  color: var(--status-running);
+}
+
+.task-row-status-dot[data-kind="starting"],
+.ui-status[data-status="starting"] {
+  --skin-fx-reef-glow: color-mix(in srgb, var(--status-running) 45%, transparent);
+  color: var(--status-running);
+}
+
+.task-row-status-dot[data-kind="awaitingApproval"],
+.ui-status[data-status="awaitingApproval"] {
+  --skin-fx-reef-glow: color-mix(in srgb, var(--status-approval) 55%, transparent);
+  color: var(--status-approval);
+}
+
+.task-row-status-dot[data-kind="unread"],
+.ui-status[data-status="unread"] {
+  --skin-fx-reef-glow: color-mix(in srgb, var(--status-done) 50%, transparent);
+  color: var(--status-done);
+}
+
+.task-row-status-dot[data-kind="failed"],
+.ui-status[data-status="failed"] {
+  --skin-fx-reef-glow: color-mix(in srgb, var(--status-error) 52%, transparent);
+  color: var(--status-error);
+}
+
+.ui-status[data-status="idle"] {
+  color: var(--text-tertiary);
+}
+
+.task-row-status-dot[data-kind="running"] .skin-icon-svg,
+.ui-status[data-status="running"] .skin-icon-svg {
+  filter: drop-shadow(0 0 4px var(--skin-fx-reef-glow));
+  animation: coral-status-swim 2200ms ease-in-out infinite;
+  will-change: transform;
+}
+
+.task-row-status-dot[data-kind="starting"] .skin-icon-svg,
+.ui-status[data-status="starting"] .skin-icon-svg {
+  filter: drop-shadow(0 0 3px var(--skin-fx-reef-glow));
+}
+
+.task-row-status-dot[data-kind="awaitingApproval"] .skin-icon-svg,
+.ui-status[data-status="awaitingApproval"] .skin-icon-svg {
+  filter: drop-shadow(0 0 4px var(--skin-fx-reef-glow));
+  animation: coral-lantern-pulse 2100ms ease-in-out infinite;
+}
+
+.task-row-status-dot[data-kind="unread"] .skin-icon-svg,
+.ui-status[data-status="unread"] .skin-icon-svg {
+  filter: drop-shadow(0 0 3px var(--skin-fx-reef-glow));
+}
+
+.task-row-status-dot[data-kind="failed"] .skin-icon-svg,
+.ui-status[data-status="failed"] .skin-icon-svg {
+  filter: drop-shadow(0 0 3px var(--skin-fx-reef-glow));
+}
+
+/* 2. Sidebar running project rows: gentle reef current shimmer + bioluminescent tide edge */
+.sidebar-project-row[data-running="true"],
+.sidebar-scratch-header[data-running="true"] {
+  position: relative;
+  overflow: hidden;
+  box-shadow:
+    inset 2px 0 0 color-mix(in srgb, var(--status-running) 72%, transparent),
+    inset 0 0 14px color-mix(in srgb, var(--accent) 10%, transparent);
+}
+
+.sidebar-project-row[data-running="true"]::before,
+.sidebar-scratch-header[data-running="true"]::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(
+    102deg,
+    transparent 0%,
+    color-mix(in srgb, var(--accent) 7%, transparent) 30%,
+    color-mix(in srgb, var(--status-running) 18%, transparent) 50%,
+    color-mix(in srgb, var(--status-done) 9%, transparent) 70%,
+    transparent 100%
+  );
+  transform: translate3d(-115%, 0, 0);
+  animation: coral-current-sweep 3800ms ease-in-out infinite;
+  pointer-events: none;
+  z-index: 0;
+  will-change: transform;
+}
+
+.sidebar-running-badge {
+  box-shadow: 0 0 10px color-mix(in srgb, var(--status-running) 30%, transparent);
+  animation: coral-badge-glow 2800ms ease-in-out infinite;
+}
+
+/* 3. Composer frosted glass surface: drifting underwater caustic light pools */
+.prompt-editor-fx::before {
+  content: "";
+  position: absolute;
+  inset: -30% -18%;
+  background:
+    radial-gradient(
+      46% 68% at 20% 24%,
+      color-mix(in srgb, var(--accent) 18%, transparent),
+      transparent 70%
+    ),
+    radial-gradient(
+      42% 62% at 80% 74%,
+      color-mix(in srgb, var(--status-done) 14%, transparent),
+      transparent 72%
+    ),
+    radial-gradient(
+      36% 54% at 54% 12%,
+      color-mix(in srgb, var(--status-approval) 10%, transparent),
+      transparent 70%
+    );
+  opacity: 0.62;
+  animation: coral-caustic-drift 9200ms ease-in-out infinite alternate;
+  pointer-events: none;
+  z-index: 0;
+  will-change: transform, opacity;
+}
+
+.prompt-editor-fx::after {
+  content: "";
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  height: 2px;
+  background: linear-gradient(
+    90deg,
+    transparent 0%,
+    color-mix(in srgb, var(--accent) 52%, transparent) 45%,
+    color-mix(in srgb, var(--status-done) 36%, transparent) 62%,
+    transparent 100%
+  );
+  opacity: 0.55;
+  transform: translate3d(-65%, 0, 0);
+  animation: coral-rim-ripple 6400ms ease-in-out infinite;
+  pointer-events: none;
+  z-index: 1;
+  will-change: transform, opacity;
+}
+
+.prompt-editor:focus-within .prompt-editor-fx::before {
+  opacity: 0.9;
+  animation-duration: 5800ms;
+}
+
+.prompt-send-btn {
+  transition:
+    transform 180ms ease-out,
+    box-shadow 220ms ease-out;
+}
+
+.prompt-send-btn:hover {
+  transform: translateY(-1px);
+  box-shadow: 0 4px 14px color-mix(in srgb, var(--bg-send) 44%, transparent);
+}
+
+.app-rail-logo .skin-icon-svg {
+  transition: transform 260ms ease-out;
+}
+
+.app-rail-logo:hover .skin-icon-svg {
+  transform: translateY(-1px) rotate(-6deg);
+}
+
+/* 4. Keyframes */
+@keyframes coral-status-swim {
+  0%,
+  100% {
+    transform: translate3d(-0.6px, 0.5px, 0) rotate(3deg);
+  }
+  50% {
+    transform: translate3d(0.8px, -0.6px, 0) rotate(-4deg);
+  }
+}
+
+@keyframes coral-lantern-pulse {
+  0%,
+  100% {
+    opacity: 0.86;
+    transform: scale(0.97);
+  }
+  50% {
+    opacity: 1;
+    transform: scale(1.06);
+  }
+}
+
+@keyframes coral-current-sweep {
+  0%,
+  22% {
+    transform: translate3d(-115%, 0, 0);
+  }
+  100% {
+    transform: translate3d(120%, 0, 0);
+  }
+}
+
+@keyframes coral-badge-glow {
+  0%,
+  100% {
+    box-shadow: 0 0 6px color-mix(in srgb, var(--status-running) 22%, transparent);
+  }
+  50% {
+    box-shadow: 0 0 13px color-mix(in srgb, var(--status-running) 46%, transparent);
+  }
+}
+
+@keyframes coral-caustic-drift {
+  0% {
+    transform: translate3d(-5%, 2%, 0) scale(1);
+    opacity: 0.52;
+  }
+  100% {
+    transform: translate3d(5%, -3%, 0) scale(1.05);
+    opacity: 0.78;
+  }
+}
+
+@keyframes coral-rim-ripple {
+  0%,
+  35% {
+    transform: translate3d(-75%, 0, 0);
+    opacity: 0.25;
+  }
+  65% {
+    opacity: 0.72;
+  }
+  100% {
+    transform: translate3d(85%, 0, 0);
+    opacity: 0.2;
+  }
+}
+
+/* 5. Accessibility: strictly honor prefers-reduced-motion */
+@media (prefers-reduced-motion: reduce) {
+  .task-row-status-dot[data-kind="running"] .skin-icon-svg,
+  .ui-status[data-status="running"] .skin-icon-svg,
+  .task-row-status-dot[data-kind="awaitingApproval"] .skin-icon-svg,
+  .ui-status[data-status="awaitingApproval"] .skin-icon-svg,
+  .sidebar-project-row[data-running="true"]::before,
+  .sidebar-scratch-header[data-running="true"]::before,
+  .sidebar-running-badge,
+  .prompt-editor-fx::before,
+  .prompt-editor-fx::after {
+    animation: none;
+  }
+
+  .sidebar-project-row[data-running="true"]::before,
+  .sidebar-scratch-header[data-running="true"]::before,
+  .prompt-editor-fx::after {
+    opacity: 0;
+  }
+
+  .prompt-editor-fx::before {
+    transform: none;
+    opacity: 0.45;
+  }
+
+  .prompt-send-btn,
+  .app-rail-logo .skin-icon-svg {
+    transition: none;
+  }
+}

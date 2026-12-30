@@ -1,0 +1,760 @@
+<!doctype html>
+<html>
+<head>
+<style>
+html,body{margin:0;padding:0;width:100%;height:100%;overflow:hidden;background:transparent;}
+#aquarium{display:block;width:100%;height:100%;background:transparent;}
+</style>
+</head>
+<body>
+<canvas id="aquarium"></canvas>
+<script>
+(() => {
+  "use strict";
+  const { sin, cos, PI, abs, hypot, min, max, round, exp, sqrt, floor, sign, atan2 } = Math;
+  const TAU = 2 * PI;
+  const H = 900;
+  const canvas = document.getElementById("aquarium");
+  const ctx = canvas && canvas.getContext("2d");
+  if (!canvas || !ctx) return;
+
+  const rand = (lo, hi) => lo + (hi - lo) * Math.random();
+  const clampSym = (n, limit) => max(-limit, min(n, limit));
+  const clamp = (n, lo, hi) => max(lo, min(hi, n));
+
+  const BASE = {
+    ink: "#061739", ocean: "#124579", deep: "#08688f", cyan: "#39e3fb", ice: "#baffff",
+    pearl: "#fffde3", white: "#ffffff", sun: "#ffcb24", amber: "#ff9019", coral: "#ff5965",
+    rose: "#bd2946", violet: "#a58aff", orchid: "#fd91ef", mint: "#82ffcf", jade: "#10ac91",
+    pine: "#114f60", sand: "#ffe993", blue: "#5ca8ff", olive: "#9aa260", kelp: "#407869",
+    ochre: "#d6a256", shell: "#825630",
+  };
+
+  function parseRgb(raw) {
+    if (typeof raw !== "string") return null;
+    const s = raw.trim();
+    let m = /^#([0-9a-f]{3}|[0-9a-f]{4}|[0-9a-f]{6}|[0-9a-f]{8})$/i.exec(s);
+    if (m) {
+      const h = m[1];
+      return h.length <= 4
+        ? [parseInt(h[0] + h[0], 16), parseInt(h[1] + h[1], 16), parseInt(h[2] + h[2], 16)]
+        : [parseInt(h.slice(0, 2), 16), parseInt(h.slice(2, 4), 16), parseInt(h.slice(4, 6), 16)];
+    }
+    m = /^rgba?\(\s*([\d.]+)\s*[,\s]\s*([\d.]+)\s*[,\s]\s*([\d.]+)/i.exec(s);
+    return m ? [clamp(round(+m[1]), 0, 255), clamp(round(+m[2]), 0, 255), clamp(round(+m[3]), 0, 255)] : null;
+  }
+
+  const toHex = (r, g, b) =>
+    "#" + [r, g, b].map((v) => clamp(round(v), 0, 255).toString(16).padStart(2, "0")).join("");
+
+  function mixHex(baseHex, tintRaw, ratio) {
+    const a = parseRgb(baseHex), b = parseRgb(tintRaw);
+    if (!a || !b || ratio <= 0) return baseHex;
+    const k = clamp(ratio, 0, 1);
+    return toHex(a[0] + (b[0] - a[0]) * k, a[1] + (b[1] - a[1]) * k, a[2] + (b[2] - a[2]) * k);
+  }
+
+  function liftGlow(rawHex, minLuma) {
+    const rgb = parseRgb(rawHex);
+    if (!rgb) return null;
+    const luma = (0.2126 * rgb[0] + 0.7152 * rgb[1] + 0.0722 * rgb[2]) / 255;
+    if (luma >= minLuma) return toHex(rgb[0], rgb[1], rgb[2]);
+    const k = clamp((minLuma - luma) / max(0.01, 1 - luma), 0, 0.78);
+    return toHex(rgb[0] + (255 - rgb[0]) * k, rgb[1] + (255 - rgb[1]) * k, rgb[2] + (255 - rgb[2]) * k);
+  }
+
+  function hexInt(hex) {
+    const rgb = parseRgb(hex);
+    return rgb ? (rgb[0] << 16) | (rgb[1] << 8) | rgb[2] : 0x39e3fb;
+  }
+
+  const pal = { ...BASE, oceanInt: hexInt(BASE.ocean), cyanInt: hexInt(BASE.cyan), iceInt: hexInt(BASE.ice), lightTheme: false };
+
+  function applyThemePalette(theme, tokens) {
+    const isLight = theme === "light";
+    const t = tokens && typeof tokens === "object" ? tokens : {};
+    const accentGlow = liftGlow(t.accent || t.statusRunning, isLight ? 0.62 : 0.45);
+    const runGlow = liftGlow(t.statusRunning || t.accent, isLight ? 0.62 : 0.45);
+    const doneGlow = liftGlow(t.statusDone, isLight ? 0.62 : 0.48);
+    const warmGlow = liftGlow(t.statusApproval, isLight ? 0.68 : 0.55);
+    Object.assign(pal, BASE);
+    if (accentGlow) {
+      pal.cyan = mixHex(BASE.cyan, accentGlow, isLight ? 0.18 : 0.28);
+      pal.ice = mixHex(BASE.ice, accentGlow, isLight ? 0.14 : 0.18);
+    }
+    if (runGlow) pal.blue = mixHex(BASE.blue, runGlow, 0.22);
+    if (doneGlow) {
+      pal.mint = mixHex(BASE.mint, doneGlow, 0.22);
+      pal.jade = mixHex(BASE.jade, doneGlow, 0.18);
+    }
+    if (warmGlow) {
+      pal.sun = mixHex(BASE.sun, warmGlow, 0.18);
+      pal.sand = mixHex(BASE.sand, warmGlow, 0.14);
+    }
+    if (isLight && t.accent) {
+      pal.deep = mixHex(BASE.deep, t.accent, 0.18);
+      pal.ocean = mixHex(BASE.ocean, t.accent, 0.12);
+    }
+    pal.oceanInt = hexInt(pal.ocean);
+    pal.cyanInt = hexInt(pal.cyan);
+    pal.iceInt = hexInt(pal.ice);
+    pal.lightTheme = isLight;
+  }
+
+  const silhouettes = new Map();
+  const outline = (s) => {
+    let shape = silhouettes.get(s);
+    if (!shape) {
+      shape = new Path2D(s);
+      silhouettes.set(s, shape);
+    }
+    return shape;
+  };
+
+  function paintPath(s, fillCol, strokeCol, w = 1) {
+    const p = typeof s === "string" ? new Path2D(s) : s;
+    if (fillCol) { ctx.fillStyle = fillCol; ctx.fill(p); }
+    if (strokeCol) { ctx.strokeStyle = strokeCol; ctx.lineWidth = w; ctx.stroke(p); }
+  }
+
+  function grad(x, y, xx, yy, ...cols) {
+    const g = ctx.createLinearGradient(x, y, xx, yy);
+    for (let i = 0; i < cols.length; i++) g.addColorStop(cols.length > 1 ? i / (cols.length - 1) : 0, cols[i]);
+    return g;
+  }
+
+  function dot(x, y, r, col) {
+    ctx.fillStyle = col;
+    ctx.beginPath();
+    ctx.arc(x, y, r, 0, TAU);
+    ctx.fill();
+  }
+
+  function halo(x, y, r, col) {
+    const g = ctx.createRadialGradient(x, y, 0, x, y, r);
+    g.addColorStop(0, col);
+    g.addColorStop(1, `${col.slice(0, 7)}00`);
+    dot(x, y, r, g);
+  }
+
+  function eye(x, y, r) {
+    dot(x, y, r + 1, pal.pearl);
+    dot(x, y, r, pal.ink);
+    dot(x - 0.3 * r, y - 0.34 * r, 0.28 * r, pal.white);
+  }
+
+  /* Caustic water surface & volumetric sun shafts */
+  const surfaceTile = document.createElement("canvas");
+  surfaceTile.width = 640;
+  surfaceTile.height = 60;
+  const surfaceCtx = surfaceTile.getContext("2d");
+  const surfacePixels = surfaceCtx.createImageData(surfaceTile.width, surfaceTile.height);
+  const surfaceSun = Float32Array.from({ length: surfaceTile.width }, (_, x) => 0.64 + 0.32 * cos((x / surfaceTile.width - 0.75) * 5.2));
+  const surfaceShafts = new Float32Array(9);
+
+  function drawSurface(width, t) {
+    const { data } = surfacePixels;
+    const deep = pal.oceanInt, blue = pal.cyanInt, glint = pal.iceInt;
+    surfaceShafts.fill(0);
+    let idx = 0;
+    const tw = surfaceTile.width, th = surfaceTile.height;
+    for (let y = 0; y < th; y++) {
+      const depth = y / th;
+      const v = depth * (8 + 10 * depth);
+      const drift = sin(v * 1.6 + t * 0.74);
+      const falloff = (1 - depth) ** 1.65;
+      for (let x = 0; x < tw; x++) {
+        const u = (x - 320) * 0.043 * (1 + depth * 0.52);
+        const a = sin(u + v + t * 0.88 + drift);
+        const b = cos(1.87 * u - 2.13 * v - t * 1.23 + a * 0.94);
+        const slope = a + 0.65 * b + 0.44 * sin(3.2 * u + 3 * v - t * 1.46 + b) + 0.18 * cos(6 * u - 4.2 * v + t * 1.71);
+        const reflection = max(0, 1 - abs(slope - 0.84) * 3.3);
+        if (y < 14) {
+          const beam = round((x / tw - 0.53) / 0.046);
+          if (beam >= 0 && beam < surfaceShafts.length) surfaceShafts[beam] += reflection;
+        }
+        const col = reflection > 0.34 ? glint : slope > 0 ? blue : deep;
+        data[idx++] = col >> 16;
+        data[idx++] = (col >> 8) & 255;
+        data[idx++] = col & 255;
+        data[idx++] = falloff * (slope > 0 ? (min(55, slope * 240) + 198 * reflection) * surfaceSun[x] : min(139, -slope * 133));
+      }
+    }
+    surfaceCtx.putImageData(surfacePixels, 0, 0);
+    ctx.drawImage(surfaceTile, 0, 0, width, 114);
+    return surfaceShafts;
+  }
+
+  function drawLight(width, time, current) {
+    const shafts = drawSurface(width, time);
+    ctx.save();
+    ctx.globalCompositeOperation = "screen";
+    const alphaScale = pal.lightTheme ? 0.86 : 1;
+    for (let i = 0; i < shafts.length; i++) {
+      ctx.save();
+      ctx.translate(width * (0.53 + i * 0.046) + 48 * sin(time * 0.32 + i) + current * 18, 0);
+      ctx.transform(1, 0, -0.7 + 0.1 * cos(time * 0.19 + i), 1, 0, 0);
+      const w = 50 + 26 * sin(i);
+      ctx.fillStyle = grad(-w, 0, w, 0, `${pal.cyan}00`, `${pal.ice}21`, `${pal.cyan}00`);
+      for (let j = 0; j < 15; j++) {
+        ctx.globalAlpha = alphaScale * (1 - j / 15) ** 2 * (0.26 + 0.24 * sin(time * 0.68 + i) + min(0.5, shafts[i] / 120));
+        ctx.fillRect(-w, j * 34, w * 2, 34);
+      }
+      ctx.restore();
+    }
+    ctx.restore();
+  }
+
+  function drawBubble(x, y, r, alpha) {
+    ctx.save();
+    ctx.globalAlpha = alpha;
+    ctx.beginPath();
+    ctx.arc(x, y, r, 0, TAU);
+    ctx.strokeStyle = `${pal.ice}ac`;
+    ctx.lineWidth = 0.9;
+    ctx.stroke();
+    dot(x - r * 0.36, y - r * 0.53, r * 0.19, pal.white);
+    dot(x + r * 0.31, y + r * 0.59, r * 0.14, pal.cyan);
+    ctx.restore();
+  }
+
+  /* Glowing jellyfish */
+  const jellyBell = outline("M-55 0C-55 -72 55 -72 55 0Q51 11 44 5Q37 15 27 8Q18 18 10 10Q0 19 -10 10Q-18 18 -27 8Q-37 15 -44 5Q-51 11 -55 0Z");
+
+  function drawJelly(x, y, scale, u, tint, tilt, glowBoost) {
+    const lightCol = [pal.cyan, pal.orchid, pal.mint][tint];
+    const edgeCol = [pal.ice, pal.pearl, pal.ice][tint];
+    const pulse = (1 + cos(u)) * 0.5;
+    ctx.save();
+    ctx.translate(x, y);
+    ctx.rotate(tilt);
+    ctx.scale(scale, scale);
+    ctx.globalCompositeOperation = "screen";
+    halo(0, -8, (132 + 34 * pulse) * glowBoost, `${lightCol}9e`);
+    halo(0, 4, 67 * glowBoost, `${lightCol}aa`);
+    for (let i = -6; i <= 6; i++) {
+      const arm = abs(i) < 3;
+      const len = arm ? 94 + 27 * cos(i * 9) : 135 + 43 * sin(i * 7);
+      ctx.beginPath();
+      for (let j = 0; j <= 36; j++) {
+        const f = j / 36;
+        const bend = sin(f * 7 - u * 0.72) * 18 * f + sin(i + f * 14 - u) * 7 * f;
+        ctx.lineTo(i * (6 + f * 1.6) + bend + (arm ? sin(f * 29 - u + i) * 4 : 0), len * f + 5 * sin(u - 4 * f));
+      }
+      ctx.lineWidth = arm ? 5.8 : 1.75;
+      ctx.strokeStyle = grad(0, 0, 0, len, `${edgeCol}ec`, `${lightCol}bd`, `${edgeCol}00`);
+      ctx.stroke();
+      if (arm) {
+        ctx.lineWidth = 1.1;
+        ctx.strokeStyle = grad(0, 0, 0, len, pal.white, `${edgeCol}00`);
+        ctx.stroke();
+      }
+    }
+    ctx.scale(1.03 - 0.2 * pulse, 0.9 + 0.19 * pulse);
+    paintPath(jellyBell, grad(0, -54, 0, 14, `${edgeCol}ff`, `${lightCol}91`, `${pal.violet}44`, `${lightCol}ec`), `${edgeCol}df`, 1.8);
+    for (let i = -3; i <= 3; i++) {
+      const a = i / 3;
+      paintPath(`M0 -53 Q${a * 46} -47 ${a * 51} 3`, null, `${edgeCol}75`, 1.25);
+    }
+    paintPath("M-54 1 Q0 -13 54 1 Q2 23 -54 1", `${lightCol}7c`, `${edgeCol}df`, 1.3);
+    for (let i = -9; i <= 9; i++) dot(i * 5.6, 9 - i * i * 0.09, 1.3 + 0.5 * cos(i * 8), pal.white);
+    for (let i = 0; i < 27; i++) dot(sin(i * 4.53) * 42, -14 - 21 * (0.5 + 0.5 * cos(i * 9)), 0.58 + (0.75 * (i % 3)) / 2, `${edgeCol}be`);
+    paintPath("M-42 -23Q-31 -46 -7 -47Q-28 -41 -42 -23", `${pal.white}bf`);
+    halo(0, -15, 24, `${edgeCol}cc`);
+    ctx.restore();
+  }
+
+  /* Visiting sea turtle */
+  const turtleBack = outline("M-68 4 C-52 -15 -38 -30 -9 -31 C14 -33 37 -18 47 0 C29 14 -20 19 -68 4Z");
+  const turtleHead = outline("M27 3 Q52 1 58 -9 C68 -21 87 -15 89 -6 L92 -2 L88 4 Q85 9 68 9 Q57 9 42 17 L28 14Z");
+  const turtleScales = outline("M-62 1 L-47 0 -38 -13 -19 -10 -10 5 -13 11 M-38 -13 L-36 -23 -23 -25 -19 -10 M-23 -25 L-6 -30 4 -23 1 -13 -19 -10 M1 -13 L15 0 13 10 M4 -23 L22 -23 27 -13 15 0 M27 -13 L38 -10 34 4 M-10 5 L15 0");
+
+  function turtleStroke(phase) {
+    const cycle = (phase / TAU) % 1;
+    const ease = (u) => 0.5 - 0.5 * cos(PI * clamp(u, 0, 1));
+    return {
+      sweep: ease(cycle / 0.32) - ease((cycle - 0.53) / 0.47),
+      thrust: cycle < 0.32 ? sin((PI * cycle) / 0.32) ** 2 : 0,
+    };
+  }
+
+  function drawFlipper(u, far) {
+    const { sweep } = turtleStroke(u);
+    const bend = turtleStroke(u + TAU - 0.43).sweep;
+    ctx.save();
+    ctx.translate(far ? 35 : 31, far ? 3 : 8);
+    const lift = sin(u - 0.12);
+    const reach = 0.84 - 1.56 * sweep;
+    const drop = (far ? -0.49 : 0.62) + 0.33 * lift;
+    ctx.rotate(atan2(-reach, drop));
+    ctx.scale(0.91 + 0.16 * lift, hypot(reach, drop));
+    const x = -11 - 25 * (bend - sweep), y = 60 + 5 * sin(u - 0.6);
+    const blade = new Path2D(`M-9 0 C-16 19 -6 32 ${x - 3} ${y - 2} Q${x - 3} ${y + 6} ${x + 6} ${y - 1} C19 37 17 3 6 -4 Q-2 -8 -9 0Z`);
+    paintPath(blade, grad(-11, 0, 13, 4, far ? pal.pine : pal.sand, pal.olive, far ? pal.pine : pal.kelp, pal.pine), `${pal.sand}99`, 0.9);
+    ctx.clip(blade);
+    for (let i = 0; i < 9; i++) {
+      for (let j = -1; j <= 1; j++) {
+        const yy = 6 + i * 6, xx = 2 + 6.7 * j + (x + 1) * (yy / y) ** 3;
+        paintPath(`M${xx - 3} ${yy} l2 -2.7 3 0.6 1.4 3 -3 2.4 -3 -1Z`, `${pal.pine}bd`, `${pal.sand}85`, 0.6);
+      }
+    }
+    if (far) paintPath(blade, `${pal.ink}50`);
+    ctx.restore();
+  }
+
+  function drawTurtle(x, y, dir, u, pitch) {
+    ctx.save();
+    ctx.translate(x, y);
+    ctx.scale(dir * 1.16, 1.16);
+    ctx.rotate(pitch + 0.032 * sin(u - 0.7));
+    drawFlipper(u + 0.12, true);
+    for (const side of [-1, 1]) {
+      ctx.save();
+      ctx.translate(-47, 6);
+      ctx.rotate(side * 0.29 + 0.13 * sin(u - 1));
+      paintPath("M9 -5 C-7 -12 -34 4 -33 10 Q-22 15 -6 9 L11 5", grad(-23, 0, 1, 3, pal.pine, pal.olive, pal.kelp), pal.sand, 0.6);
+      for (let i = 0; i < 6; i++) dot(-25 + 3 * i, 7 - i, 2.5, pal.pine);
+      ctx.restore();
+    }
+    ctx.save();
+    ctx.translate(32, 5);
+    ctx.rotate(-0.06 + 0.065 * sin(u - 1.1));
+    ctx.translate(-32, -5);
+    paintPath(turtleHead, grad(0, -16, 1, 13, pal.ice, pal.olive, pal.kelp, pal.sand, pal.ochre), `${pal.pearl}aa`, 0.9);
+    ctx.save();
+    ctx.clip(turtleHead);
+    for (let j = 0; j < 4; j++) {
+      for (let i = 0; i < 7; i++) {
+        const sx = 47 + 6 * i + 3 * (j % 2), sy = -14 + 5 * j;
+        paintPath(`M${sx - 3} ${sy}l2 -2 3 0.5 0.5 3 -3 0.9Z`, `${pal.pine}ce`, `${pal.sand}82`, 0.6);
+      }
+    }
+    ctx.restore();
+    paintPath("M65 3 Q75 1 80 -1 L91 -2 Q86 0 87 4 Q80 8 70 6", `${pal.sand}cb`);
+    paintPath("M75 2 Q82 4 89 0 L91 1", null, pal.pine, 1.1);
+    dot(86, -5, 0.95, pal.ink);
+    dot(76, -7, 4.6, pal.ochre);
+    dot(76, -7, 3.45, pal.ink);
+    dot(77, -8, 1.25, pal.pearl);
+    ctx.restore();
+    paintPath("M-66 4 Q-10 36 41 13 L46 -1Z", grad(0, 5, 0, 21, pal.kelp, pal.ochre, pal.sand, pal.pearl));
+    for (let j = 0; j < 5; j++) paintPath(`M${-39 + j * 15} 9l4 ${5 + 4 * sin(j * 0.72)}`, null, `${pal.shell}90`, 0.9);
+    paintPath(turtleBack, grad(-9, -33, -2, 13, pal.sand, pal.olive, pal.shell, pal.kelp, pal.pine), pal.sand, 1.2);
+    ctx.save();
+    ctx.clip(turtleBack);
+    for (let i = 0; i < 35; i++) {
+      const k = i * 3 - 54;
+      paintPath(`M${k} 12 q${-8 * sin(i * 0.23)} -18 ${k * 0.34} -42`, null, `${pal.ochre}49`, 0.9);
+    }
+    const shine = ctx.createRadialGradient(-11, -25, 1, -11, -25, 50);
+    shine.addColorStop(0, `${pal.sand}55`);
+    shine.addColorStop(0.6, `${pal.ice}09`);
+    shine.addColorStop(1, `${pal.pine}6e`);
+    paintPath(turtleBack, shine);
+    paintPath(turtleScales, null, `${pal.ink}c5`, 2.7);
+    paintPath(turtleScales, null, `${pal.sand}c5`, 1.1);
+    paintPath("M-66 1 Q-10 19 50 -6 L47 13 L-42 18Z", grad(0, 0, 0, 14, pal.olive, pal.shell), pal.ochre, 1);
+    for (let i = 0; i < 13; i++) paintPath(`M${-60 + i * 8.7} ${3 + 6 * sin(i * 0.29)}l-2 5`, null, pal.sand, 0.9);
+    paintPath("M-50 -11 Q-14 -37 34 -14 Q-3 -48 -50 -11", `${pal.ice}66`);
+    ctx.restore();
+    drawFlipper(u, false);
+    ctx.restore();
+  }
+
+  /* 3D-projected yawing reef fish (5 species) */
+  const BANNER = [[-31,0,3,1],[-29,-13,15,6],[-22,-22,23,10],[-12,-29,31,13],[-5,-37,36,14],[3,-37,41,14],[10,-28,48,12],[14,-23,46,10],[16,-20,30,9],[23,-12,17,6],[26,0,5,1]];
+  const DART = [[-15,1,8,1],[-13,-10,20,6],[-8,-19,30,9],[-4,-29,36,10],[1,-30,40,11],[5,-27,35,10],[10,-10,27,8],[14,0,16,4],[15,6,10,1]];
+
+  function projectBody(banner, heading) {
+    const side = sin((heading * PI) / 2), front = cos((heading * PI) / 2);
+    const rows = (banner ? BANNER : DART).map(([y, rear, nose, thickness]) => {
+      const length = (nose - rear) / 2;
+      return { y, cx: (side * (nose + rear)) / 2, extent: hypot(length * side, thickness * front), length, thickness, rear };
+    });
+    return { rows, side, front };
+  }
+
+  function drawFish(x, y, size, heading, tailHeading, pitch, u, type, alpha) {
+    if (alpha <= 0) return;
+    const banner = type === 4;
+    const { rows, side, front } = projectBody(banner, heading);
+    const [dark, mid, light, shade] = [
+      [pal.ocean, pal.cyan, pal.ice, pal.blue],
+      [pal.rose, pal.amber, pal.sand, pal.coral],
+      [pal.ocean, pal.deep, pal.blue, pal.ocean],
+      [pal.ocean, pal.violet, pal.pearl, pal.coral],
+      [pal.ink, pal.pearl, pal.white, pal.blue],
+    ][type];
+    const tail = banner ? 36 : 29, h = banner ? 28 : 15;
+    ctx.save();
+    ctx.translate(x, y);
+    ctx.rotate(side * (pitch + 0.025 * sin(u)));
+    const sc = size * (1 + front * 0.09);
+    ctx.scale(sc, sc);
+    ctx.globalAlpha = alpha;
+
+    const swing = sin(u - 0.8), tailSide = sin((tailHeading * PI) / 2);
+    const root = -side * tail;
+    const tip = root - (banner ? 24 : 27) * tailSide * (1 - 0.24 * swing * swing) + front * (10 * swing + 23 * (side - tailSide));
+    const fork = root + (tip - root) * (banner ? 0.84 : 0.58);
+    const rise = sin(u) * 2;
+    paintPath(`M${root + side * 5} -4 Q${fork} -9 ${tip} ${-20 + rise} Q${tip} -8 ${fork} ${rise} Q${tip} 10 ${tip} ${19 + rise} Q${fork} 8 ${root + side * 5} 4Z`, grad(0, -20, 0, 20, light, banner ? pal.sun : mid, banner ? pal.amber : shade));
+    for (let k = -2; k <= 2; k++) paintPath(`M${root} 0L${fork + (tip - fork) * abs(k) * 0.36} ${k * 7 + rise}`, null, `${light}75`, 0.75);
+
+    const sail = -92 * (0.64 * side + 0.36 * tailSide) + front * 15 * sin(u * 0.52 - 1);
+    const ridge = -32 * side + front * 4 * sin(u * 0.52);
+    if (banner) {
+      paintPath(`M${21 * side} -15 Q${side * 2} -57 ${ridge} -65 Q${-56 * side} -73 ${sail} ${-67 + 9 * sin(u * 0.52 - 1)} Q${-35 * side} ${-72 + 4 * sin(u * 0.52)} ${-24 * side} -54 Q${-14 * side} -43 ${-16 * side} -34 Q${-42 * side} -36 ${root} 1Z`, grad(0, -62, 0, -18, pal.pearl, pal.white, pal.sand, pal.sun), pal.pearl, 0.8);
+      paintPath(`M${8 * side} 20 Q${-26 * side} 56 ${root} 1 L0 5Z`, grad(0, 7, 0, 35, pal.sun, pal.amber, pal.sand));
+      paintPath(`M${24 * side} 11 Q${12 * side} 32 ${18 * side} 41 Q${side * 2} 32 0 13`, pal.ink);
+    } else {
+      paintPath(`M${23 * side} -7 Q${11 * side} -21 ${-8 * side} -20 L${-4 * side} -17 Q${-17 * side} -17 ${root} -3Z`, grad(0, -20, 0, -6, light, mid, dark));
+      paintPath(`M${11 * side} 9 Q${-6 * side} 24 ${root} 3Z`, shade);
+    }
+
+    const ribbon = (a, b) => {
+      const p = new Path2D(), n = rows.length;
+      const pts = rows.map(a).concat(rows.map(b).reverse());
+      const sy = (i) => rows[i < n ? i : 2 * n - 1 - i].y;
+      p.moveTo((pts[0] + pts[2 * n - 1]) / 2, sy(0));
+      for (let i = 0; i < 2 * n; i++) {
+        const j = (i + 1) % (2 * n);
+        p.quadraticCurveTo(pts[i], sy(i), (pts[i] + pts[j]) / 2, (sy(i) + sy(j)) / 2);
+      }
+      p.closePath();
+      return p;
+    };
+    const body = ribbon((r) => r.cx - r.extent, (r) => r.cx + r.extent);
+    paintPath(body, grad(0, -h, 0, h, light, mid, mid, banner ? pal.ice : light, shade));
+    ctx.save();
+    ctx.clip(body);
+    if (banner) {
+      for (const flank of [-1, 1]) {
+        const edge = (bx, slope) => (r) => {
+          const q = min(1, max((flank * side * r.length) / r.extent, (bx + slope * r.y - r.rear) / r.length - 1));
+          return r.cx + r.length * side * q + flank * r.thickness * front * sqrt(max(0, 1 - q * q));
+        };
+        paintPath(ribbon(edge(-25, -0.43), edge(-4, -0.46)), grad(0, -25, 0, 24, pal.pine, pal.ink, pal.ink, pal.pine));
+        paintPath(ribbon(edge(23, -0.14), edge(38, 0.12)), pal.ink);
+        paintPath(ribbon(edge(4, -0.35), edge(23, -0.14)), grad(0, -25, 0, -2, pal.sun, pal.amber, `${pal.sun}00`));
+        paintPath(ribbon(edge(-44, 0), edge(-25, -0.43)), grad(0, -13, 0, 10, pal.sun, pal.amber, pal.pearl));
+      }
+    }
+    const radius = rows[floor(rows.length / 2)].extent;
+    paintPath(body, grad(-radius, 0, radius, 0, `${pal.ocean}88`, `${pal.ice}12`, `${pal.white}22`, `${pal.ice}08`, `${pal.ocean}80`));
+    paintPath(`M${-radius * 0.64} ${-h * 0.39} Q0 ${-h * 1.05} ${radius * 0.75} ${-h * 0.34} Q0 ${-h * 0.76} ${-radius * 0.64} ${-h * 0.39}`, `${pal.white}77`);
+    ctx.restore();
+
+    for (const sgn of [-1, 1]) {
+      const near = -side * sgn;
+      const finX = side * 12 + sgn * front * (banner ? 12 : 9);
+      const dx = -side * 20 + sgn * front * (14 + 6 * cos(u));
+      const dy = 8 + 5 * sin(u + 0.8);
+      ctx.globalAlpha = alpha * clamp(front + near, 0, 1);
+      paintPath(`M${finX} 2 q${dx * 0.4} -5 ${dx} ${dy - 4} q${dx * 0.1} 11 ${-dx} ${4 - dy}Z`, grad(finX, 2, finX + dx, dy + 6, banner ? pal.sun : shade, `${light}72`), `${light}a6`, 0.7);
+      if (type === 2) continue;
+      const vis = clamp(1.4 * front + near * 4.8, 0, 1);
+      if (!vis) continue;
+      const eyeX = (banner ? 30 : 27) * side + sgn * front * (banner ? 9.6 : 6.7);
+      ctx.save();
+      ctx.clip(body);
+      ctx.translate(eyeX, -1);
+      ctx.scale(vis, 1);
+      eye(0, 0, banner ? 3 : 2.4);
+      ctx.restore();
+    }
+    ctx.globalAlpha = alpha;
+    const mouth = side * (banner ? 43 : 36), lip = banner ? 11 : 2;
+    if (banner) {
+      ctx.save();
+      ctx.clip(body);
+      ctx.fillStyle = grad(mouth - 6, 0, mouth + 6, 0, pal.amber, pal.sun, pal.amber);
+      ctx.beginPath();
+      ctx.ellipse(mouth, lip, 5, 3, 0, 0, TAU);
+      ctx.fill();
+      ctx.restore();
+    }
+    paintPath(`M${mouth - 3} ${lip} q3 ${1 + front} 6 0`, null, dark, 1);
+    ctx.restore();
+  }
+
+  /* Swaying coral fans & seagrass/kelp */
+  function drawCoralFan(x, y, flip, t, current) {
+    ctx.save();
+    ctx.translate(x, y);
+    ctx.scale(flip, 1);
+    ctx.globalAlpha = 0.52;
+    ctx.lineCap = "round";
+    const sway = sin(t * 0.85 + flip) * 8 + current * 10;
+    const branches = [[-18, -74, -44, -124], [-4, -88, -14, -148], [14, -84, 30, -138], [26, -64, 54, -104]];
+    for (let i = 0; i < branches.length; i++) {
+      const [bx, by, tx, ty] = branches[i];
+      const sw = sway * (0.65 + i * 0.14);
+      ctx.strokeStyle = grad(0, ty, 0, 4, `${i % 2 ? pal.orchid : pal.coral}c8`, `${pal.rose}a8`, `${pal.pine}dd`);
+      ctx.lineWidth = 4.5 - i * 0.4;
+      ctx.beginPath();
+      ctx.moveTo(0, 6);
+      ctx.quadraticCurveTo(bx + sw * 0.5, by, tx + sw, ty);
+      ctx.stroke();
+      ctx.lineWidth = 2.4;
+      ctx.beginPath();
+      ctx.moveTo(bx + sw * 0.5, by);
+      ctx.quadraticCurveTo(bx + sw * 0.8 + (i % 2 ? 14 : -14), by - 24, tx + sw + (i % 2 ? 18 : -16), ty + 16);
+      ctx.stroke();
+    }
+    ctx.restore();
+  }
+
+  function drawGrass(x, y, flip, t, current) {
+    ctx.save();
+    ctx.translate(x, y);
+    ctx.scale(flip, 1);
+    for (let i = 0; i < 12; i++) {
+      const h = 104 + 66 * cos(i * 17), a = 8 * i - 32;
+      const tip = 1.67 * a + 18 * sin(t * 1.18 + i * 0.5) + current * 22;
+      const sway = 16 * sin(t + i * 1.4);
+      paintPath(`M${a} 8 C${a - 30} ${-h * 0.47} ${tip + 24 + sway} ${-h * 0.72} ${tip} ${-h} C${tip + 46 + sway} ${-h * 0.74} ${a - 3} ${-h * 0.33} ${a + 8} 8`, grad(0, -h, 0, 5, i % 2 ? pal.mint : pal.sand, pal.jade, pal.pine), pal.pine, 0.5);
+    }
+    ctx.restore();
+  }
+
+  /* Simulation state */
+  const spawnFish = (x, y, size, dir) => ({ x, y, size, vx: dir * rand(36, 67), vy: 0, heading: dir, tailHeading: dir, phase: rand(0, TAU), pace: rand(0.82, 1.14) });
+
+  function steerFish(f, school, dt, vx, vy, pointer) {
+    for (const peer of school) {
+      if (peer === f) continue;
+      const dx = f.x - peer.x, dy = f.y - peer.y, reach = 55 * (peer.size + f.size), d = hypot(dx, dy);
+      if (d < reach) {
+        const push = (215 * (1 - d / reach)) / max(d, 0.1);
+        vx += dx * push;
+        vy += dy * push;
+      }
+    }
+    if (pointer) {
+      const dx = f.x - pointer.x, dy = f.y - pointer.y, d = hypot(dx, dy), near = pointer.still ? 295 : 178;
+      if (d < near) {
+        const force = pointer.still ? clampSym((70 - d) * 2, 116) : 310 * (1 - d / near);
+        const w = pointer.still ? 0.26 : 1;
+        vx = vx * w + (force * dx) / max(1, d);
+        vy = vy * w + (force * dy) / max(1, d);
+      }
+    }
+    const resp = 1 - exp(-dt * 3);
+    f.vx += (vx - f.vx) * resp;
+    f.vy += (clampSym(vy, 120) - f.vy) * resp;
+    f.x += dt * f.vx;
+    f.y += dt * f.vy;
+    const facing = abs(f.vx) > 9 ? sign(f.vx) : sign(f.heading) || 1;
+    f.heading += clampSym(facing - f.heading, dt * 2.65);
+    f.tailHeading += (f.heading - f.tailHeading) * (1 - exp(-dt * 6.4));
+    f.phase += dt * (3.1 + hypot(f.vx, f.vy) * 0.066) * f.pace;
+  }
+
+  function createGroup(type, count, size, x, y, dir) {
+    x += rand(-72, 72);
+    y += rand(-48, 48);
+    const members = Array.from({ length: count }, (_, i) =>
+      spawnFish(x - dir * size * 64 * i, y + (i === 0 ? 0 : (i % 2 ? 1 : -1) * size * rand(42, 66)), size * rand(0.82, 1.13), dir)
+    );
+    return { members, type, dir, goalY: y, changeIn: rand(2, 6), speed: rand(50, 99) };
+  }
+
+  const BUBBLE_COLS = [0.12, 0.32, 0.67, 0.86];
+  const createBubble = (width) => ({
+    x: width * (BUBBLE_COLS[floor(rand(0, 4))] + rand(-0.025, 0.025)),
+    y: H * rand(0.8, 1),
+    r: rand(1.5, 6),
+    speed: rand(35, 87),
+    phase: rand(0, TAU),
+  });
+
+  let simTime = 0, prevWidth = 0, currentFlow = 0, flowTarget = rand(-1, 1), flowTimer = 3;
+  let groups = [], bubbles = [];
+  const jellies = [0.28, 0.69, 0.51, 0.83, 0.13].map((jx, i) => ({
+    x: jx + rand(-0.045, 0.045),
+    y: [0.45, 0.55, 0.26, 0.75, 0.73][i] * H + rand(-45, 45),
+    phase: rand(0, TAU),
+    size: [1.08, 1.28, 0.63, 0.58, 0.75][i],
+    rate: rand(1.8, 2.72),
+  }));
+  let turtleX = 0, turtleSpeed = 45, turtlePhase = 0, turtleWait = rand(1.2, 4), turtleY = rand(185, 590), turtleDir = 1;
+
+  function drawScene(dt, width, pointer, runningBoost) {
+    if (!width || width <= 0) return;
+    if (!prevWidth) {
+      groups = [
+        createGroup(2, 12, 0.43, width * 0.33, 435, 1),
+        createGroup(2, 10, 0.46, width * 0.74, 300, -1),
+        createGroup(0, 9, 0.64, width * 0.42, 210, 1),
+        createGroup(1, 7, 0.79, width * 0.47, 580, -1),
+        createGroup(3, 6, 0.66, width * 0.33, 705, 1),
+        createGroup(4, 3, 1.23, width * 0.68, 235, -1),
+        createGroup(4, 2, 1.07, width * 0.17, 448, 1),
+      ];
+      bubbles = Array.from({ length: 85 }, () => ({ ...createBubble(width), y: rand(0, H) }));
+    } else if (width !== prevWidth) {
+      const ratio = width / prevWidth;
+      for (const g of groups) for (const f of g.members) f.x *= ratio;
+      for (const b of bubbles) b.x *= ratio;
+      turtleX *= ratio;
+    }
+    prevWidth = width;
+    ctx.clearRect(0, 0, width, H);
+    simTime += dt;
+    flowTimer -= dt;
+    if (flowTimer <= 0) { flowTarget = rand(-1, 1); flowTimer = rand(3, 9); }
+    currentFlow += (flowTarget - currentFlow) * (1 - exp(-dt * 0.7));
+
+    drawLight(width, simTime, currentFlow);
+
+    const bubbleMult = 1 + (runningBoost - 1) * 0.45;
+    for (const b of bubbles) {
+      b.y -= dt * b.speed * bubbleMult;
+      b.x += dt * currentFlow * 12;
+      if (b.y < -9) Object.assign(b, createBubble(width));
+      drawBubble(b.x + sin(b.phase + simTime * 1.7) * 9, b.y, b.r, min(0.84, (H - b.y) / 75));
+    }
+
+    const jellyGlow = 1 + (runningBoost - 1) * 0.16;
+    for (let i = 0; i < jellies.length; i++) {
+      const j = jellies[i];
+      j.phase += dt * j.rate;
+      j.y -= dt * (8 + 29 * ((1 + cos(j.phase - 0.52)) / 2) ** 3);
+      j.x += (dt * (currentFlow * 16 + 9 * sin(j.phase * 0.27))) / width;
+      if (j.y < -185 * j.size) { j.y = H + 70 * j.size; j.x = rand(0.12, 0.88); j.rate = rand(1.8, 2.72); }
+      j.x = clamp(j.x, 0.05, 0.95);
+      drawJelly(j.x * width, j.y, j.size, j.phase, i % 3, currentFlow * 0.21 + 0.09 * sin(j.phase * 0.48), jellyGlow);
+    }
+
+    turtleWait -= dt;
+    if (turtleWait <= 0) {
+      turtlePhase += dt * (1.42 + turtleSpeed * 0.005);
+      turtleSpeed += dt * (143 * turtleStroke(turtlePhase).thrust - 0.93 * (turtleSpeed - 33));
+      turtleX += dt * turtleSpeed;
+      const depth = turtleX / 185;
+      drawTurtle(turtleDir === 1 ? turtleX - 135 : width + 135 - turtleX, turtleY + sin(depth) * 35 + 3 * cos(turtlePhase), turtleDir, turtlePhase, 0.18 * cos(depth));
+      if (turtleX > width + 270) { turtleX = 0; turtleWait = rand(25, 61); turtleDir *= -1; turtleY = rand(160, 620); }
+    }
+
+    for (const g of groups) {
+      const leader = g.members[0];
+      g.changeIn -= dt;
+      if (g.changeIn <= 0) {
+        const roll = Math.random();
+        g.goalY = rand(147, 700);
+        g.speed = roll < 0.12 ? 0 : roll > 0.9 && g.type !== 4 ? 202 : rand(46, 105);
+        g.changeIn = g.speed === 0 || g.speed > 150 ? rand(0.6, 1.6) : rand(3, 8);
+        if (Math.random() < 0.24) g.dir *= -1;
+      }
+      if (leader.x < width * 0.09) g.dir = 1;
+      if (leader.x > width * 0.91) g.dir = -1;
+      const cruise = g.speed * (g.type === 2 ? 0.63 : 1);
+      for (let i = 0; i < g.members.length; i++) {
+        const f = g.members[i];
+        const drift = sin(f.phase * 0.45) * 10;
+        const tx = leader.x - g.dir * i * 68 * f.size + 14 * sin(f.phase * 0.25);
+        const ty = leader.y + (i % 2 === 0 ? 1 : -1) * f.size * (56 + i * 5) + 21 * cos(f.phase * 0.17);
+        let vx = (i === 0 ? g.dir * cruise : leader.vx + clampSym((tx - f.x) * 1.25, 102)) + currentFlow * 10 + drift;
+        let vy = (i === 0 ? clampSym((g.goalY - f.y) * 0.55, 39) : clampSym((ty - f.y) * 1.16, 65)) + drift;
+        if (f.x < 45) vx = max(65, vx);
+        if (f.x > width - 45) vx = min(-65, vx);
+        if (f.y < 82) vy = max(42, vy);
+        if (f.y > H - 115) vy = min(-42, vy);
+        steerFish(f, g.members, dt, vx, vy, pointer);
+        const angle = clampSym(f.vy / (abs(f.vx) + 48), 0.45);
+        const margin = min(f.x, width - f.x) / width;
+        const vis = clamp((margin - 0.028 - 0.17 * (f.y / H) ** 2) * 12, 0, 1);
+        drawFish(f.x, f.y, f.size, f.heading, f.tailHeading, angle, f.phase, g.type, g.type === 2 ? 0.72 * vis : 0.96);
+      }
+    }
+
+    drawCoralFan(42, H, 1, simTime, currentFlow);
+    drawCoralFan(width - 48, H, -1, simTime + 1.1, currentFlow);
+    drawGrass(54, H, 1, simTime, currentFlow);
+    drawGrass(width - 68, H, -1, simTime + 0.8, currentFlow);
+  }
+
+  /* Host BraidScene bridge, DPR sizing, fpsCap throttling & strict pause */
+  let state = {
+    theme: "dark", tokens: null, speed: 1, intensity: 1, fpsCap: 30,
+    paused: true, reducedMotion: false, focused: true, runningCount: 0,
+    pointer: null, viewport: { width: 1280, height: 720, dpr: 1 },
+  };
+  let rawPointer = null, sceneWidth = 1600, smoothBoost = 1, rafId = 0;
+  let lastDrawAt = performance.now(), nextFrameAt = lastDrawAt;
+
+  const toScenePointer = (pt) =>
+    pt && typeof pt.x === "number" && typeof pt.y === "number"
+      ? { x: clamp(pt.x, 0, 1) * sceneWidth, y: clamp(pt.y, 0, 1) * H, still: Boolean(pt.still) }
+      : null;
+
+  function resizeCanvas() {
+    const cssW = max(1, canvas.clientWidth || window.innerWidth || (state.viewport && state.viewport.width) || 1280);
+    const cssH = max(1, canvas.clientHeight || window.innerHeight || (state.viewport && state.viewport.height) || 720);
+    const dpr = clamp((state.viewport && state.viewport.dpr) || window.devicePixelRatio || 1, 1, 2);
+    const scale = max(0.5, min(dpr, 1920 / cssW, 1080 / cssH));
+    const pw = max(1, round(cssW * scale)), ph = max(1, round(cssH * scale));
+    sceneWidth = (H * cssW) / cssH;
+    if (canvas.width !== pw || canvas.height !== ph) { canvas.width = pw; canvas.height = ph; }
+    ctx.setTransform(canvas.width / sceneWidth, 0, 0, canvas.height / H, 0, 0);
+  }
+
+  function stopLoop() { if (rafId) { cancelAnimationFrame(rafId); rafId = 0; } }
+  function scheduleLoop() { if (!rafId && !state.paused) rafId = requestAnimationFrame(tick); }
+
+  function tick(now) {
+    rafId = 0;
+    if (state.paused) return;
+    const interval = 1000 / clamp(Number(state.fpsCap) || 30, 10, 60);
+    if (now + 0.5 >= nextFrameAt) {
+      const rawDt = clamp((now - lastDrawAt) / 1000, 0, 0.08);
+      lastDrawAt = now;
+      nextFrameAt = max(nextFrameAt + interval, now + interval * 0.5);
+      const speed = clamp(Number(state.speed) || 1, 0.25, 2);
+      const targetBoost = 1 + min(max(0, Number(state.runningCount) || 0), 4) * 0.24;
+      smoothBoost += (targetBoost - smoothBoost) * (1 - exp(-rawDt * 3.5));
+      drawScene(rawDt * speed * smoothBoost, sceneWidth, toScenePointer(rawPointer), smoothBoost);
+    }
+    scheduleLoop();
+  }
+
+  function applyState(next) {
+    if (!next || typeof next !== "object") return;
+    const wasPaused = Boolean(state.paused);
+    const paletteChanged = next.theme !== state.theme || next.tokens !== state.tokens;
+    state = { ...state, ...next };
+    if ("pointer" in next) rawPointer = next.pointer || null;
+    if (paletteChanged) applyThemePalette(state.theme, state.tokens);
+    resizeCanvas();
+    if (state.paused) {
+      stopLoop();
+      drawScene(0, sceneWidth, null, smoothBoost);
+    } else {
+      if (wasPaused) { lastDrawAt = performance.now(); nextFrameAt = lastDrawAt; }
+      if (paletteChanged) drawScene(0, sceneWidth, toScenePointer(rawPointer), smoothBoost);
+      scheduleLoop();
+    }
+  }
+
+  resizeCanvas();
+  drawScene(0, sceneWidth, null, 1);
+
+  if (typeof ResizeObserver === "function") {
+    new ResizeObserver(() => { resizeCanvas(); if (state.paused) drawScene(0, sceneWidth, null, smoothBoost); }).observe(canvas);
+  }
+  window.addEventListener("resize", () => { resizeCanvas(); if (state.paused) drawScene(0, sceneWidth, null, smoothBoost); });
+
+  if (window.BraidScene && typeof window.BraidScene.onState === "function") {
+    window.BraidScene.onState(applyState);
+    window.BraidScene.onPointer((pt) => { rawPointer = pt || null; });
+  } else {
+    state.paused = false;
+    lastDrawAt = performance.now();
+    nextFrameAt = lastDrawAt;
+    scheduleLoop();
+  }
+})();
+</script>
+</body>
+</html>

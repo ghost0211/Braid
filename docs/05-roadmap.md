@@ -1,4 +1,4 @@
-# Braid 后续迭代路线图（v0.2.1 – v0.8.3）
+# Braid 后续迭代路线图（v0.2.1 – v0.10.0）
 
 > 本文档记录 `v0.2.0` 完成原 PRD Windows 端全部需求后，经确认的下一阶段产品演进规划与技术选型基线。具体工作包按波次拆卡至 `docs/tasks/WP-xx-*.md`。
 
@@ -19,6 +19,15 @@
 | **v0.8.1** | 活场景动效与高频体验精修 | 活场景微动效引擎层级/炊烟位移/炉火明暗跳动修复与 5 套活场景皮肤升至 `v2.2.0`；修复本地与 30 分钟休眠会话误弹 SSH 断连条及跨主机串扰；「一键总结续开」移入顶部 `...` 菜单；尾部分页追加轻量化全量轮次索引（契约 `v1.56`）恢复完整时间轴与跨页直达；修复 `HandoffDialog` React 19 `useEffect` 竞态 | 已发布（2026-12-24） |
 | **v0.8.2** | 活场景光效修复、尾部分页轮次对齐、桌面选区与菜单精修及更新说明闭环 | 恢复真实 `mix-blend-mode: screen` 壁纸叠光并精准收敛窗火与星芒尺寸（5 套活场景皮肤升至 `v2.3.0`）；`Events::tail` 边界向左对齐 `TurnStarted` 彻底修复超长流式代码块首屏错乱；全界面壳层禁选与对话/右侧栏跨面板拖动/全选隔离；「编辑」菜单 6 项按上下文动态启禁用；运行中展开项目文件夹恢复 `folderOpen` 图标；建立 `CHANGELOG.md` 自动注入 `latest.json` 与结构化 Markdown 更新弹窗 | 已发布（2026-12-24） |
 | **v0.8.3** | 单项目「主目录 + 附加目录」多根工作区 | 契约 `v1.57` 零迁移支持单项目关联 1 个只读主目录 + 0~N 个同端附加目录；编辑项目弹窗支持本地多选与锁定同主机 SSH 远端目录浏览器增删管理（仅解除关联不删磁盘文件、运行中会话非中断提示）；自动透传 `agy`/`claude` `--add-dir` 与 `codex` `workspaceWrite.writableRoots`；打通一级工作区只读预览、`@` 文件引用索引与右侧文件面板目录切换 | 已发布（2026-12-24） |
+| **v0.8.4** | 动态皮肤可见性增强、「海风磨坊」动态视频皮肤与顶部菜单防误触修复 | WP-144 修复 15 套动态皮肤在玻璃面板下粒子/花瓣/水波/极光/网格动效偏弱并补充商店静态预览提示；WP-143 + WP-145 上架并升级第 33 套官方皮肤 `Windmill Coast · 海风磨坊 1.1.0`（风车转动、薄云、海面碎光、草穗摆动与独立背景侧栏圆角对齐）；修复 Radix 下拉/右键菜单快速点击顺势微移松手误触第一项；发布流水线暂时默认跳过 macOS 构建规避 runner 排队超时 | 已发布（2026-12-28） |
+| **v0.8.5** | 输入框可调节磨砂玻璃、皮肤自定义样式与零脚本 GPU 动效 | 契约 `v1.58` 零迁移为皮肤协议扩展 `composerOpacity`/`composerBlurPx` 与 6 种 `composerStyle`、5 种 `composerEffect`（独立 `.prompt-editor-fx` 装饰层不裁切 `/` 与 `@` 补全弹层，尊重 `prefers-reduced-motion`）；既有毛玻璃壁纸皮肤自动智能兼容；外观实时微调新增 2 条输入框磨砂滑块、可视化皮肤工坊新增完整配置与预览；同步升级 `windmill-coast 1.2.0`、`winter-snow 2.4.0`、`midnight-sakura 2.4.0`、`ocean-abyss 2.1.0`、`blueprint-draft 2.1.0` 5 套官方皮肤 | 已发布（2026-12-28） |
+| **v0.8.6** | 实时交互 Canvas 水族馆动态背景引擎与「珊瑚水族馆 2.0.0」 | 契约 `v1.59` 零迁移追加 `SkinBackgroundMotionKind::Aquarium` 与客户端实时 `LiveBackdrop` Canvas 引擎（WP-146/WP-147：7 群随机巡游避障礁鱼、5 只发光水母、海龟、水流光束、鼠标经过散开/停留靠近交互、1080p 30fps 限流、失焦暂停与减少动态回退、工坊预设）；官方市场扩至 34 套上架 `coral-aquarium 2.0.0`；WP-148 补齐 `v0.8.5` 提前安装后动效缺失的指纹精确自动恢复，并将该皮肤市场最低版本门禁提升至 `0.8.6` | 已发布（2026-12-28） |
+| **v0.8.7** | 海风磨坊高刷合成器实时叶片与珊瑚水族馆景深/生物细节升级 | WP-149 为珊瑚水族馆新增实时水面波纹与光线亮度联动、水平椭圆截面立体鱼体转向、带划水/滑行/回桨动力的重绘海龟及侧栏运行中会话摆尾游鱼状态；WP-150 契约 `v1.60` 零迁移追加 `SkinBackgroundMotionKind::Windmill`，将海风磨坊四叶风车与塔身投影改由 GPU 合成器按屏幕原生刷新率旋转并同步微调透明度/模糊/遮罩，重编无叶片循环底片使 `windmill-coast 2.0.0` 体积由 9.9 MB 降至 3.8 MB（市场最低版本 `0.8.7`）；顺手修复 Windows 进程树单测 PID 复用误报 | 已发布（2026-12-28） |
+| **v0.8.8** | 内置 Agent `/login` 与第三方网关、三层皮肤动效解耦（全量 34 套皮肤升级）与超长会话 3 级时间轴 | 契约 `v1.61–v1.65`：内置 Agent 本机/SSH 统一 `/login` & `/logout` 认证流与认证来源；Claude Code & Codex 第三方模型与兼容网关（OS Keychain + 环境变量隔离、`/models` 探活与别名映射）；三层皮肤解耦架构（白名单 `effects.css` + 作用域化动画 SVG + 6 态状态图标槽、声明式 GPU `sceneLayers`、双层零权限沙箱 `sceneSandbox`）及全量 34 套官方皮肤适配升级（`coral-aquarium 3.0.0`、`windmill-coast 3.0.0`、`steampunk-brass 2.1.0` 等，`minAppVersion: 0.8.8`）；超长会话左侧时间轴每 10 组合并大长条与双栏 2 级菜单；修复 Antigravity/Codex 多额度池转交误报与全量安全加固 | 已发布（2026-12-29） |
+| **v0.8.9** | 皮肤解耦引擎兼容性精修与 SSH 远端系统终端 PATH 引导修复 | WP-152 修复深色模式下第 3 层透明沙箱 iframe 补白底、修复「减少动态」恢复误拦截与全局壁纸皮肤导航/侧栏/窄窗抽屉可读性（已安装皮肤包无需重装）；修复 SSH 远端会话「在系统终端继续」非登录 shell 找不到 `agy` 等 CLI 的 PATH/NVM 引导并保持 Windows PowerShell 5.1 单行无双引号安全传参 | 已发布（2026-12-29） |
+| **v0.8.10** | 正式版 Tauri CSP 沙箱脚本拦截修复与全 4 层 `color-scheme` 对齐 | 在 `tauri.conf.json` 配置 `dangerousDisableAssetCspModification: ["script-src"]` 并移除无效 `http://[::1]:*`，根治 Tauri 2 正式构建追加 435 个 `.js` SHA-256 哈希使 `'unsafe-inline'` 失效、导致「珊瑚水族馆 3.0.0」第 3 层沙箱鱼群/水母/波纹与 HTML 产物 `srcdoc` 内联脚本在正式版被拦截的问题；全 4 层沙箱显式对齐 `color-scheme: light` | 已发布（2026-12-29） |
+| **v0.9.0** | Braid Bots 个人项目助手与窗口化右侧栏并排布局优化 | [WP-153 规划及 WP-154 至 WP-193 实现与十三轮审核收敛](./06-bots-plan.md)：契约 `v1.66–v1.67`、SQLite 迁移 `0009_bots.sql`、跨平台安全 `MEMORY.md` 记忆与冲突草稿全链路保护、严格计划校验与全链路脱敏、隔离 Worktree 托管执行、`BotRunner` 并发/取消/删任务/SSH 待核实恢复与 13 条 Tauri 命令、桌面 Bots 四页签工作区/统一待办去重及全套回归验证（[bots-validation.md](./research/bots-validation.md)）；同步合入 WP-194 窗口化右侧栏并排布局（`≥ 660px` 并排、`860–1019px` 临时折叠左侧栏）与玻璃皮肤极窄抽屉不透明防透字修复 | 已发布（2026-12-30） |
+| **v0.10.0** | Linux 无头常驻服务（`braid-server`）与全功能 Web 端（含远程桌面连接与按需 Linux GUI） | 将 Bots 与完整工作台能力接入常驻 Linux `braid-server`，前端补齐 HTTP/WS `BraidApi` 实现并由服务端同源托管完整 Web UI（支持 PWA 安装），彻底消除笔记本休眠/SSH 断连导致的 Bot `Reconciling`；后续按需扩展 Windows/macOS 桌面端直连远端 `braid-server` 及实验性 Linux `.deb`/`AppImage` | 规划中（待 `v0.9.0` 实机试用反馈后立项） |
 | 独立支线 | **WP-52** macOS 适配 | macOS 窗口/标题栏/子进程回收/打包签名实机适配 | 已合入 `main` |
 
 ---
@@ -93,6 +102,24 @@
 4. **WP-132（跨 Agent 协作流 Workflows 与编排进阶，契约 `v1.50`）**：支持自定义协作模板便携 JSON 导入/导出、支持从侧栏右键或新建向导将已有空闲会话直接作为 Stage 1 续接入协作流水线、支持阶段级独立 Git Worktree 隔离，以及按需显式触发 `braid.json` `scripts.check` 阶段验收并把结果自动注入下游阶段提示词。
 
 ---
+
+### v0.9.0 Braid Bots（已发布）
+
+已交付桌面个人 Bot（WP-153 至 WP-193）与窗口化右侧栏并排布局修复（WP-194）。通过既有 CLI 和独立 Worktree 执行经用户确认的单层委托，保留普通任务、定时和协作流的行为。范围、依赖与发布门槛见 [开发计划](./06-bots-plan.md)，接口与恢复策略见 [技术方案](./07-bots-design.md)。
+
+### v0.10.0（规划中）：Linux 无头常驻服务与全功能 Web 端（2026-12-30 记入）
+
+结合 `v0.9.0` 引入 Braid Bots 后的真实使用形态（长周期后台委派 + 24×7 在线 Linux 开发机），待 `v0.9.0` 试用收敛后再正式立项，按「先无头服务 + Web 端，再远程桌面接入，最后按需评估 Linux GUI 安装包」三阶段推进：
+
+1. **阶段 1（核心优先）：`braid-server` 全功能化 + 同源 Web 端 / PWA**
+   - **背景与价值**：把 Braid 引擎与 Bots 调度器直接常驻在 Linux 开发机上（单二进制 + `systemd` 服务），本地原生建 Worktree 与调用 CLI，彻底规避桌面休眠与 SSH 瞬断引起的 `Reconciling` 问题，并支持任意设备浏览器随时审批、确认计划和追踪 Bot 进度。
+   - **最小改造成本路径**：基于既有 [crates/braid-server](../crates/braid-server) 补齐 Bots（13 条命令）、项目/设置/文件/终端等 HTTP + WebSocket 路由；前端在 `apps/desktop/src/lib/ipc` 新增 `http.ts` 实现 `BraidApi` 并由 `braid-server` 同源托管 `vite build` 静态产物（复用约 95% 现有桌面端 React UI，支持浏览器 PWA 安装）。
+   - **桌面专属能力优雅降级**：目录选择器复用既有服务端目录浏览器；「在系统终端继续」降级为一键复制命令或使用内置 PTY 终端；窗口状态持久化改走浏览器本地存储。
+   - **不可突破的安全红线**：默认仅绑定 `127.0.0.1` 或 Tailscale 内网 IP（严禁无鉴权暴露 `0.0.0.0`），强制配对码/Token 鉴权、`HttpOnly` + `SameSite=Strict` 会话保护、WebSocket 鉴权与 `Origin`/CSRF 校验，继续坚持不读取/不存储任何 Agent 官方凭据文件。
+2. **阶段 2（体验升级，可选）：Windows / macOS 桌面端支持直连远端 Linux `braid-server`**
+   - 类似 VS Code Remote 模式：皮肤动效与原生窗口体验留在本地桌面，SQLite、Worktree 与 Bots 24×7 常驻远端 Linux 主机。
+3. **阶段 3（低优先级，按需）：Linux 桌面端安装包（`.deb` / `.AppImage` 实验版）**
+   - 鉴于 Linux 桌面环境与 WebKitGTK 在毛玻璃/动效/第 3 层沙箱皮肤上的兼容成本高于浏览器（Chromium），且大部分需求可被本机浏览器/PWA 覆盖，仅在存在明确 Linux 桌面原生使用诉求时再补充打包与 WebKitGTK 实机适配。
 
 ## 3. 演进原则
 - 每个工作包继续保持清晰的文件边界与独立 git worktree 交付，每次合入 `main` 均通过全量 `pnpm check`。

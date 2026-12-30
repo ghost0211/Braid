@@ -10,6 +10,14 @@ export type SkinSummary = { id: string, name: string, author?: string | null, ve
  */
 builtin: boolean, polarity: SkinPolarity, hasBackground: boolean, hasFonts: boolean, hasIcons: boolean, hasCustomCss: boolean, 
 /**
+ * `true` when the skin bundles a safe auto-applied `effects.css` stylesheet (contract v1.63).
+ */
+hasEffectsCss?: boolean, 
+/**
+ * `true` when the skin bundles a zero-privilege sandboxed procedural scene (`scene/index.html`, contract v1.65).
+ */
+hasSceneSandbox?: boolean, 
+/**
  * Count of foreground/background pairs below WCAG AA (`4.5:1`).
  */
 contrastWarningCount: number, 

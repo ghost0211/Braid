@@ -12,6 +12,14 @@ export type SkinDetail = { summary: SkinSummary, manifest: SkinManifest,
  */
 customCss?: string | null, 
 /**
+ * Safe allowlist-validated `effects.css` source text, auto-applied by default (contract v1.63).
+ */
+effectsCss?: string | null, 
+/**
+ * Validated HTML source for the zero-privilege sandboxed procedural scene (contract v1.65).
+ */
+sceneHtml?: string | null, 
+/**
  * Non-blocking WCAG contrast warnings computed across all declared variants.
  */
 contrastWarnings: Array<SkinContrastWarning>, 

@@ -3,7 +3,7 @@
   "id": "dunhuang-mural",
   "name": "Dunhuang Mural",
   "author": "Mogao Atelier",
-  "version": "2.0.0",
+  "version": "2.2.0",
   "description": "Weathered Mogao cave fresco in mineral pigments: lotus caisson ceiling, flying apsara ribbons and auspicious cloud scrolls in ochre, malachite and cinnabar.",
   "tags": [
     "dark",
@@ -135,18 +135,58 @@
     },
     "panelOpacity": 0.68,
     "panelBlurPx": 4,
-    "motion": {
-      "kind": "petals",
-      "intensity": 0.34,
-      "speed": 0.5
-    }
+    "sceneAspectRatio": 1.7778,
+    "sceneEffects": [
+      {
+        "kind": "glow",
+        "x": 0.145,
+        "y": 0.285,
+        "size": 0.11,
+        "color": "#f2c97d",
+        "intensity": 0.42,
+        "speed": 0.46
+      },
+      {
+        "kind": "glow",
+        "x": 0.855,
+        "y": 0.255,
+        "size": 0.11,
+        "color": "#f2c97d",
+        "intensity": 0.42,
+        "speed": 0.5
+      },
+      {
+        "kind": "glow",
+        "x": 0.155,
+        "y": 0.725,
+        "size": 0.105,
+        "color": "#e8b468",
+        "intensity": 0.38,
+        "speed": 0.44
+      },
+      {
+        "kind": "glow",
+        "x": 0.825,
+        "y": 0.775,
+        "size": 0.105,
+        "color": "#e8b468",
+        "intensity": 0.4,
+        "speed": 0.48
+      }
+    ]
   },
   "fonts": [],
   "icons": {
     "appLogo": "assets/icons/lotus.svg",
     "navNewChat": "assets/icons/cloud-scroll.svg",
     "composerSend": "assets/icons/ribbon-send.svg",
-    "emptyStateEmblem": "assets/icons/caisson.svg"
+    "emptyStateEmblem": "assets/icons/caisson.svg",
+    "statusRunning": "assets/icons/status-running.svg",
+    "statusStarting": "assets/icons/status-starting.svg",
+    "statusApproval": "assets/icons/status-approval.svg",
+    "statusUnread": "assets/icons/status-unread.svg",
+    "statusIdle": "assets/icons/status-idle.svg",
+    "statusFailed": "assets/icons/status-failed.svg"
   },
   "iconStrokeWidth": 1.6,
   "customCssPath": null,
@@ -155,5 +195,6 @@
     "dockStyle": "floating",
     "folderStyle": "badge",
     "projectRunningEffect": "aurora"
-  }
+  },
+  "effectsCssPath": "effects.css"
 }

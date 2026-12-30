@@ -21,6 +21,7 @@ interface ProvidersState {
   updatingProviders: Record<ProviderId, boolean>;
   load: () => Promise<void>;
   connect: () => () => void;
+  upsertProvider: (provider: ProviderInfo) => void;
   probe: (id: string) => Promise<ProviderInfo>;
   loadUsage: (id: string) => Promise<void>;
   loadModels: (id: ProviderId, refresh?: boolean) => Promise<ModelInfo[]>;
@@ -90,6 +91,7 @@ export const useProvidersStore = create<ProvidersState>((set, get) => {
       }));
     },
     connect: () => api.onProviderUpdated(upsert),
+    upsertProvider: upsert,
     probe: async (id) => {
       const provider = await api.providerProbe(id);
       upsert(provider);

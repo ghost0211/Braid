@@ -1,6 +1,6 @@
 //! Task Git worktree lifecycle: isolation path allocation, commit, merge, discard, and cleanup.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::env;
 use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
@@ -11,6 +11,7 @@ use braid_protocol::{
     WorktreePruneResult,
 };
 use braid_store::Store;
+use parking_lot::Mutex;
 use tracing::warn;
 
 use crate::approval::ApprovalBroker;
@@ -30,6 +31,60 @@ pub struct PreparedWorktree {
     pub cwd: String,
 }
 
+/// Internal options controlling worktree preparation isolation semantics.
+#[derive(Debug, Clone)]
+pub(crate) struct WorktreePrepareOptions {
+    /// Whether `braid.json` `worktree.copyFiles` should be executed (ordinary tasks: `true`; Bots: `false`).
+    pub copy_project_files: bool,
+    /// Optional explicit slug overriding `build_task_slug`.
+    pub custom_slug: Option<String>,
+}
+
+impl Default for WorktreePrepareOptions {
+    fn default() -> Self {
+        Self {
+            copy_project_files: true,
+            custom_slug: None,
+        }
+    }
+}
+
+/// Structured failure categories for managed Bot Git/worktree preparation.
+#[derive(Debug, Clone)]
+pub(crate) enum ManagedWorktreeError {
+    NotGit(String),
+    NoCommit(String),
+    IsolationViolation(String),
+    SshUnavailable(String),
+    PrepareFailed(String),
+}
+
+/// Returns `true` when `commit` is a strict non-zero 40- or 64-character hexadecimal Git commit OID.
+pub(crate) fn is_valid_git_commit_oid(commit: &str) -> bool {
+    let trimmed = commit.trim();
+    trimmed == commit
+        && matches!(trimmed.len(), 40 | 64)
+        && trimmed.bytes().all(|b| b.is_ascii_hexdigit())
+        && !trimmed.bytes().all(|b| b == b'0')
+}
+
+/// Builds a collision-free, Windows/POSIX/Git-safe slug for a managed Bot step worktree
+/// without embedding user prompt text into directory or branch names.
+pub(crate) fn build_bot_worktree_slug(step_ordinal: u32, task_id: &str) -> String {
+    let safe_id: String = task_id
+        .chars()
+        .filter(|ch| ch.is_ascii_alphanumeric())
+        .map(|ch| ch.to_ascii_lowercase())
+        .take(32)
+        .collect();
+    let suffix = if safe_id.is_empty() {
+        "step".to_owned()
+    } else {
+        safe_id
+    };
+    format!("bot-s{step_ordinal}-{suffix}")
+}
+
 /// Coordinates Git worktree allocation, commits, safe merges, and cleanup for tasks.
 pub struct WorktreeService {
     store: Store,
@@ -38,6 +93,7 @@ pub struct WorktreeService {
     approvals: Arc<ApprovalBroker>,
     sessions: SessionMap,
     worktree_root_override: Option<PathBuf>,
+    repo_locks: Mutex<HashMap<PathBuf, Arc<tokio::sync::Mutex<()>>>>,
 }
 
 impl WorktreeService {
@@ -58,7 +114,17 @@ impl WorktreeService {
             approvals,
             sessions,
             worktree_root_override,
+            repo_locks: Mutex::new(HashMap::new()),
         }
+    }
+
+    fn repo_lock(&self, canonical_repo: &Path) -> Arc<tokio::sync::Mutex<()>> {
+        let mut locks = self.repo_locks.lock();
+        Arc::clone(
+            locks
+                .entry(canonical_repo.to_path_buf())
+                .or_insert_with(|| Arc::new(tokio::sync::Mutex::new(()))),
+        )
     }
 
     /// Resolves the root directory under which Braid places isolated task worktrees.
@@ -99,6 +165,284 @@ impl WorktreeService {
         title_hint: Option<&str>,
         base_branch: Option<&str>,
     ) -> Result<PreparedWorktree> {
+        self.prepare_for_task_with_options(
+            workspace,
+            task_id,
+            title_hint,
+            base_branch,
+            WorktreePrepareOptions::default(),
+        )
+        .await
+    }
+
+    /// Resolves the current committed Git `HEAD` OID and optional short branch name for `workspace`
+    /// without mutating the working tree or index. Works for both local and SSH Git workspaces.
+    pub(crate) async fn resolve_workspace_head(
+        &self,
+        workspace: &Workspace,
+    ) -> std::result::Result<(String, Option<String>), ManagedWorktreeError> {
+        if !workspace.is_git {
+            return Err(ManagedWorktreeError::NotGit(format!(
+                "工作区 '{}' 不是 Git 仓库。",
+                workspace.name
+            )));
+        }
+        let backend = self.resolve_managed_backend(workspace).await?;
+        let git = backend
+            .git(self.git.as_ref())
+            .map_err(|err| ManagedWorktreeError::PrepareFailed(err.message))?;
+        let ws_path = Path::new(&workspace.path);
+        match git.check_repo(ws_path).await {
+            Ok(true) => {}
+            Ok(false) => {
+                return Err(ManagedWorktreeError::NotGit(format!(
+                    "工作区 '{}' 不是有效的 Git 仓库。",
+                    workspace.name
+                )));
+            }
+            Err(GitError::Ssh(err)) => {
+                return Err(ManagedWorktreeError::SshUnavailable(err.to_string()));
+            }
+            Err(err) => {
+                return Err(ManagedWorktreeError::PrepareFailed(
+                    map_git_error(err).message,
+                ));
+            }
+        }
+        let repo_root = git.repo_root(ws_path).await.map_err(|err| match err {
+            GitError::NotRepository(_) => {
+                ManagedWorktreeError::NotGit(format!("工作区 '{}' 不是 Git 仓库。", workspace.name))
+            }
+            GitError::Ssh(e) => ManagedWorktreeError::SshUnavailable(e.to_string()),
+            other => ManagedWorktreeError::PrepareFailed(map_git_error(other).message),
+        })?;
+
+        let entries = git
+            .worktree_list(&repo_root)
+            .await
+            .map_err(|err| match err {
+                GitError::Ssh(e) => ManagedWorktreeError::SshUnavailable(e.to_string()),
+                other => ManagedWorktreeError::PrepareFailed(map_git_error(other).message),
+            })?;
+
+        let matched = if git.is_remote() {
+            let root_norm = crate::ssh::normalize_posix_path(&repo_root.to_string_lossy());
+            entries
+                .iter()
+                .find(|entry| {
+                    !entry.is_bare
+                        && crate::ssh::normalize_posix_path(&entry.path.to_string_lossy())
+                            == root_norm
+                })
+                .or_else(|| entries.iter().find(|entry| !entry.is_bare))
+        } else {
+            let root_canon = canonicalize_best_effort(&repo_root).await;
+            let mut found = None;
+            for entry in &entries {
+                if entry.is_bare {
+                    continue;
+                }
+                let entry_canon = canonicalize_best_effort(&entry.path).await;
+                if paths_equal(&entry_canon, &root_canon) {
+                    found = Some(entry);
+                    break;
+                }
+            }
+            found.or_else(|| entries.iter().find(|entry| !entry.is_bare))
+        };
+
+        let Some(entry) = matched else {
+            return Err(ManagedWorktreeError::NotGit(format!(
+                "无法读取工作区 '{}' 的 Git 工作树信息。",
+                workspace.name
+            )));
+        };
+        let Some(head) = entry.head.as_deref().filter(|h| is_valid_git_commit_oid(h)) else {
+            return Err(ManagedWorktreeError::NoCommit(format!(
+                "工作区 '{}' 尚无提交记录，无法确定固定基线。",
+                workspace.name
+            )));
+        };
+        git.verify_base_ref(&repo_root, head)
+            .await
+            .map_err(|err| match err {
+                GitError::Ssh(e) => ManagedWorktreeError::SshUnavailable(e.to_string()),
+                GitError::BranchNotFound(_) | GitError::EmptyRepository(_) => {
+                    ManagedWorktreeError::NoCommit(format!(
+                        "工作区 '{}' 的基线提交不可用。",
+                        workspace.name
+                    ))
+                }
+                other => ManagedWorktreeError::PrepareFailed(map_git_error(other).message),
+            })?;
+
+        Ok((head.to_owned(), entry.branch.clone()))
+    }
+
+    /// Allocates an isolated Git worktree strictly pinned to `base_commit` for a managed Bot step.
+    ///
+    /// Guarantees:
+    /// - Rejects non-Git workspaces, missing/invalid `base_commit`, or disabled/unreachable SSH hosts
+    ///   without ever falling back to `workspace.path`.
+    /// - Never executes `braid.json` `worktree.copyFiles`.
+    /// - Verifies post-creation that the checked-out commit equals `base_commit` and the resulting
+    ///   worktree directory and `cwd` are strictly distinct from `workspace.path` and `repo_root`.
+    pub(crate) async fn prepare_for_managed_bot_step(
+        &self,
+        workspace: &Workspace,
+        task_id: &str,
+        step_ordinal: u32,
+        base_commit: &str,
+    ) -> std::result::Result<PreparedWorktree, ManagedWorktreeError> {
+        let base_commit = base_commit.trim();
+        if !is_valid_git_commit_oid(base_commit) {
+            return Err(ManagedWorktreeError::NoCommit(
+                "托管 Bot 步骤必须锁定到有效的完整 Git 提交 OID，已拒绝派发。".into(),
+            ));
+        }
+        if !workspace.is_git {
+            return Err(ManagedWorktreeError::NotGit(format!(
+                "工作区 '{}' 不是 Git 仓库，托管 Bot 禁止回退到原工作目录。",
+                workspace.name
+            )));
+        }
+
+        let backend = self.resolve_managed_backend(workspace).await?;
+        let git = backend
+            .git(self.git.as_ref())
+            .map_err(|err| ManagedWorktreeError::PrepareFailed(err.message))?;
+        let ws_path = Path::new(&workspace.path);
+        match git.check_repo(ws_path).await {
+            Ok(true) => {}
+            Ok(false) => {
+                return Err(ManagedWorktreeError::NotGit(format!(
+                    "工作区 '{}' 当前不是有效的 Git 仓库，已拒绝派发。",
+                    workspace.name
+                )));
+            }
+            Err(GitError::Ssh(err)) => {
+                return Err(ManagedWorktreeError::SshUnavailable(err.to_string()));
+            }
+            Err(err) => {
+                return Err(ManagedWorktreeError::PrepareFailed(
+                    map_git_error(err).message,
+                ));
+            }
+        }
+        let repo_root = git.repo_root(ws_path).await.map_err(|err| match err {
+            GitError::NotRepository(_) => ManagedWorktreeError::NotGit(format!(
+                "工作区 '{}' 不是 Git 仓库，已拒绝派发。",
+                workspace.name
+            )),
+            GitError::Ssh(e) => ManagedWorktreeError::SshUnavailable(e.to_string()),
+            other => ManagedWorktreeError::PrepareFailed(map_git_error(other).message),
+        })?;
+        git.verify_base_ref(&repo_root, base_commit)
+            .await
+            .map_err(|err| match err {
+                GitError::Ssh(e) => ManagedWorktreeError::SshUnavailable(e.to_string()),
+                GitError::BranchNotFound(_) | GitError::InvalidBranch(_) => {
+                    ManagedWorktreeError::PrepareFailed(format!(
+                        "指定的固定基线提交 '{base_commit}' 在仓库中不存在，已拒绝派发。"
+                    ))
+                }
+                other => ManagedWorktreeError::PrepareFailed(map_git_error(other).message),
+            })?;
+
+        let slug = build_bot_worktree_slug(step_ordinal, task_id);
+        let prepared = self
+            .prepare_for_task_with_options(
+                workspace,
+                task_id,
+                None,
+                Some(base_commit),
+                WorktreePrepareOptions {
+                    copy_project_files: false,
+                    custom_slug: Some(slug),
+                },
+            )
+            .await
+            .map_err(|err| {
+                if err.code == BraidError::PROVIDER_UNAVAILABLE && workspace.ssh_host_id.is_some() {
+                    ManagedWorktreeError::SshUnavailable(err.message)
+                } else {
+                    ManagedWorktreeError::PrepareFailed(err.message)
+                }
+            })?;
+
+        // Post-creation strict isolation check: commit OID must match exactly and working tree
+        // must never alias the main workspace or repo root.
+        let commit_matches = prepared.info.base_commit.eq_ignore_ascii_case(base_commit);
+        let paths_isolated = if workspace.ssh_host_id.is_some() {
+            let wt_norm = crate::ssh::normalize_posix_path(&prepared.info.path);
+            let cwd_norm = crate::ssh::normalize_posix_path(&prepared.cwd);
+            let ws_norm = crate::ssh::normalize_posix_path(&workspace.path);
+            let repo_norm = crate::ssh::normalize_posix_path(&repo_root.to_string_lossy());
+            wt_norm != ws_norm && wt_norm != repo_norm && cwd_norm != ws_norm
+        } else {
+            let wt_canon = canonicalize_best_effort(Path::new(&prepared.info.path)).await;
+            let cwd_canon = canonicalize_best_effort(Path::new(&prepared.cwd)).await;
+            let ws_canon = canonicalize_best_effort(ws_path).await;
+            let repo_canon = canonicalize_best_effort(&repo_root).await;
+            !paths_equal(&wt_canon, &ws_canon)
+                && !paths_equal(&wt_canon, &repo_canon)
+                && !paths_equal(&cwd_canon, &ws_canon)
+                && (paths_equal(&cwd_canon, &wt_canon) || is_strictly_under(&cwd_canon, &wt_canon))
+        };
+
+        if !commit_matches || !paths_isolated {
+            self.rollback_prepared(workspace, &prepared.info).await;
+            return Err(ManagedWorktreeError::IsolationViolation(
+                "托管 Bot Worktree 隔离核验未通过（基线提交或隔离目录不满足要求），已回滚并拒绝派发。"
+                    .into(),
+            ));
+        }
+
+        Ok(prepared)
+    }
+
+    async fn resolve_managed_backend(
+        &self,
+        workspace: &Workspace,
+    ) -> std::result::Result<WorkspaceBackend, ManagedWorktreeError> {
+        if let Some(host_id) = workspace.ssh_host_id.as_deref() {
+            let host = self
+                .store
+                .ssh_hosts()
+                .get(host_id)
+                .await
+                .map_err(|err| ManagedWorktreeError::PrepareFailed(map_store_error(err).message))?
+                .ok_or_else(|| {
+                    ManagedWorktreeError::SshUnavailable(format!(
+                        "SSH 主机 '{host_id}' 已删除或不存在。"
+                    ))
+                })?;
+            if !host.enabled {
+                return Err(ManagedWorktreeError::SshUnavailable(format!(
+                    "SSH 主机 '{}' 已停用。",
+                    host.name
+                )));
+            }
+        }
+        WorkspaceBackend::for_workspace(&self.store, workspace)
+            .await
+            .map_err(|err| {
+                if workspace.ssh_host_id.is_some() {
+                    ManagedWorktreeError::SshUnavailable(err.message)
+                } else {
+                    ManagedWorktreeError::PrepareFailed(err.message)
+                }
+            })
+    }
+
+    async fn prepare_for_task_with_options(
+        &self,
+        workspace: &Workspace,
+        task_id: &str,
+        title_hint: Option<&str>,
+        base_branch: Option<&str>,
+        options: WorktreePrepareOptions,
+    ) -> Result<PreparedWorktree> {
         let backend = WorkspaceBackend::for_workspace(&self.store, workspace).await?;
         let git = backend.git(self.git.as_ref())?;
         let ws_path = Path::new(&workspace.path);
@@ -123,7 +467,9 @@ impl WorktreeService {
                 .map_err(map_git_error)?;
         }
 
-        let slug = build_task_slug(title_hint, task_id);
+        let slug = options
+            .custom_slug
+            .unwrap_or_else(|| build_task_slug(title_hint, task_id));
         let branch = format!("braid/{slug}");
         if let WorkspaceBackend::Remote(ssh) = backend {
             let canonical_ws = ssh
@@ -178,10 +524,15 @@ impl WorktreeService {
         let bucket = repo_bucket_name(&canonical_repo);
         let worktree_path = self.resolve_worktree_root().await.join(bucket).join(&slug);
 
+        // Serialize concurrent `git worktree add` invocations against the same local repository
+        // so parallel Bot workers or simultaneous runs never collide on Windows `.git` lockfiles.
+        let repo_lock = self.repo_lock(&canonical_repo);
+        let _repo_guard = repo_lock.lock().await;
         let info = git
             .worktree_add(&repo_root, &worktree_path, &branch, base_ref)
             .await
             .map_err(map_git_error)?;
+        drop(_repo_guard);
 
         let cwd = match relative_subdir {
             Some(rel) => PathBuf::from(&info.path)
@@ -191,34 +542,36 @@ impl WorktreeService {
             None => info.path.clone(),
         };
 
-        let target = PathBuf::from(&info.path);
-        let report = tokio::task::spawn_blocking(move || {
-            crate::project_config::copy_files(&repo_root, &target)
-        })
-        .await;
-        match report {
-            Ok(Ok(None)) => {}
-            Ok(Ok(Some(report))) => {
-                let level = if report.rejected.is_empty() {
-                    NoticeLevel::Info
-                } else {
-                    NoticeLevel::Warning
-                };
-                self.copy_notice(
+        if options.copy_project_files {
+            let target = PathBuf::from(&info.path);
+            let report = tokio::task::spawn_blocking(move || {
+                crate::project_config::copy_files(&repo_root, &target)
+            })
+            .await;
+            match report {
+                Ok(Ok(None)) => {}
+                Ok(Ok(Some(report))) => {
+                    let level = if report.rejected.is_empty() {
+                        NoticeLevel::Info
+                    } else {
+                        NoticeLevel::Warning
+                    };
+                    self.copy_notice(
+                        task_id,
+                        level,
+                        format!(
+                            "worktree.copyFiles · 已复制 {}，缺失跳过 {:?}，拒绝 {:?}",
+                            report.copied, report.skipped, report.rejected
+                        ),
+                    );
+                }
+                Ok(Err(err)) => self.copy_notice(task_id, NoticeLevel::Warning, err.message),
+                Err(err) => self.copy_notice(
                     task_id,
-                    level,
-                    format!(
-                        "worktree.copyFiles · 已复制 {}，缺失跳过 {:?}，拒绝 {:?}",
-                        report.copied, report.skipped, report.rejected
-                    ),
-                );
+                    NoticeLevel::Warning,
+                    format!("worktree.copyFiles: {err}"),
+                ),
             }
-            Ok(Err(err)) => self.copy_notice(task_id, NoticeLevel::Warning, err.message),
-            Err(err) => self.copy_notice(
-                task_id,
-                NoticeLevel::Warning,
-                format!("worktree.copyFiles: {err}"),
-            ),
         }
         Ok(PreparedWorktree { info, cwd })
     }

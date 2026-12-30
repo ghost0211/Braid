@@ -2,6 +2,8 @@
 import type { SkinBackgroundLayer } from "./SkinBackgroundLayer.js";
 import type { SkinBackgroundMotion } from "./SkinBackgroundMotion.js";
 import type { SkinSceneEffect } from "./SkinSceneEffect.js";
+import type { SkinSceneLayer } from "./SkinSceneLayer.js";
+import type { SkinSceneSandbox } from "./SkinSceneSandbox.js";
 
 /**
  * Optional background layers and frosted-glass panel settings for a skin.
@@ -28,6 +30,14 @@ panelOpacity?: number | null,
  */
 panelBlurPx?: number | null, 
 /**
+ * Translucent composer card opacity (`0.25..=1.0`, contract v1.58).
+ */
+composerOpacity?: number | null, 
+/**
+ * Composer card frosted blur radius in pixels (`0.0..=24.0`, contract v1.58).
+ */
+composerBlurPx?: number | null, 
+/**
  * Optional zero-script GPU dynamic background layer.
  */
 motion?: SkinBackgroundMotion | null, 
@@ -35,6 +45,14 @@ motion?: SkinBackgroundMotion | null,
  * Optional anchored micro-effects locked to wallpaper pixels (max 24 entries; contract v1.55).
  */
 sceneEffects?: Array<SkinSceneEffect>, 
+/**
+ * Optional declarative GPU-composited image layers locked to cover wallpaper geometry (max 24 entries; contract v1.64).
+ */
+sceneLayers?: Array<SkinSceneLayer>, 
+/**
+ * Optional zero-privilege sandboxed procedural Canvas/WebGL scene (`scene/index.html`, contract v1.65).
+ */
+sceneSandbox?: SkinSceneSandbox | null, 
 /**
  * Optional intrinsic wallpaper aspect ratio (`width / height`, e.g. `1.7778` for 16:9; contract v1.55).
  */

@@ -101,6 +101,26 @@ pub fn convert_codex_models(raw: &[CodexModel]) -> Vec<ModelInfo> {
     out
 }
 
+/// Builds a deduplicated [`ModelInfo`] list from custom model IDs configured on an active
+/// third-party Codex gateway profile (preserving declared order and marking the first default).
+pub fn build_custom_codex_models(custom_models: &[String]) -> Vec<ModelInfo> {
+    let mut out = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    for raw in custom_models {
+        let id = raw.trim();
+        if id.is_empty() || !seen.insert(id.to_ascii_lowercase()) {
+            continue;
+        }
+        out.push(ModelInfo {
+            id: id.to_string(),
+            display_name: id.to_string(),
+            efforts: vec![Effort::Low, Effort::Medium, Effort::High, Effort::XHigh],
+            is_default: out.is_empty(),
+        });
+    }
+    out
+}
+
 /// Returns the user-selectable Codex collaboration modes advertised in `SessionStarted`.
 pub fn default_codex_modes() -> Vec<ModeInfo> {
     vec![

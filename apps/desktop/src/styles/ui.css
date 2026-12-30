@@ -236,7 +236,7 @@ textarea,
 .ui-status[data-status="awaitingApproval"] {
   color: var(--status-approval);
 }
-.ui-status[data-status="awaitingApproval"] svg {
+.ui-status[data-status="awaitingApproval"]:not([data-custom-icon="true"]) svg {
   fill: currentColor;
 }
 .ui-status[data-status="failed"] {

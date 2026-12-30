@@ -3,7 +3,7 @@
   "id": "ocean-abyss",
   "name": "Ocean Abyss",
   "author": "Tidal Studio",
-  "version": "2.0.0",
+  "version": "2.3.0",
   "description": "Deep-sea teal workspace with caustic light rays, glass panels, and calm high-contrast code colors.",
   "tags": [
     "dark",
@@ -13,7 +13,7 @@
     "glass",
     "fonts",
     "animated",
-    "ripples",
+    "ocean",
     "nature"
   ],
   "previewSwatches": [
@@ -132,20 +132,114 @@
     },
     "panelOpacity": 0.66,
     "panelBlurPx": 4,
-    "motion": {
-      "kind": "ripples",
-      "intensity": 0.55,
-      "speed": 0.85
-    }
+    "composerOpacity": 0.56,
+    "composerBlurPx": 14,
+    "sceneAspectRatio": 1.7778,
+    "sceneEffects": [
+      {
+        "kind": "glow",
+        "x": 0.48,
+        "y": 0.04,
+        "size": 0.24,
+        "color": "#7ce8ff",
+        "intensity": 0.68,
+        "speed": 0.68
+      },
+      {
+        "kind": "beam",
+        "x": 0.48,
+        "y": 0.02,
+        "size": 0.42,
+        "color": "#6ee6ff",
+        "intensity": 0.62,
+        "speed": 0.62,
+        "angleDeg": 90
+      },
+      {
+        "kind": "beam",
+        "x": 0.4,
+        "y": 0.03,
+        "size": 0.38,
+        "color": "#5ad8f5",
+        "intensity": 0.54,
+        "speed": 0.56,
+        "angleDeg": 112
+      },
+      {
+        "kind": "beam",
+        "x": 0.56,
+        "y": 0.03,
+        "size": 0.38,
+        "color": "#5ad8f5",
+        "intensity": 0.54,
+        "speed": 0.58,
+        "angleDeg": 68
+      },
+      {
+        "kind": "glow",
+        "x": 0.175,
+        "y": 0.728,
+        "size": 0.095,
+        "color": "#5ef5e8",
+        "intensity": 0.84,
+        "speed": 0.78
+      },
+      {
+        "kind": "glow",
+        "x": 0.831,
+        "y": 0.662,
+        "size": 0.085,
+        "color": "#5ef5e8",
+        "intensity": 0.82,
+        "speed": 0.72
+      },
+      {
+        "kind": "shimmer",
+        "x": 0.49,
+        "y": 0.15,
+        "size": 0.28,
+        "color": "#7ce8ff",
+        "intensity": 0.68,
+        "speed": 0.74
+      },
+      {
+        "kind": "shimmer",
+        "x": 0.43,
+        "y": 0.29,
+        "size": 0.26,
+        "color": "#54d6ef",
+        "intensity": 0.62,
+        "speed": 0.66
+      },
+      {
+        "kind": "shimmer",
+        "x": 0.56,
+        "y": 0.33,
+        "size": 0.26,
+        "color": "#54d6ef",
+        "intensity": 0.6,
+        "speed": 0.7
+      }
+    ]
   },
   "fonts": [],
-  "icons": {},
+  "icons": {
+    "statusRunning": "assets/icons/status-running.svg",
+    "statusStarting": "assets/icons/status-starting.svg",
+    "statusApproval": "assets/icons/status-approval.svg",
+    "statusUnread": "assets/icons/status-unread.svg",
+    "statusIdle": "assets/icons/status-idle.svg",
+    "statusFailed": "assets/icons/status-failed.svg"
+  },
   "iconStrokeWidth": 1.6,
   "customCssPath": null,
+  "effectsCssPath": "effects.css",
   "effects": {
     "runningEffect": "pulse",
     "dockStyle": "pill",
     "folderStyle": "tinted",
-    "projectRunningEffect": "aurora"
+    "projectRunningEffect": "aurora",
+    "composerStyle": "pill",
+    "composerEffect": "aurora"
   }
 }

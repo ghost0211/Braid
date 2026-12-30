@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" fill="none">
+  <path d="M8 2.4c1.8 2.2 2.4 4.4 0 6.8-2.4-2.4-1.8-4.6 0-6.8z" fill="currentColor" fill-opacity="0.28" stroke="currentColor" stroke-width="1.15"/>
+  <path d="M3.2 9.4c1.8-1.4 3.6-1 4.8 1.6-2.5.4-4.1-.2-4.8-1.6zm9.6 0c-1.8-1.4-3.6-1-4.8 1.6 2.5.4 4.1-.2 4.8-1.6z" stroke="currentColor" stroke-width="1.15" stroke-linejoin="round"/>
+  <circle cx="8" cy="11.4" r="1.2" fill="currentColor">
+    <animate attributeName="opacity" values="0.5;1;0.5" dur="2.2s" repeatCount="indefinite"/>
+  </circle>
+</svg>

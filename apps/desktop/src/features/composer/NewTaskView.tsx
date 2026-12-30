@@ -21,6 +21,7 @@ import {
 import { type MessageKey, useT } from "../../i18n";
 import { api } from "../../lib/ipc";
 import { useDraftsStore } from "../../stores/drafts";
+import { useProviderAuthStore } from "../../stores/provider-auth";
 import { useProvidersStore } from "../../stores/providers";
 import { useSettingsStore } from "../../stores/settings";
 import { useSshHostsStore } from "../../stores/ssh-hosts";
@@ -37,6 +38,11 @@ import {
 import "../compare/compare.css";
 import { ContextWindowRing } from "../usage/ContextWindowRing";
 import { AgentRecommendationBanner } from "./AgentRecommendationBanner";
+import {
+  mergeAuthSlashCommands,
+  parseAuthSlashCommand,
+  supportsBuiltinAuthCommand,
+} from "./auth-commands";
 import { BranchPicker } from "./BranchPicker";
 import { ModelEffortPicker } from "./ModelEffortPicker";
 import {
@@ -268,10 +274,9 @@ export function NewTaskView() {
     ready.find(({ id }) => !id.startsWith("ssh:")) ??
     ready[0];
   const { models, failed: modelListFailed } = useProviderModels(provider?.id);
-  const { commands, pending: commandsPending } = useProviderCommands(
-    provider?.id,
-    workspace?.id ?? null,
-  );
+  const { commands: rawCommands, pending: commandsPending } =
+    useProviderCommands(provider?.id, workspace?.id ?? null);
+  const commands = mergeAuthSlashCommands(provider?.id, rawCommands);
   const workspaceModel =
     workspace?.defaultModel &&
     (!workspace.defaultProvider || provider?.id === workspace.defaultProvider)
@@ -318,6 +323,29 @@ export function NewTaskView() {
     if (!provider || creating.current) return;
     const liveDraft = useDraftsStore.getState().drafts[draftId] ?? next;
     if (!hasPrompt(liveDraft)) return;
+    if (liveDraft.images.length === 0 && !liveDraft.files?.length) {
+      const authCmd = parseAuthSlashCommand(liveDraft.text);
+      if (authCmd) {
+        const support = supportsBuiltinAuthCommand(provider.id);
+        if (
+          (authCmd.action === "login" && support.login) ||
+          (authCmd.action === "logout" && support.logout)
+        ) {
+          setError("");
+          useDraftsStore.getState().clear(draftId, liveDraft);
+          if (authCmd.action === "login") {
+            useProviderAuthStore
+              .getState()
+              .openLogin(provider.id, authCmd.target);
+          } else {
+            useProviderAuthStore
+              .getState()
+              .openLogout(provider.id, authCmd.target);
+          }
+          return;
+        }
+      }
+    }
     creating.current = true;
     setPending(true);
     setError("");

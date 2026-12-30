@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" fill="none">
+  <circle cx="8" cy="8" r="5.4" stroke="currentColor" stroke-opacity="0.22" stroke-width="1.15"/>
+  <g>
+    <path d="M3.3 5.3a5.4 5.4 0 0 1 9.4 0" stroke="currentColor" stroke-width="1.35" stroke-linecap="round"/>
+    <animateTransform attributeName="transform" type="rotate" from="0 8 8" to="360 8 8" dur="3.8s" repeatCount="indefinite"/>
+  </g>
+  <circle cx="8" cy="8" r="1.6" fill="currentColor" fill-opacity="0.75"/>
+</svg>

@@ -703,3 +703,164 @@
   - `Workspace` 末尾追加可选字段 `additionalPaths?: string[]`（Rust：`additional_paths: Vec<String>`，`#[serde(default, skip_serializing_if = "Vec::is_empty")]`）。
   - `WorkspacePatch` 末尾追加可选可空字段 `additionalPaths?: string[] | null`（Rust：`additional_paths: Option<Vec<String>>`；省略或 `null` 表示保持不变，`[]` 表示清空所有附加目录，非空数组表示替换为经校验去重后的同端目录列表）。
 - **影响范围**：`braid-protocol` / `@braid/protocol-ts`、`braid-store`（`workspaces.rs`）、`braid-core`（`workspace.rs`、`support.rs`、`diff.rs`、`provider.rs`、`session.rs`、`side_question.rs`）、`braid-provider-{agy,claude,codex}` 与前端 `lib/ipc/mock.ts`、`features/sidebar/{WorkspaceRowMenu.tsx, RemoteDirPickerDialog.tsx}`、`features/changes/FilesPanel.tsx`、`styles/shell.css`、`i18n/{zh-CN,en}.ts`。均为向后兼容追加。
+
+## v1.58 · 2026-12-28 · 输入框可调节磨砂玻璃、皮肤样式与动态效果（兼容追加）
+
+依据 `02-architecture.md` 第 10 节流程，在 `SkinBackgroundConfig` 与 `SkinEffectsConfig` 末尾向后兼容追加可选字段并新增 `SkinComposerStyle` / `SkinComposerEffect` 枚举，不修改任何既有命令签名，零 SQLite 表结构迁移、零新增第三方依赖。
+
+- **动机**：带壁纸与毛玻璃面板的皮肤下，主输入框卡片 `.prompt-editor` 原本保持实心不透明底色且无法由皮肤声明样式或动效。通过新增可调节磨砂玻璃参数与声明式零脚本样式/动效字段，允许皮肤作者和用户在外观页微调卡片与皮肤工坊中自由定制输入框的通透度、模糊度、外观风格与纯 GPU 动效（旧版皮肤无需重新打包即可在玻璃皮肤下自动获得柔和磨砂效果，未知未来枚举沿用 WP-136 前向兼容优雅降级）。
+- **新增与扩展 DTO（`crates/braid-protocol/src/skins.rs` → `@braid/protocol-ts`）**：
+  - `SkinBackgroundConfig` 追加可选可空字段 `composerOpacity?: number | null`（`0.25..=1.0`）与 `composerBlurPx?: number | null`（`0.0..=24.0`）。
+  - 新增 `SkinComposerStyle`（`default | glass | pill | minimal | bordered | floating`）与 `SkinComposerEffect`（`none | glow | borderFlow | shimmer | aurora | pulse`）。
+  - `SkinEffectsConfig` 追加可选可空字段 `composerStyle?: SkinComposerStyle | null` 与 `composerEffect?: SkinComposerEffect | null`。
+- **安全与前向兼容校验（`crates/braid-core/src/skins.rs`）**：
+  - 校验 `background.composerOpacity`（`0.25..=1.0`）与 `background.composerBlurPx`（`0.0..=24.0`），并将二者纳入 `has_background_config` 判定。
+  - 清单前向兼容预处理器对未知未来 `effects.composerStyle` / `effects.composerEffect` 记录 `tracing::warn!` 并自动降级为默认。
+- **影响范围**：`braid-protocol` / `@braid/protocol-ts`、`braid-core/src/skins.rs`、前端 `styles/tokens.css`、`stores/{skin-overrides.ts, skins.ts}`、`features/skins/{runtime.ts, SkinDisplayTuningCard.tsx, SkinStudioDialog.tsx, skins.css}`、`features/composer/PromptEditor.tsx`、`i18n/{zh-CN,en}.ts` 与官方市场 5 套代表性皮肤升级。均为向后兼容追加。
+
+## v1.59 · 2026-12-28 · WP-147 实时水族馆（兼容追加）
+
+- 动机是让皮肤使用客户端实时模拟的游鱼与水母，避免固定时长视频反复播放。
+- `SkinBackgroundMotionKind` 追加 `aquarium`，沿用 `background.motion.intensity` 和 `speed` 的范围与默认值。客户端内置绘制逻辑，市场包仍只提供声明式配置和静态素材。已有枚举、IPC、持久化结构不变。旧客户端按 WP-136 前向兼容策略去掉未知 motion，保留背景图。
+- 影响范围为 Rust 协议、生成的 TypeScript、皮肤工坊、客户端背景渲染及 WP-146 官方市场包和 mock 目录。
+
+## v1.60 · 2026-12-28 · WP-150 实时风车叶片（兼容追加）
+
+- 动机：海风磨坊把风车叶片预先编码进 30 fps 视频。刚体旋转在高刷新率屏幕上会出现步进，掉帧时叶尖每次跳动更明显。
+- `SkinBackgroundMotionKind` 追加 `windmill`。客户端内置叶片、轮毂和墙面投影，按 `background.app` 的 `fit`、`position` 与 `sceneAspectRatio` 对齐壁纸，由合成器按屏幕刷新率旋转。`speed` 沿用 `0.25..=2.0`，`intensity` 不使用。已有枚举、IPC、持久化结构不变。
+- 旧客户端按 WP-136 前向兼容策略去掉未知 motion。海风磨坊 2.0.0 的视频不含叶片，因此市场最低版本设为 0.8.7。
+- 影响范围：Rust 协议、生成的 TypeScript、皮肤工坊、客户端背景渲染、市场构建脚本、海风磨坊市场包和 mock 目录。
+
+## v1.61 · 2026-12-29 · 内置 Agent `/login`、`/logout` 与认证状态（兼容追加）
+
+依据 `02-architecture.md` 第 10 节流程，新增独立的 `provider_auth.rs` 契约模块与 5 个认证 IPC 命令，不修改任何既有命令签名或实体字段，零 SQLite 迁移、零新增第三方依赖，全程严格遵守不读取/不存储 Agent 凭据文件的安全红线。
+
+- **动机**：支持在设置页 Provider 卡片与对话输入框（`/login`、`/logout`）内直接完成内置 Agent（含 SSH 远端）的登录、退出登录与账号切换，并在界面呈现非敏感认证来源标签（如 ChatGPT 订阅 / Claude 订阅 / 第三方网关）。
+- **新增 DTO（`crates/braid-protocol/src/provider_auth.rs` → `@braid/protocol-ts`）**：
+  - `ProviderAuthMode`（`native | terminal | unsupported`）
+  - `ProviderAuthInfo`（`providerId`、`supportsLogin`、`supportsLogout`、`loginMode`、`isRemote`、`loginCommand`、`logoutCommand?`、`authSource?`、`requiresTarget`、`targetSuggestions`）
+  - `ProviderAuthLoginMethod`（`default | browser | deviceCode | terminal`）
+  - `ProviderAuthLoginStartResult`（`oAuth | deviceCode | pty | completed`）
+  - `ProviderAuthLoginEvent`（`output | exited | completed`）
+  - `ProviderAuthLogoutResult`（`provider`、`output?`、`authSource?`）
+- **新增 IPC Commands**：
+  - `provider_auth_info(providerId) -> ProviderAuthInfo`
+  - `provider_auth_login_start(providerId, method?, target?, cols?, rows?, onEvent) -> ProviderAuthLoginStartResult`
+  - `provider_auth_login_cancel(sessionId) -> ()`
+  - `provider_auth_logout(providerId, target?) -> ProviderAuthLogoutResult`
+  - `provider_auth_open_external_terminal(providerId, target?) -> ()`
+- **影响范围**：`braid-protocol` / `@braid/protocol-ts`、`braid-pty`、`braid-core`、`braid-provider-{codex,claude,agy,opencode,pi}`、`braid-acp`、`apps/desktop/src-tauri` 与前端 `lib/ipc`、`features/settings/{ProviderAuthDialog,ProvidersSection,provider-meta}`、`features/composer/{Composer,NewTaskView,auth-commands}`、`app/AppShell`。均为向后兼容追加。
+
+## v1.62 · 2026-12-29 · Claude Code & Codex 第三方模型 / 兼容网关配置（兼容追加）
+
+依据 `02-architecture.md` 第 10 节流程，向 `ProviderConfig` 追加非敏感的第三方端点配置结构与 4 个密钥链 / 连通性测试 IPC 命令。API Key 绝不落盘到 SQLite `braid.db` 或以明文经 IPC 返回，采用「系统原生 Keychain + 环境变量引用」双模式安全管理。
+
+- **动机**：支持为 Claude Code 与 Codex（含 SSH 远端）配置多套第三方模型 / 兼容网关方案（DeepSeek、GLM、Kimi、MiniMax、OpenRouter、阿里云百炼、硅基流动、Ollama/LM Studio、自建网关等），支持一键在「官方账号」与「第三方网关」间无损切换、`/models` 连通性测试与模型自动拉取。
+- **新增 / 追加 DTO（`crates/braid-protocol/src/provider_endpoints.rs`、`ipc.rs` → `@braid/protocol-ts`）**：
+  - `ProviderConfig` 兼容追加可选字段 `activeEndpointId?: string | null` 与 `endpoints?: ProviderEndpointProfile[]`（存放在既有 `provider_configs.config_json`，零 SQLite 迁移）。
+  - `ProviderEndpointKeySource`（`keychain | envVar | none`）
+  - `ProviderEndpointAuthHeader`（`authToken | apiKey`）
+  - `ProviderEndpointWireApi`（`responses`）
+  - `ProviderEndpointModelMapping`（`sonnet?`、`opus?`、`haiku?`）
+  - `ProviderEndpointProfile`（`id`、`name`、`preset?`、`baseUrl`、`keySource`、`envVarName?`、`authHeader`、`wireApi`、`defaultModel?`、`models`、`modelMapping?`、`disableNonessentialTraffic`）
+  - `ProviderEndpointSecretStatus`（`endpointId`、`hasKeychainSecret`、`envVarPresent`）
+  - `ProviderEndpointTestRequest`（`providerId`、`endpoint`、`apiKeyOverride?`）
+  - `ProviderEndpointTestResult`（`ok`、`latencyMs`、`statusCode?`、`models`、`message`）
+- **新增 IPC Commands**：
+  - `provider_endpoint_secret_set(providerId, endpointId, secret) -> ProviderEndpointSecretStatus`
+  - `provider_endpoint_secret_delete(providerId, endpointId) -> ProviderEndpointSecretStatus`
+  - `provider_endpoint_secret_status(providerId, endpointIds?) -> ProviderEndpointSecretStatus[]`
+  - `provider_endpoint_test(request: ProviderEndpointTestRequest) -> ProviderEndpointTestResult`
+- **影响范围**：`braid-protocol` / `@braid/protocol-ts`、`braid-core`（新增 `keyring` 依赖与 `provider_endpoints` 模块）、`braid-provider-claude`、`braid-provider-codex`、`apps/desktop/src-tauri` 与前端 `lib/ipc`、`features/settings/{ProviderEndpointsPanel,endpoint-presets,ProvidersSection,provider-meta,settings.css}`、`i18n/{zh-CN,en}.ts`。均为向后兼容追加。
+
+## v1.63 · 2026-12-29 · 皮肤动效解耦第 1 层：安全 `effects.css`、SVG 声明式动画与全状态图标槽（兼容追加）
+
+依据 `02-architecture.md` 第 10 节流程，兼容追加皮肤包默认生效的安全动效样式层与完整会话状态图标槽，让皮肤作者无需修改主程序代码即可自定义会话状态动画、项目运行动效、输入框动效与动态 SVG 状态图标。
+
+- **动机**：此前修改皮肤的会话状态动画必须改动主程序 `skins.css` 或新增 Rust 枚举，且 SVG 清洗器会移除 `<animate*>` 标签、`TaskRow` 也不渲染自定义状态图标槽，导致皮肤与主程序强耦合。
+- **新增 / 追加 DTO（`crates/braid-protocol/src/skins.rs` → `@braid/protocol-ts`）**：
+  - `SkinIconSlot` 兼容追加 5 个状态槽位：`statusIdle`、`statusStarting`、`statusApproval`、`statusFailed`、`statusUnread`（与既有 `statusRunning` 组成完整会话状态集合）。
+  - `SkinManifest` 兼容追加可选字段 `effectsCssPath?: string | null`（默认约定 `"effects.css"`）。
+  - `SkinSummary` 兼容追加可选字段 `hasEffectsCss?: boolean`。
+  - `SkinDetail` 与 `SaveCustomSkinInput` 兼容追加可选字段 `effectsCss?: string | null`。
+- **安全与运行时约束**：
+  - `effects.css` 由 Rust（`validate_effects_css`）与前端（`sanitizeAndRewriteEffectsCss`）双层强校验：上限 64 KiB，仅允许 `@keyframes`、安全 `@media`、公开皮肤语义钩子选择器白名单与纯视觉/动效属性白名单（禁止外部协议、`position: fixed/sticky`、`display: none`、非空 `content`、`pointer-events` 劫持等），默认自动生效（安全模式下禁用），且不影响既有 `custom.css` 的显式授权开关语义。
+  - Rust `sanitize_svg` 与前端 `parseSafeSvgElement` 同步放行纯视觉 `<animate>` / `<animateTransform>` / `<animateMotion>` / `<mpath>`（严格校验 `attributeName` 视觉白名单与 `#id` 局部锚点）及安全动画 `<style>`，继续严禁 `<script>`、`on*`、`<foreignObject>` 与外部 URL。
+- **影响范围**：`braid-protocol` / `@braid/protocol-ts`、`braid-core/src/skins.rs`、`apps/desktop/src/features/skins/{contrast.ts,runtime.ts,presets.ts,SkinStudioDialog.tsx,SkinsSection.tsx,skins.css}`、`apps/desktop/src/components/ui/status.tsx`、`apps/desktop/src/features/sidebar/TaskRow.tsx`、`apps/desktop/src/lib/ipc/mock.ts`、`apps/desktop/src/i18n/{zh-CN,en}.ts` 与作者指南 [skin-effects-guide.md](../../docs/skin-effects-guide.md)。均为向后兼容追加。
+
+## v1.64 · 2026-12-29 · 皮肤动效解耦第 2 层：声明式 GPU 图层动画 DSL（`background.sceneLayers`）（兼容追加）
+
+依据 `02-architecture.md` 第 10 节流程，向 `SkinBackgroundConfig` 兼容追加通用声明式图层动画字段 `sceneLayers`，让风车旋转叶片/投影、摆动灯笼、漂浮云雾、摇曳小船、环绕萤火与运行态加速联动全部以纯 JSON + 静态图片/SVG 表达，无需为单个皮肤在主程序内硬编码动画枚举或 Canvas 代码。
+
+- **动机**：既有 `background.motion.kind`（如 `windmill`）把具体皮肤的几何坐标与绘制逻辑写死在主程序内，每新增一种场景动态图层都需修改客户端并发版。
+- **新增 / 追加 DTO（`crates/braid-protocol/src/skins.rs` → `@braid/protocol-ts`）**：
+  - `SkinSceneLayerMotionKind`（`none | rotate | sway | bob | drift | orbit | pulse`）
+  - `SkinSceneLayerBlendMode`（`normal | screen | multiply | overlay | softLight | lighten | darken`）
+  - `SkinSceneLayerReducedMotion`（`freeze | hide`）
+  - `SkinSceneLayerTheme`（`dark | light`）
+  - `SkinSceneLayerMotion`（`kind`、`periodMs?`、`phase?`、`restDeg?`、`direction?`、`amplitudeDeg?`、`amplitudeX?`、`amplitudeY?`、`scaleMin?`、`scaleMax?`、`opacityMin?`、`opacityMax?`、`runningSpeedMultiplier?`、`runningBoostPerTask?`、`syncGroup?`、`reducedMotion?`）
+  - `SkinSceneLayer`（`id?`、`asset`、`x`、`y`、`width`、`height?`、`originX?`、`originY?`、`opacity?`、`blendMode?`、`blurPx?`、`zIndex?`、`clipPolygon?`、`theme?`、`motion?`）
+  - `SkinBackgroundConfig` 兼容追加 `sceneLayers?: SkinSceneLayer[]`（上限 24 个图层，单图层裁剪多边形上限 24 顶点）。
+- **安全与运行时约束**：
+  - 零脚本执行；每个 `asset` 均强制校验位于包内 `assets/` 且为光栅图片或已清洗 SVG；坐标、尺寸、模糊、混合模式、速度倍率与多边形顶点均在 Rust 与前端双端范围校验。
+  - 前向兼容：未知的未来 `motion.kind` / `blendMode` / `reducedMotion` / `theme` 枚举值在解析 manifest 时安全跳过该图层并记录告警，不阻断安装。
+  - 运行时基于 Web Animations API 在 GPU 合成器驱动，自动按 `computeCoverLayout` 锁定壁纸像素坐标，支持 `syncGroup` 零漂移同步、按运行中会话数实时调速、窗口失焦暂停与 `prefers-reduced-motion: reduce` 降级。
+- **影响范围**：`braid-protocol` / `@braid/protocol-ts`、`braid-core/src/skins.rs`、`apps/desktop/src/features/skins/{scene-layers.ts,SceneLayersStage.tsx,SkinDynamicBackdrop.tsx,runtime.ts,presets.ts,SkinStudioDialog.tsx,skins.css}`、`apps/desktop/src/i18n/{zh-CN,en}.ts` 与 [skin-effects-guide.md](../../docs/skin-effects-guide.md)。均为向后兼容追加。
+
+## v1.65 · 2026-12-29 · 皮肤动效解耦第 3 层：零权限沙箱 `<iframe>` 程序化场景（`background.sceneSandbox`）（兼容追加）
+
+依据 `02-architecture.md` 第 10 节流程，向 `SkinBackgroundConfig`、`SkinSummary`、`SkinDetail` 与 `SaveCustomSkinInput` 兼容追加零权限沙箱程序化场景配置与单文件 HTML 载荷，让水族馆鱼群/水母/海龟、粒子系统、鼠标交互波纹或 WebGL 着色器背景能够 100% 封装在皮肤包内迭代，无需改动 Braid 主程序。
+
+- **动机**：此前像珊瑚水族箱这类复杂程序化 Canvas 背景只能把绘制代码（`aquarium.ts`、`reef-*.ts`）写死在客户端内；而直接放开宿主脚本会破坏桌面端安全边界。
+- **新增 / 追加 DTO（`crates/braid-protocol/src/skins.rs` → `@braid/protocol-ts`）**：
+  - `SkinSceneSandbox`（`entry`、`fpsCap?`、`speed?`、`intensity?`、`pointer?`、`reducedMotion?`）
+  - `SkinBackgroundConfig` 兼容追加 `sceneSandbox?: SkinSceneSandbox | null`
+  - `SkinSummary` 兼容追加 `hasSceneSandbox?: boolean`
+  - `SkinDetail` 与 `SaveCustomSkinInput` 兼容追加 `sceneHtml?: string | null`
+- **安全与隔离约束**：
+  - 包结构限制：仅当 `manifest.background.sceneSandbox.entry` 显式声明时，才放行该路径下的单个自包含 UTF-8 `.html` 文件（必须位于 `scene/` 目录内、≤ 256 KiB）；包内其余任何 `.html` / `.js` 文件继续一律拒绝；静态校验额外拦截 `<base>`、`<meta http-equiv="refresh">`、外链/协议加载属性与 `__TAURI__` 探针。
+  - 运行时强沙箱：仅在 `<iframe sandbox="allow-scripts">`（**不授予 `allow-same-origin`、`allow-forms`、`allow-popups`、`allow-top-navigation`、`allow-modals`、`allow-downloads`**）中以 `srcdoc` 渲染；Braid 在 `<head>` 最前强制注入不可绕过的 CSP `<meta>`（`default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; connect-src 'none'; worker-src 'none'; frame-src 'none'; object-src 'none'; media-src 'none'; font-src 'none'; form-action 'none'; base-uri 'none'`）与 `pointer-events: none`、`referrerPolicy="no-referrer"`、`tabIndex={-1}`。
+  - 单向只读桥接：宿主仅通过 `postMessage` 单向推送非敏感视觉状态（`theme`、语义调色 token、`speed`/`intensity`/`fpsCap`、`paused`/`reducedMotion`/`focused`、整数 `runningCount`、节流归一化 `pointer`、`viewport`），绝不泄露工作区路径/会话标题/凭据，也不信任或执行来自沙箱的任何指令；安全模式（`BRAID_SAFE_SKIN=1`）下完全禁载。
+- **影响范围**：`braid-protocol` / `@braid/protocol-ts`、`braid-core/src/{skin_sandbox.rs,skins.rs}`、`apps/desktop/src/features/skins/{scene-sandbox.ts,SkinSandboxBackdrop.tsx,SkinDynamicBackdrop.tsx,runtime.ts,presets.ts,SkinStudioDialog.tsx,SkinsSection.tsx,skins.css}`、`apps/desktop/src/lib/ipc/mock.ts`、`apps/desktop/src/stores/skins.ts`、`apps/desktop/src/i18n/{zh-CN,en}.ts` 与 [skin-effects-guide.md](../../docs/skin-effects-guide.md)。均为向后兼容追加。
+
+## v1.66 · 2026-12-29 · WP-154 Braid Bots v0.9.0 核心领域契约、限额与 12 个桌面 IPC 命令（兼容追加）
+
+依据 `02-architecture.md` 第 10 节流程与 [07-bots-design.md](../07-bots-design.md) §2–§6，新增独立协议模块 `crates/braid-protocol/src/bots.rs` 与生成物 `packages/protocol-ts/src/generated/**`（含同步常量 `botConstants.ts`），冻结 Braid Bots v0.9.0 的全部领域模型、状态机枚举、结构化原因码、UTF-8 字节与执行限额常量、共享 Fixtures 与 12 个桌面 IPC 命令。本变更纯向后兼容追加，不修改既有 `Task`、`TaskEvent`、`Settings`、`Workflow` 或 `braid-server` 远控网关线协议。
+
+- **动机**：让存储层（WP-155）、记忆与计划校验层（WP-156）、工作区前端（WP-157）、托管 Task 执行层（WP-158）、核心调度与 Tauri 命令注册层（WP-159）以及壳层/待办聚合层（WP-160）从同一份冻结契约、TypeScript 绑定、固定样例与可重置内存 Mock 起步。
+- **冻结常量（Rust `braid_protocol::BOT_*` 与 TS `BOT_LIMITS` / `BOT_PLAN_SCHEMA_VERSION` / `BOT_EMPTY_MEMORY_REVISION`）**：
+  - 规模与配额：`maxWorkers` 默认 `3` / 上限 `4`；`maxParallel` 默认 `2` / 上限 `4`（且 `<= maxWorkers`）；`timeoutMinutes` 默认 `30`（`1..=240`）；`dailySteps` 默认 `20`（`1..=200`）；`dailyTokens` 可空（设置时 `>= 1`）；单 Bot `workers` 白名单最多 `16` 项；计划协议版本 `BOT_PLAN_SCHEMA_VERSION = 1`。
+  - UTF-8 字节上限：记忆 `16 KiB`（`16384`）、计划 JSON 输入 `32 KiB`（`32768`）、单项提示 `4 KiB`（`4096`）、委托目标 `8 KiB`（`8192`）、步骤摘要 `2 KiB`（`2048`）、名称 `128 B`、职责 `2 KiB`、规则 `8 KiB`、目标键 `64 B`、计划项标题 `256 B`、幂等键 `requestId` `128 B`、错误说明 `2 KiB`。
+  - 分页与空记忆修订号：`bot_run_list` 默认 `20` 条、上限 `100` 条（按 `(createdAt DESC, id DESC)` 游标分页）；空/缺失 `MEMORY.md` 统一修订号为 SHA-256 空串摘要 `e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855`。
+- **新增类型别名与 DTO（`crates/braid-protocol/src/bots.rs` → `@braid/protocol-ts`）**：
+  - 标识别名：`BotId`、`BotRunId`、`BotStepId`、`BotPlanItemId`（均为 ULID 字符串）。
+  - 枚举：`BotAvatar`、`BotRunMode`（`answer | plan`）、`BotRunStatus`（`planning | awaitingPlan | executing | cancelling | reconciling | review | accepted | partial | failed | cancelled | interrupted`）、`BotStepKind`（`coordinator | worker`）、`BotStepStatus`（`reserved | preparing | running | waitingApproval | waitingQuestion | cancelling | reconciling | completed | incomplete | failed | cancelled | blocked | interrupted`）、`BotExecutionOutcome`（`succeeded | partial | failed | cancelled | interrupted`）、`BotUsageCompleteness`（`complete | partial | unknown`）、`BotVerificationStatus`（`unverified | passed | failed`）、`BotPendingKind`（`planConfirm | approval | question | reviewAccept | reconcile`）、`BotStopOutcome`（`cancelRequested | stopped | unverified`）、`BotReasonCode`、`BotAuditAction`。
+  - 领域与摘要 DTO：`BotTarget`、`BotLimits`、`BotProfile`、`BotMemory`、`BotDailyQuotaUsage`、`BotPendingAction`、`BotSummary`（轻量列表摘要，含 `currentRun`、待处理类型/数量、`memoryRevision`、当日用量与完整性、活动 `taskId`、`workspaceMissing`，绝不含记忆正文）、`BotPlanDraft` / `BotPlanDraftItem`（严格 `deny_unknown_fields` 原始协调器计划线格式）、`BotPlanItem`、`BotPlan`、`BotStep`、`BotUsageSummary`、`BotResultItem`、`BotResult`（区分执行结果、用量完整性、关联 Task/Diff 与验收证据状态，与 `BotRun.acceptedAt` 分离）、`BotRunSummary`、`BotRun`、`BotRunCursor`、`BotRunPage`、`BotStopItem`、`BotStopReport`、`BotAuditEntry`。
+  - 命令输入 DTO：`BotSaveInput`、`BotMemorySaveInput`、`BotRunStartInput`、`BotPlanConfirmItem`（严格 `deny_unknown_fields`）、`BotPlanConfirmInput`、`BotRunAcceptInput`。
+- **新增桌面 IPC Commands（真实 Rust 注册由 WP-159 完成，本包冻结签名、TS 客户端与内存 Mock）**：
+  - `bot_list(includeArchived?: boolean) -> BotSummary[]`（TS：`botList`）
+  - `bot_get(botId: BotId) -> BotProfile`（TS：`botGet`）
+  - `bot_save(input: BotSaveInput) -> BotProfile`（TS：`botSave`）
+  - `bot_memory_get(botId: BotId) -> BotMemory`（TS：`botMemoryGet`）
+  - `bot_memory_save(input: BotMemorySaveInput) -> BotMemory`（TS：`botMemorySave`）
+  - `bot_run_start(input: BotRunStartInput) -> BotRun`（TS：`botRunStart`）
+  - `bot_run_list(botId: BotId, cursor?: BotRunCursor | null, limit?: number | null) -> BotRunPage`（TS：`botRunList`）
+  - `bot_run_get(runId: BotRunId) -> BotRun`（TS：`botRunGet`）
+  - `bot_plan_confirm(input: BotPlanConfirmInput) -> BotRun`（TS：`botPlanConfirm`）
+  - `bot_run_cancel(runId: BotRunId) -> BotRun`（TS：`botRunCancel`）
+  - `bot_stop_all() -> BotStopReport`（TS：`botStopAll`）
+  - `bot_run_accept(input: BotRunAcceptInput) -> BotRun`（TS：`botRunAccept`）
+- **影响的工作包**：WP-154（协议、生成物、Fixtures、IPC 客户端与 Mock）、WP-155（存储与迁移）、WP-156（记忆与计划校验）、WP-157（工作区 UI）、WP-158（托管执行）、WP-159（核心调度与 Tauri 命令注册）、WP-160（导航与统一待办）、WP-161（联调验收）。均为向后兼容追加。
+
+## v1.67 · 2026-12-29 · WP-162A Braid Bots `reconciling` 人工核实解除占槽契约 `bot_run_reconcile`（兼容追加）
+
+依据 `02-architecture.md` 第 10 节流程，向 Braid Bots 协议模块（`crates/braid-protocol/src/bots.rs`）兼容追加第 13 个桌面 IPC 命令 `bot_run_reconcile` 与配套输入 DTO，不修改或删除任何既有 `BotReasonCode`、`BotAuditAction`、`BotRun` 字段或 SQLite 表结构（直接复用既有 `BotAuditAction::RunReconciled` / `RunInterrupted` 与 `BotReasonCode::StopUnverified` / `InterruptedOnRestart` / `UserCancelled`）。
+
+- **动机**：修复 v0.9.0 审核缺陷 BUG-04——当 SSH 断线或取消超时导致 Run 进入 `reconciling`（待核实占槽）后，重复取消与重启均无法退出 `reconciling` 解除占槽，需提供显式的「重新核实（`reprobe`）」与「人工确认已停止（`confirmStopped`）」受控退出通道。
+- **新增 DTO 与状态机辅助（`crates/braid-protocol/src/bots.rs` → `@braid/protocol-ts`）**：
+  - `BotReconcileAction`（`#[serde(rename_all = "camelCase")]`）：`"reprobe"`（重新探测实时会话/持久化事件，若已停则自动结算释放执行槽）| `"confirmStopped"`（用户人工确认远端/子进程已停止，强制结算 `reconciling` 步骤并转入 `interrupted` / `partial` / `review` 释放执行槽，记录脱敏审计）。
+  - `BotRunReconcileInput`（`#[serde(rename_all = "camelCase")]`）：`{ runId: BotRunId, expectedRevision: number, action: BotReconcileAction }`。
+  - `BotRunStatus::can_reconcile(self) -> bool`：仅当状态为 `BotRunStatus::Reconciling` 时返回 `true`。
+- **新增桌面 IPC Command（第 13 个 Bot 命令；真实 Rust/Tauri 命令实现由 WP-163 完成，本包冻结协议、TS 绑定、前端 IPC 客户端与内存 Mock）**：
+  - `bot_run_reconcile(input: BotRunReconcileInput) -> BotRun`（TS：`botRunReconcile`）
+- **影响的工作包**：WP-162A（契约 `v1.67`、TS 生成物、IPC 客户端与异步状态流转 Mock）、WP-162（前端 Store / 核实操作 UI 与异步状态同步修复）、WP-163（Rust 后端 `bot_run_reconcile` 实现与 Tauri 注册）、WP-165（E2E 与联调回归测试）。均为向后兼容追加。

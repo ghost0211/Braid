@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" fill="none">
+  <path d="M1.8 10.2L4.9 5.8l3.1 4.4 3.1-4.4 3.1 4.4" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="16 8">
+    <animate attributeName="stroke-dashoffset" from="24" to="0" dur="1.15s" repeatCount="indefinite"/>
+  </path>
+  <circle cx="4.9" cy="3.6" r="1.1" fill="#c41f72"/>
+  <circle cx="11.1" cy="12.4" r="1.1" fill="#f5a623"/>
+</svg>

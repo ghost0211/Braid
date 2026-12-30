@@ -1,0 +1,12 @@
+<svg viewBox="0 0 16 16" fill="none">
+  <style>
+    .lamp { transform-origin: 8px 8.6px; animation: lamp-blink 1.5s ease-in-out infinite; }
+    @keyframes lamp-blink { 0%, 100% { opacity: 0.55; transform: scale(0.92); } 50% { opacity: 1; transform: scale(1.08); } }
+    @media (prefers-reduced-motion: reduce) { .lamp { animation: none; } }
+  </style>
+  <path d="M8 2L14 13H2L8 2z" stroke="currentColor" stroke-width="1.35" stroke-linejoin="round" fill="currentColor" fill-opacity="0.14"/>
+  <g class="lamp">
+    <path d="M8 5.8v3.2" stroke="currentColor" stroke-width="1.55" stroke-linecap="round"/>
+    <circle cx="8" cy="10.9" r="0.95" fill="currentColor"/>
+  </g>
+</svg>

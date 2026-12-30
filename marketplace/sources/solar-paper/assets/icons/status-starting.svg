@@ -1,0 +1,11 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" fill="none">
+  <circle cx="4.4" cy="8" r="1.2" fill="currentColor">
+    <animate attributeName="opacity" values="0.28;0.95;0.28" dur="1.7s" repeatCount="indefinite"/>
+  </circle>
+  <circle cx="8" cy="8" r="1.2" fill="currentColor">
+    <animate attributeName="opacity" values="0.28;0.95;0.28" dur="1.7s" begin="0.28s" repeatCount="indefinite"/>
+  </circle>
+  <circle cx="11.6" cy="8" r="1.2" fill="currentColor">
+    <animate attributeName="opacity" values="0.28;0.95;0.28" dur="1.7s" begin="0.56s" repeatCount="indefinite"/>
+  </circle>
+</svg>

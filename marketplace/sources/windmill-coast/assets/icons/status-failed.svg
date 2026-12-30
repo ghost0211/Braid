@@ -1,0 +1,16 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" fill="none">
+  <style>
+    .wc-squall-ring {
+      animation: wc-squall-pulse 2.2s ease-in-out infinite;
+    }
+    @keyframes wc-squall-pulse {
+      0%, 100% { opacity: 0.55; }
+      50% { opacity: 0.95; }
+    }
+    @media (prefers-reduced-motion: reduce) {
+      .wc-squall-ring { animation: none; }
+    }
+  </style>
+  <circle class="wc-squall-ring" cx="8" cy="8" r="5.8" stroke="currentColor" stroke-width="1.35"/>
+  <path d="M5.6 5.6L10.4 10.4M10.4 5.6L5.6 10.4" stroke="currentColor" stroke-width="1.75" stroke-linecap="round"/>
+</svg>

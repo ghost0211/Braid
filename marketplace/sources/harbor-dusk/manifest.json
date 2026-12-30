@@ -3,7 +3,7 @@
   "id": "harbor-dusk",
   "name": "Harbor Dusk",
   "author": "Lagoon Studio",
-  "version": "2.3.0",
+  "version": "2.5.0",
   "description": "Pastel hillside harbor glowing at dusk with a sweeping lighthouse beacon, warm village windows, calm shimmering waves, and sunset reflections.",
   "tags": [
     "dark",
@@ -135,11 +135,6 @@
     },
     "panelOpacity": 0.66,
     "panelBlurPx": 3,
-    "motion": {
-      "kind": "ripples",
-      "intensity": 0.45,
-      "speed": 0.85
-    },
     "sceneAspectRatio": 1.7778,
     "sceneEffects": [
       {
@@ -222,10 +217,17 @@
     "appLogo": "assets/icons/lighthouse.svg",
     "navNewChat": "assets/icons/wave.svg",
     "composerSend": "assets/icons/harbor-send.svg",
-    "emptyStateEmblem": "assets/icons/sailboat.svg"
+    "emptyStateEmblem": "assets/icons/sailboat.svg",
+    "statusRunning": "assets/icons/status-running.svg",
+    "statusStarting": "assets/icons/status-starting.svg",
+    "statusApproval": "assets/icons/status-approval.svg",
+    "statusUnread": "assets/icons/status-unread.svg",
+    "statusIdle": "assets/icons/status-idle.svg",
+    "statusFailed": "assets/icons/status-failed.svg"
   },
   "iconStrokeWidth": 1.8,
   "customCssPath": null,
+  "effectsCssPath": "effects.css",
   "effects": {
     "runningEffect": "wave",
     "dockStyle": "floating",

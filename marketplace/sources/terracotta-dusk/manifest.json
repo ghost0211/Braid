@@ -3,7 +3,7 @@
   "id": "terracotta-dusk",
   "name": "Terracotta Dusk",
   "author": "Atelier Sienna",
-  "version": "2.0.0",
+  "version": "2.1.0",
   "description": "Warm desert-dusk tones, sun-baked dunes wallpaper, and rounded editorial typography.",
   "tags": [
     "dark",
@@ -133,7 +133,15 @@
     "panelBlurPx": 4
   },
   "fonts": [],
-  "icons": {},
+  "icons": {
+    "statusRunning": "assets/icons/status-running.svg",
+    "statusStarting": "assets/icons/status-starting.svg",
+    "statusApproval": "assets/icons/status-approval.svg",
+    "statusUnread": "assets/icons/status-unread.svg",
+    "statusIdle": "assets/icons/status-idle.svg",
+    "statusFailed": "assets/icons/status-failed.svg"
+  },
   "iconStrokeWidth": 1.9,
-  "customCssPath": null
+  "customCssPath": null,
+  "effectsCssPath": "effects.css"
 }

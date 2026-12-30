@@ -676,3 +676,177 @@ test("WP-125 extractTurnAnchors and plainPreview cache stay consistent across 12
   );
   expect(anchorsDelta2[120]?.agentPreview).toBe("First chunk and second chunk");
 });
+
+test("merges every 10 inactive day pills into a cluster pill and formats multi-day & mega-day cluster titles", () => {
+  const now = new Date(2026, 11, 29, 12, 0, 0).getTime();
+
+  // 1. 19 distinct days (1 turn per day) -> first 10 days merge into 1 clusterPill, remaining 8 dayPills + 1 active dot.
+  const multiDayTurns = Array.from({ length: 19 }, (_, i) => ({
+    turnNumber: i + 1,
+    rowIndex: i * 2,
+    itemId: `u-day-${i + 1}`,
+    ts: new Date(2026, 11, 11 + i, 10, 0).getTime(),
+    userText: `第 ${i + 1} 天提问`,
+    agentPreview: `第 ${i + 1} 天回复`,
+  }));
+  const multiDayGroups = buildTurnTimelineGroups(multiDayTurns, now, "zh-CN");
+  expect(multiDayGroups).toHaveLength(19);
+  const nodes19 = flattenTurnTimeline(
+    multiDayGroups,
+    multiDayGroups[18].key,
+    now,
+    "zh-CN",
+  );
+  expect(nodes19.map((n) => n.kind)).toEqual([
+    "clusterPill",
+    ...Array(8).fill("dayPill"),
+    "dot",
+  ]);
+  const firstCluster = nodes19[0];
+  expect(firstCluster.kind).toBe("clusterPill");
+  if (firstCluster.kind === "clusterPill") {
+    expect(firstCluster.groups).toHaveLength(10);
+    expect(firstCluster.turnCount).toBe(10);
+    expect(firstCluster.title).toBe("12月11日 – 12月20日");
+  }
+
+  // 2. 25 groups in a single mega-day (485 turns today): 2 clusterPills (1–200, 201–400) + 4 dayPills + 5 dots.
+  const megaDayTurns = Array.from({ length: 485 }, (_, i) => ({
+    turnNumber: i + 1,
+    rowIndex: i * 2,
+    itemId: `u-mega-${i + 1}`,
+    ts: new Date(2026, 11, 29, 8, 0, 0).getTime() + i * 1000,
+    userText: `提问 ${i + 1}`,
+    agentPreview: "",
+  }));
+  const megaGroups = buildTurnTimelineGroups(megaDayTurns, now, "zh-CN");
+  expect(megaGroups).toHaveLength(25);
+  const megaAtEnd = flattenTurnTimeline(
+    megaGroups,
+    megaGroups[24].key,
+    now,
+    "zh-CN",
+  );
+  expect(megaAtEnd.map((n) => n.kind)).toEqual([
+    "clusterPill",
+    "clusterPill",
+    ...Array(4).fill("dayPill"),
+    ...Array(5).fill("dot"),
+  ]);
+  if (megaAtEnd[0].kind === "clusterPill") {
+    expect(megaAtEnd[0].title).toBe("今天 · 第 1–200 轮");
+    expect(megaAtEnd[0].turnCount).toBe(200);
+  }
+
+  // 3. Jumping back into the first cluster expands groups 0..10, collapses 10..20 into 1 clusterPill, and leaves 20..25 as 5 dayPills.
+  const megaAtStart = flattenTurnTimeline(
+    megaGroups,
+    megaGroups[1].key,
+    now,
+    "zh-CN",
+  );
+  expect(megaAtStart.map((n) => n.kind)).toEqual([
+    "dayPill",
+    ...Array(20).fill("dot"),
+    ...Array(8).fill("dayPill"),
+    "clusterPill",
+    ...Array(5).fill("dayPill"),
+  ]);
+});
+
+test("opens a dual-pane 2-level menu on clusterPill hover, switches groups cleanly, and supports keyboard navigation & jump", () => {
+  // 14 distinct days × 2 turns each = 14 groups (> 10 -> first 10 merge into 1 clusterPill).
+  const baseDay = new Date();
+  const turns = Array.from({ length: 28 }, (_, i) => {
+    const dayIdx = Math.floor(i / 2);
+    const turnInDay = i % 2;
+    return {
+      turnNumber: i + 1,
+      rowIndex: i * 2,
+      itemId: `u-c-${i + 1}`,
+      ts: new Date(
+        baseDay.getFullYear(),
+        baseDay.getMonth(),
+        baseDay.getDate() - (13 - dayIdx),
+        9,
+        10 + turnInDay,
+      ).getTime(),
+      userText: `第 ${dayIdx + 1} 天问题 ${turnInDay + 1}`,
+      agentPreview: `回答 ${i + 1}`,
+    };
+  });
+  const onJump = vi.fn();
+  render(
+    <TurnTimelineRail turns={turns} activeTurnNumber={28} onJump={onJump} />,
+  );
+
+  const rail = timeline();
+  const nodes = Array.from(rail.querySelectorAll(".turn-timeline-node"));
+  expect(nodes.map((n) => n.getAttribute("data-kind"))).toEqual([
+    "clusterPill",
+    "dayPill",
+    "dayPill",
+    "dayPill",
+    "dot",
+    "dot",
+  ]);
+
+  const clusterBtn = nodes[0] as HTMLButtonElement;
+  fireEvent.mouseEnter(clusterBtn);
+
+  const region = within(rail).getByRole("region", {
+    name: /的分组与对话轮次$/,
+  });
+  expect(region.getAttribute("data-kind")).toBe("clusterPill");
+
+  const groupButtons = Array.from(
+    region.querySelectorAll<HTMLButtonElement>(
+      ".turn-timeline-cluster-groups > button",
+    ),
+  );
+  expect(groupButtons).toHaveLength(10);
+  // First group is selected by default and its turns appear in the right pane.
+  expect(groupButtons[0].getAttribute("data-active")).toBe("true");
+  expect(region.textContent).toContain("第 1 天问题 1");
+  expect(region.textContent).toContain("第 1 天问题 2");
+
+  // Hovering the 5th group switches the right pane to day 5's turns without closing the panel.
+  fireEvent.mouseEnter(groupButtons[4]);
+  expect(groupButtons[4].getAttribute("data-active")).toBe("true");
+  expect(region.textContent).toContain("第 5 天问题 1");
+  expect(region.textContent).toContain("第 5 天问题 2");
+
+  // Keyboard ArrowRight moves into the right turn list, ArrowLeft moves back to the active group.
+  groupButtons[4].focus();
+  fireEvent.keyDown(groupButtons[4], { key: "ArrowRight" });
+  const firstRightTurnBtn = region.querySelector<HTMLButtonElement>(
+    ".turn-timeline-cluster-turns .turn-timeline-day-list > button",
+  );
+  expect(document.activeElement).toBe(firstRightTurnBtn);
+  fireEvent.keyDown(firstRightTurnBtn as HTMLButtonElement, {
+    key: "ArrowLeft",
+  });
+  expect(document.activeElement).toBe(groupButtons[4]);
+
+  // Clicking the second turn of day 5 jumps directly to turn #10 and expands the first cluster!
+  const day5Turn2 = within(region).getByRole("button", {
+    name: /第 5 天问题 2/,
+  });
+  fireEvent.click(day5Turn2, { detail: 1 });
+  expect(onJump).toHaveBeenCalledTimes(1);
+  expect(onJump).toHaveBeenLastCalledWith(
+    expect.objectContaining({ turnNumber: 10, itemId: "u-c-10" }),
+  );
+  // Rail immediately expands the 1st cluster into dayPills + day 5's 2 dots!
+  expect(
+    Array.from(rail.querySelectorAll(".turn-timeline-node"), (n) =>
+      n.getAttribute("data-kind"),
+    ),
+  ).toEqual([
+    ...Array(4).fill("dayPill"),
+    "dot",
+    "dot",
+    ...Array(5).fill("dayPill"),
+    ...Array(4).fill("dayPill"),
+  ]);
+});

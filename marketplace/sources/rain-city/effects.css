@@ -1,0 +1,176 @@
+/* Rain City — Wet-asphalt neon reflections, slanting raindrop glints & amber streetlight warmth */
+
+.ui-status[data-status="running"],
+.task-row-status-dot[data-kind="running"],
+.ui-status[data-status="starting"],
+.task-row-status-dot[data-kind="starting"] {
+  color: var(--status-running);
+}
+
+.ui-status[data-status="awaitingApproval"],
+.task-row-status-dot[data-kind="awaitingApproval"] {
+  color: var(--status-approval);
+}
+
+.ui-status[data-status="unread"],
+.task-row-status-dot[data-kind="unread"] {
+  color: var(--status-done);
+}
+
+.ui-status[data-status="failed"],
+.task-row-status-dot[data-kind="failed"] {
+  color: var(--status-error);
+}
+
+.ui-status[data-status="idle"] {
+  color: var(--text-tertiary);
+}
+
+.task-row-status-dot[data-custom-icon="true"] {
+  width: 13px;
+  height: 13px;
+}
+
+.ui-status[data-status="running"][data-custom-icon="true"] .skin-icon-svg,
+.task-row-status-dot[data-kind="running"][data-custom-icon="true"] .skin-icon-svg {
+  filter: drop-shadow(0 0 5px color-mix(in srgb, var(--status-running) 68%, transparent));
+}
+
+.ui-status[data-status="awaitingApproval"][data-custom-icon="true"] .skin-icon-svg,
+.task-row-status-dot[data-kind="awaitingApproval"][data-custom-icon="true"] .skin-icon-svg {
+  filter: drop-shadow(0 0 5px color-mix(in srgb, var(--status-approval) 70%, transparent));
+}
+
+/* Running project row — neon wet-street beam sweep */
+.sidebar-project-row[data-running="true"] {
+  --skin-fx-rain: color-mix(in srgb, var(--status-running) 28%, transparent);
+  overflow: hidden;
+  box-shadow:
+    inset 0 0 0 1px color-mix(in srgb, var(--status-running) 48%, transparent),
+    0 0 14px color-mix(in srgb, var(--status-running) 22%, transparent);
+}
+
+.sidebar-project-row[data-running="true"]::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  z-index: 1;
+  background: linear-gradient(
+    115deg,
+    transparent 24%,
+    color-mix(in srgb, var(--status-running) 26%, transparent) 48%,
+    color-mix(in srgb, var(--status-approval) 20%, transparent) 58%,
+    transparent 80%
+  );
+  transform: translateX(-110%);
+  animation: rain-neon-sweep 3.2s ease-in-out infinite;
+}
+
+.task-row[data-status="running"] {
+  background: linear-gradient(
+    90deg,
+    color-mix(in srgb, var(--status-running) 12%, transparent),
+    transparent 76%
+  );
+}
+
+/* Composer — slick neon reflection bar along top edge */
+.prompt-editor-fx::before {
+  content: "";
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  height: 2px;
+  pointer-events: none;
+  z-index: 1;
+  background: linear-gradient(
+    90deg,
+    transparent 4%,
+    var(--status-running) 35%,
+    var(--status-approval) 68%,
+    transparent 96%
+  );
+  background-size: 200% 100%;
+  animation: rain-street-reflect 5.4s ease-in-out infinite;
+}
+
+.prompt-editor:focus-within {
+  box-shadow:
+    var(--shadow-composer),
+    0 0 0 1px color-mix(in srgb, var(--status-running) 56%, transparent),
+    0 0 20px color-mix(in srgb, var(--status-running) 24%, transparent);
+}
+
+.prompt-send-btn {
+  transition: transform 160ms ease, box-shadow 160ms ease;
+}
+
+.prompt-send-btn:hover {
+  transform: translateY(-1px);
+  box-shadow: 0 0 14px color-mix(in srgb, var(--status-approval) 55%, transparent);
+}
+
+.app-rail-item[aria-current="page"],
+.app-rail-item[data-active="true"] {
+  box-shadow: 0 0 12px color-mix(in srgb, var(--status-running) 40%, transparent);
+}
+
+.conv-empty-emblem,
+.new-task-emblem {
+  filter: drop-shadow(0 0 10px color-mix(in srgb, var(--status-running) 42%, transparent));
+  animation: rain-sign-flicker 4.4s ease-in-out infinite;
+}
+
+@keyframes rain-neon-sweep {
+  0%, 30% {
+    transform: translateX(-110%);
+  }
+  100% {
+    transform: translateX(120%);
+  }
+}
+
+@keyframes rain-street-reflect {
+  0%, 100% {
+    background-position: 0% 50%;
+    opacity: 0.52;
+  }
+  50% {
+    background-position: 100% 50%;
+    opacity: 0.96;
+  }
+}
+
+@keyframes rain-sign-flicker {
+  0%, 100% {
+    opacity: 0.88;
+  }
+  48% {
+    opacity: 1;
+  }
+  52% {
+    opacity: 0.82;
+  }
+  56% {
+    opacity: 1;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .sidebar-project-row[data-running="true"]::after,
+  .prompt-editor-fx::before,
+  .conv-empty-emblem,
+  .new-task-emblem {
+    animation: none;
+  }
+
+  .sidebar-project-row[data-running="true"]::after {
+    opacity: 0;
+  }
+
+  .prompt-send-btn {
+    transition: none;
+  }
+}

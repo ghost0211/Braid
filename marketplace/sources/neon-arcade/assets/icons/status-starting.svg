@@ -1,0 +1,11 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" fill="none">
+  <path d="M2.4 4.5L5.4 8l-3 3.5" stroke="currentColor" stroke-width="1.6" stroke-linecap="square">
+    <animate attributeName="opacity" values="1;0.25;0.25;1" dur="1.05s" repeatCount="indefinite"/>
+  </path>
+  <path d="M6.6 4.5L9.6 8l-3 3.5" stroke="#f472b6" stroke-width="1.6" stroke-linecap="square">
+    <animate attributeName="opacity" values="0.25;1;0.25;0.25" dur="1.05s" repeatCount="indefinite"/>
+  </path>
+  <path d="M10.8 4.5L13.8 8l-3 3.5" stroke="currentColor" stroke-width="1.6" stroke-linecap="square">
+    <animate attributeName="opacity" values="0.25;0.25;1;0.25" dur="1.05s" repeatCount="indefinite"/>
+  </path>
+</svg>

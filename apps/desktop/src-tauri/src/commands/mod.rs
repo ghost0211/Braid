@@ -2,6 +2,7 @@
 
 pub(crate) mod app;
 mod approval;
+mod bots;
 mod cli_resume;
 mod compare;
 mod compare_verify;
@@ -42,11 +43,20 @@ pub(crate) fn register<R: Runtime>(builder: Builder<R>) -> Builder<R> {
         provider::provider_probe,
         provider::provider_check_update,
         provider::provider_update,
+        provider::provider_auth_info,
+        provider::provider_auth_login_start,
+        provider::provider_auth_login_cancel,
+        provider::provider_auth_logout,
+        provider::provider_auth_open_external_terminal,
         provider::provider_models,
         provider::provider_usage,
         provider::provider_commands,
         provider::provider_config_get,
         provider::provider_config_set,
+        provider::provider_endpoint_secret_set,
+        provider::provider_endpoint_secret_delete,
+        provider::provider_endpoint_secret_status,
+        provider::provider_endpoint_test,
         ssh::ssh_host_list,
         ssh::ssh_host_save,
         ssh::ssh_host_delete,
@@ -196,5 +206,18 @@ pub(crate) fn register<R: Runtime>(builder: Builder<R>) -> Builder<R> {
         skin_store::skin_registry_save_sources,
         skin_store::skin_registry_fetch,
         skin_store::skin_registry_install,
+        bots::bot_list,
+        bots::bot_get,
+        bots::bot_save,
+        bots::bot_memory_get,
+        bots::bot_memory_save,
+        bots::bot_run_start,
+        bots::bot_run_list,
+        bots::bot_run_get,
+        bots::bot_plan_confirm,
+        bots::bot_run_cancel,
+        bots::bot_stop_all,
+        bots::bot_run_accept,
+        bots::bot_run_reconcile,
     ])
 }

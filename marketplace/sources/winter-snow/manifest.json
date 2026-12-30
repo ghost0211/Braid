@@ -3,7 +3,7 @@
   "id": "winter-snow",
   "name": "Winter Snowfall",
   "author": "Snowfield Studio",
-  "version": "2.3.0",
+  "version": "2.5.0",
   "description": "Blue-hour winter valley with snow-laden pines, a warm-lit cabin with flickering windows and curling chimney smoke, moonlit drifts, twinkling stars, and live three-layer parallax snowfall.",
   "tags": [
     "dark",
@@ -135,6 +135,8 @@
     },
     "panelOpacity": 0.66,
     "panelBlurPx": 4,
+    "composerOpacity": 0.6,
+    "composerBlurPx": 14,
     "motion": {
       "kind": "snow",
       "intensity": 0.75,
@@ -278,16 +280,24 @@
     "composerSend": "assets/icons/sled-send.svg",
     "emptyStateEmblem": "assets/icons/snowman.svg",
     "statusRunning": "assets/icons/snow-running.svg",
+    "statusStarting": "assets/icons/status-starting.svg",
+    "statusApproval": "assets/icons/status-approval.svg",
+    "statusUnread": "assets/icons/status-unread.svg",
+    "statusIdle": "assets/icons/status-idle.svg",
+    "statusFailed": "assets/icons/status-failed.svg",
     "folderClosed": "assets/icons/folder-snow.svg",
     "folderOpen": "assets/icons/folder-snow-open.svg",
     "folderRunning": "assets/icons/folder-snow-running.svg"
   },
   "iconStrokeWidth": 1.7,
   "customCssPath": null,
+  "effectsCssPath": "effects.css",
   "effects": {
     "runningEffect": "sparkle",
     "dockStyle": "floating",
     "folderStyle": "tinted",
-    "projectRunningEffect": "shimmer"
+    "projectRunningEffect": "shimmer",
+    "composerStyle": "glass",
+    "composerEffect": "glow"
   }
 }

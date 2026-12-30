@@ -1,0 +1,14 @@
+<svg viewBox="0 0 16 16" fill="none">
+  <style>
+    .rays { transform-origin: 8px 9.6px; animation: dawn-rays 6.5s linear infinite; }
+    .sun { transform-origin: 8px 9.6px; animation: dawn-glow 2.4s ease-in-out infinite; }
+    @keyframes dawn-rays { from { transform: rotate(0deg); } to { transform: rotate(360deg); } }
+    @keyframes dawn-glow { 0%, 100% { transform: scale(0.92); opacity: 0.85; } 50% { transform: scale(1.08); opacity: 1; } }
+    @media (prefers-reduced-motion: reduce) { .rays, .sun { animation: none; } }
+  </style>
+  <g class="rays" stroke="currentColor" stroke-width="1.25" stroke-linecap="round">
+    <path d="M8 2.4v1.6M3.4 4.8l1.2 1.2M12.6 4.8l-1.2 1.2M2 9.6h1.6M12.4 9.6H14"/>
+  </g>
+  <circle class="sun" cx="8" cy="9.6" r="2.7" fill="currentColor" fill-opacity="0.3" stroke="currentColor" stroke-width="1.25"/>
+  <path d="M1.8 13.4L5.6 9.2l2.4 2.8 2.2-2.4 4 3.8H1.8z" fill="currentColor"/>
+</svg>

@@ -1,0 +1,169 @@
+/* Cosmic Nebula — Orbital satellite glow, starlight drift & violet-cyan observatory sheen */
+
+.ui-status[data-status="running"],
+.task-row-status-dot[data-kind="running"],
+.ui-status[data-status="starting"],
+.task-row-status-dot[data-kind="starting"] {
+  color: var(--status-running);
+}
+
+.ui-status[data-status="awaitingApproval"],
+.task-row-status-dot[data-kind="awaitingApproval"] {
+  color: var(--status-approval);
+}
+
+.ui-status[data-status="unread"],
+.task-row-status-dot[data-kind="unread"] {
+  color: var(--status-done);
+}
+
+.ui-status[data-status="failed"],
+.task-row-status-dot[data-kind="failed"] {
+  color: var(--status-error);
+}
+
+.ui-status[data-status="idle"] {
+  color: var(--text-tertiary);
+}
+
+.task-row-status-dot[data-custom-icon="true"] {
+  width: 13px;
+  height: 13px;
+}
+
+.ui-status[data-status="running"][data-custom-icon="true"] .skin-icon-svg,
+.task-row-status-dot[data-kind="running"][data-custom-icon="true"] .skin-icon-svg {
+  filter: drop-shadow(0 0 5px color-mix(in srgb, var(--status-running) 64%, transparent));
+}
+
+.ui-status[data-status="awaitingApproval"][data-custom-icon="true"] .skin-icon-svg,
+.task-row-status-dot[data-kind="awaitingApproval"][data-custom-icon="true"] .skin-icon-svg {
+  filter: drop-shadow(0 0 5px color-mix(in srgb, var(--status-approval) 68%, transparent));
+}
+
+.ui-status[data-status="unread"][data-custom-icon="true"] .skin-icon-svg,
+.task-row-status-dot[data-kind="unread"][data-custom-icon="true"] .skin-icon-svg {
+  filter: drop-shadow(0 0 5px color-mix(in srgb, var(--status-done) 58%, transparent));
+}
+
+/* Running project row — cosmic violet/cyan telemetry aura */
+.sidebar-project-row[data-running="true"] {
+  --skin-fx-nebula: color-mix(in srgb, var(--accent) 26%, transparent);
+  box-shadow:
+    inset 0 0 0 1px color-mix(in srgb, var(--accent) 38%, transparent),
+    0 0 14px color-mix(in srgb, var(--status-running) 20%, transparent);
+}
+
+.sidebar-project-row[data-running="true"]::before {
+  content: "";
+  position: absolute;
+  left: 2px;
+  top: 4px;
+  bottom: 4px;
+  width: 2.5px;
+  border-radius: 999px;
+  pointer-events: none;
+  z-index: 1;
+  background: linear-gradient(180deg, var(--status-running), var(--accent));
+  box-shadow: 0 0 8px color-mix(in srgb, var(--status-running) 62%, transparent);
+  animation: nebula-pulse-bar 2.4s ease-in-out infinite;
+}
+
+.task-row[data-status="running"] {
+  background: linear-gradient(
+    90deg,
+    color-mix(in srgb, var(--status-running) 10%, transparent),
+    color-mix(in srgb, var(--accent) 6%, transparent) 46%,
+    transparent 82%
+  );
+}
+
+/* Composer — deep-space nebula cloud drift inside .prompt-editor-fx */
+.prompt-editor-fx::before {
+  content: "";
+  position: absolute;
+  inset: -30% -18%;
+  pointer-events: none;
+  z-index: 0;
+  background:
+    radial-gradient(
+      46% 68% at 20% 25%,
+      color-mix(in srgb, var(--accent) 18%, transparent),
+      transparent 72%
+    ),
+    radial-gradient(
+      44% 66% at 82% 72%,
+      color-mix(in srgb, var(--status-running) 16%, transparent),
+      transparent 72%
+    );
+  animation: nebula-cloud-drift 8.5s ease-in-out infinite alternate;
+}
+
+.prompt-editor:focus-within {
+  box-shadow:
+    var(--shadow-composer),
+    0 0 0 1px color-mix(in srgb, var(--accent) 52%, transparent),
+    0 0 22px color-mix(in srgb, var(--accent) 24%, transparent);
+}
+
+.prompt-send-btn {
+  transition: transform 180ms ease, box-shadow 180ms ease;
+}
+
+.prompt-send-btn:hover {
+  transform: translateY(-1px);
+  box-shadow: 0 0 14px color-mix(in srgb, var(--status-running) 52%, transparent);
+}
+
+.app-rail-item[aria-current="page"],
+.app-rail-item[data-active="true"] {
+  box-shadow: 0 0 12px color-mix(in srgb, var(--accent) 42%, transparent);
+}
+
+.conv-empty-emblem,
+.new-task-emblem {
+  filter: drop-shadow(0 0 12px color-mix(in srgb, var(--accent) 46%, transparent));
+  animation: nebula-orbit-hover 5.4s ease-in-out infinite;
+}
+
+@keyframes nebula-pulse-bar {
+  0%, 100% {
+    opacity: 0.6;
+  }
+  50% {
+    opacity: 1;
+  }
+}
+
+@keyframes nebula-cloud-drift {
+  0% {
+    transform: translate3d(-4%, 2%, 0) scale(1);
+    opacity: 0.55;
+  }
+  100% {
+    transform: translate3d(4%, -2%, 0) scale(1.06);
+    opacity: 0.92;
+  }
+}
+
+@keyframes nebula-orbit-hover {
+  0%, 100% {
+    transform: translateY(0) rotate(-2deg);
+  }
+  50% {
+    transform: translateY(-3px) rotate(2deg);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .sidebar-project-row[data-running="true"]::before,
+  .prompt-editor-fx::before,
+  .conv-empty-emblem,
+  .new-task-emblem {
+    animation: none;
+  }
+
+  .prompt-send-btn {
+    transition: none;
+  }
+}

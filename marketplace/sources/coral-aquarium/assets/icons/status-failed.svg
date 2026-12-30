@@ -1,0 +1,18 @@
+<svg viewBox="0 0 16 16" fill="none">
+  <style>
+    .coral-ring {
+      transform-origin: 8px 8px;
+      animation: coral-alert 1.8s ease-in-out infinite;
+    }
+    @keyframes coral-alert {
+      0%, 100% { opacity: 0.65; transform: scale(0.95); }
+      50% { opacity: 1; transform: scale(1.05); }
+    }
+    @media (prefers-reduced-motion: reduce) {
+      .coral-ring { animation: none; opacity: 0.9; }
+    }
+  </style>
+  <path class="coral-ring" d="M8 2L10.1 3.4L12.6 3.6L13.1 6.1L14.5 8.2L13 10.3L12.6 12.8L10.1 13L8 14.3L5.9 13L3.4 12.8L3 10.3L1.5 8.2L2.9 6.1L3.4 3.6L5.9 3.4Z" fill="currentColor" fill-opacity="0.2" stroke="currentColor" stroke-width="1.2" stroke-linejoin="round"/>
+  <path d="M8 5.2V8.8" stroke="currentColor" stroke-width="1.65" stroke-linecap="round"/>
+  <circle cx="8" cy="11.2" r="0.95" fill="currentColor"/>
+</svg>

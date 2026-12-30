@@ -2,6 +2,7 @@ import { isTauri } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import {
   BarChart3,
+  Bot,
   CalendarClock,
   Columns2,
   Gauge,
@@ -30,11 +31,15 @@ import {
 } from "../components/ui";
 import { ApprovalInbox, usePendingInboxCount } from "../features/approvals";
 import { isTaskRunning } from "../features/board/task-status";
+import { BotReturnBanner } from "../features/bot-shell/BotReturnBanner";
+import { openBotWorkspace } from "../features/bot-shell/navigation";
+import { connectBotShellSync } from "../features/bot-shell/sync";
 import { InfoPanel } from "../features/changes/InfoPanel";
 import { Composer, NewTaskView } from "../features/composer";
 import { ConversationHeader, ConversationView } from "../features/conversation";
 import { ImportSessionsDialog } from "../features/import-sessions/ImportSessionsDialog";
 import { PlanPanel } from "../features/plan";
+import { ProviderAuthDialog } from "../features/settings/ProviderAuthDialog";
 import { SettingsNav } from "../features/settings/SettingsNav";
 import { Sidebar } from "../features/sidebar";
 import { SkinDynamicBackdrop } from "../features/skins/SkinDynamicBackdrop";
@@ -46,6 +51,11 @@ import { useProviderUsageRefresh } from "../features/usage/useProviderUsageRefre
 import { t as translate, useT, zhCN } from "../i18n";
 import { commandSearchSynonyms } from "../i18n/search-keywords";
 import { useApprovalsStore } from "../stores/approvals";
+import {
+  selectActiveBotCount,
+  selectTotalPendingCount,
+  useBotsStore,
+} from "../stores/bots";
 import { useCompareStore } from "../stores/compare";
 import {
   clampPanelWidth,
@@ -72,8 +82,12 @@ import {
 import { useWorkflowsStore } from "../stores/workflows";
 import { isScratchWorkspace } from "../stores/workspaces";
 import { newTask, reportError } from "./actions";
-import { isNarrowViewport, RIGHT_DRAWER_BREAKPOINT } from "./breakpoints";
-import { registerCommand } from "./commands";
+import {
+  computeShellPanelMetrics,
+  isNarrowViewport,
+  isSidebarAutoCollapsedForRightPanel,
+} from "./breakpoints";
+import { registerBotCommands, registerCommand } from "./commands";
 import {
   RIGHT_PANEL_TABS,
   RightPanelTabs,
@@ -164,6 +178,21 @@ const WorkflowSidebar = lazy(() =>
 const WorkflowsView = lazy(() =>
   import("../features/workflows/WorkflowsView").then((m) => ({
     default: m.WorkflowsView,
+  })),
+);
+const BotSidebar = lazy(() =>
+  import("../features/bot-shell/BotSidebar").then((m) => ({
+    default: m.BotSidebar,
+  })),
+);
+const BotWorkspaceHost = lazy(() =>
+  import("../features/bot-shell/BotWorkspaceHost").then((m) => ({
+    default: m.BotWorkspaceHost,
+  })),
+);
+const BotEditorDialog = lazy(() =>
+  import("../features/bots/BotEditorDialog").then((m) => ({
+    default: m.BotEditorDialog,
   })),
 );
 
@@ -311,6 +340,8 @@ function AppIconRail({
   const tasks = useTasksStore((state) => state.tasks);
   const comparisons = useCompareStore((state) => state.comparisons);
   const workflows = useWorkflowsStore((state) => state.workflows);
+  const activeBotCount = useBotsStore(selectActiveBotCount);
+  const botPendingCount = useBotsStore(selectTotalPendingCount);
   const pendingCount = usePendingInboxCount();
   const inboxOpen = useApprovalsStore((state) => state.inboxOpen);
   const setInboxOpen = useApprovalsStore((state) => state.setInboxOpen);
@@ -319,6 +350,7 @@ function AppIconRail({
   useEffect(() => {
     const disconnectApprovals = useApprovalsStore.getState().connect();
     const disconnectQuestions = useQuestionsStore.getState().connect();
+    const unregisterBots = registerBotCommands();
     const unregisterInbox = registerCommand({
       id: "approvals.inbox",
       title: zhCN["command.approvalsInbox"],
@@ -409,6 +441,7 @@ function AppIconRail({
       unregisterCompareNew();
       unregisterCompareOpen();
       unregisterInbox();
+      unregisterBots();
       disconnectQuestions();
       disconnectApprovals();
     };
@@ -460,6 +493,51 @@ function AppIconRail({
               size={17}
               strokeWidth={isChatView ? 2.1 : undefined}
             />
+          </button>
+        </Tooltip>
+
+        <Tooltip
+          content={
+            botPendingCount > 0
+              ? t("nav.botsPending", { count: botPendingCount })
+              : activeBotCount > 0
+                ? t("nav.botsRunning", { count: activeBotCount })
+                : t("nav.bots")
+          }
+          side="right"
+        >
+          <button
+            type="button"
+            className="app-rail-btn"
+            aria-label={t("nav.bots")}
+            aria-current={view === "bots" ? "page" : undefined}
+            data-active={view === "bots" || undefined}
+            data-running-count={activeBotCount || undefined}
+            data-pending-count={botPendingCount || undefined}
+            onClick={() => {
+              if (view !== "bots") {
+                openBotWorkspace();
+              } else if (narrow) {
+                toggleSidebar();
+              }
+            }}
+          >
+            <Bot
+              size={17}
+              strokeWidth={view === "bots" ? 2.1 : 1.75}
+              aria-hidden="true"
+            />
+            {botPendingCount > 0 ? (
+              <span
+                className="app-rail-dot app-rail-dot--approval"
+                aria-hidden="true"
+              />
+            ) : activeBotCount > 0 ? (
+              <span
+                className="app-rail-dot app-rail-dot--running"
+                aria-hidden="true"
+              />
+            ) : null}
           </button>
         </Tooltip>
 
@@ -738,6 +816,7 @@ function Conversation() {
       <div className="conversation-header">
         <ConversationHeader />
       </div>
+      <BotReturnBanner />
       <div className="conversation-content">
         <ConversationView />
       </div>
@@ -795,12 +874,20 @@ export function AppShell({ ipc }: { ipc: "tauri" | "mock" }) {
   const t = useT();
   useProviderUsageRefresh();
   const scheduleDialogOpen = useUiStore((state) => state.scheduleDialogOpen);
+  const botEditorDialogOpen = useUiStore((state) => state.botEditorDialogOpen);
+  const botEditorInitialTemplate = useUiStore(
+    (state) => state.botEditorInitialTemplate,
+  );
+  const closeCreateBotDialog = useUiStore(
+    (state) => state.closeCreateBotDialog,
+  );
 
   useEffect(() => {
     const store = useSchedulesStore.getState();
     const disconnect = store.connect();
     const disconnectSkins = bindSkins();
     const unbindSelection = bindSelectionScope();
+    const disconnectBots = connectBotShellSync();
     void store.load().catch(() => undefined);
     void useCompareStore
       .getState()
@@ -811,6 +898,7 @@ export function AppShell({ ipc }: { ipc: "tauri" | "mock" }) {
       .load()
       .catch(() => undefined);
     return () => {
+      disconnectBots();
       unbindSelection();
       disconnectSkins();
       disconnect();
@@ -846,7 +934,6 @@ export function AppShell({ ipc }: { ipc: "tauri" | "mock" }) {
 
   const width = useSyncExternalStore(subscribeWidth, windowWidth);
   const narrow = isNarrowViewport(width);
-  const drawer = width < RIGHT_DRAWER_BREAKPOINT;
   const [sidebarWidth, setSidebarWidth] = useState(
     () => loadLayoutPrefs().sidebarWidth,
   );
@@ -873,37 +960,40 @@ export function AppShell({ ipc }: { ipc: "tauri" | "mock" }) {
     toggleSidebar,
   } = useUiStore();
   const isSettings = view === "settings";
+  const isBots = view === "bots";
   const isSchedules = view === "schedules";
   const isCompare = view === "compare";
   const isWorkflows = view === "workflows";
   const task = useSelectedTask();
   const isScratch = task ? isScratchWorkspace(task.workspaceId) : false;
   const showRight = view === "main" && Boolean(task) && rightPanelOpen;
-  const wideAutoCollapsed =
-    isSidebarAutoCollapsedForView(view, width) && !wideViewSidebarExpanded;
-  const showDesktopSidebar = isDesktopSidebarVisible(
-    { view, sidebarCollapsed, wideViewSidebarExpanded },
+  const rightPanelAutoCollapsed = isSidebarAutoCollapsedForRightPanel(
+    showRight,
     width,
   );
-  const showMobileSidebar = narrow && sidebarMobileOpen;
-  const maxSidebar = Math.max(
-    190,
-    Math.min(360, width - 48 - 420 - (showRight && !drawer ? 336 : 16)),
-  );
-  const sidebar = Math.min(sidebarWidth, maxSidebar);
-  const maxPanel = Math.max(
-    320,
-    Math.min(
-      Math.floor(width / 2),
-      drawer
-        ? width - 64
-        : width - 48 - (showDesktopSidebar ? sidebar : 0) - 436,
-    ),
-  );
-  const panel = Math.min(panelWidth, maxPanel);
+  const wideAutoCollapsed =
+    (isSidebarAutoCollapsedForView(view, width) && !wideViewSidebarExpanded) ||
+    rightPanelAutoCollapsed;
+  const showDesktopSidebar =
+    !rightPanelAutoCollapsed &&
+    isDesktopSidebarVisible(
+      { view, sidebarCollapsed, wideViewSidebarExpanded },
+      width,
+    );
+  const showMobileSidebar =
+    (narrow || rightPanelAutoCollapsed) && sidebarMobileOpen;
+  const { drawer, sidebar, maxSidebar, panel, minPanel, maxPanel } =
+    computeShellPanelMetrics({
+      viewportWidth: width,
+      showDesktopSidebar,
+      showRight,
+      sidebarWidth,
+      panelWidth,
+    });
   const Page =
     view === "main" ||
     view === "newTask" ||
+    view === "bots" ||
     view === "settings" ||
     view === "compare" ||
     view === "workflows" ||
@@ -928,6 +1018,10 @@ export function AppShell({ ipc }: { ipc: "tauri" | "mock" }) {
           <div className="sidebar-frame" style={{ width: sidebar }}>
             {isSettings ? (
               <SettingsNav />
+            ) : isBots ? (
+              <Suspense fallback={<FeatureLoading />}>
+                <BotSidebar />
+              </Suspense>
             ) : isCompare ? (
               <Suspense fallback={<FeatureLoading />}>
                 <CompareSidebar />
@@ -948,13 +1042,15 @@ export function AppShell({ ipc }: { ipc: "tauri" | "mock" }) {
               controls={
                 isSettings
                   ? "braid-settings-nav"
-                  : isCompare
-                    ? "braid-compare-sidebar"
-                    : isWorkflows
-                      ? "braid-workflow-sidebar"
-                      : isSchedules
-                        ? "braid-schedule-sidebar"
-                        : "braid-sidebar"
+                  : isBots
+                    ? "braid-bots-sidebar"
+                    : isCompare
+                      ? "braid-compare-sidebar"
+                      : isWorkflows
+                        ? "braid-workflow-sidebar"
+                        : isSchedules
+                          ? "braid-schedule-sidebar"
+                          : "braid-sidebar"
               }
               side="left"
               value={sidebar}
@@ -972,13 +1068,15 @@ export function AppShell({ ipc }: { ipc: "tauri" | "mock" }) {
               aria-label={
                 isSettings
                   ? t("shell.collapseSettingsSidebar")
-                  : isCompare
-                    ? t("shell.collapseCompareSidebar")
-                    : isWorkflows
-                      ? t("shell.collapseWorkflowsSidebar")
-                      : isSchedules
-                        ? t("shell.collapseSchedulesSidebar")
-                        : t("shell.collapseTaskSidebar")
+                  : isBots
+                    ? t("shell.collapseBotsSidebar")
+                    : isCompare
+                      ? t("shell.collapseCompareSidebar")
+                      : isWorkflows
+                        ? t("shell.collapseWorkflowsSidebar")
+                        : isSchedules
+                          ? t("shell.collapseSchedulesSidebar")
+                          : t("shell.collapseTaskSidebar")
               }
               onClick={toggleSidebar}
             />
@@ -988,6 +1086,10 @@ export function AppShell({ ipc }: { ipc: "tauri" | "mock" }) {
             >
               {isSettings ? (
                 <SettingsNav />
+              ) : isBots ? (
+                <Suspense fallback={<FeatureLoading />}>
+                  <BotSidebar />
+                </Suspense>
               ) : isCompare ? (
                 <Suspense fallback={<FeatureLoading />}>
                   <CompareSidebar />
@@ -1013,6 +1115,10 @@ export function AppShell({ ipc }: { ipc: "tauri" | "mock" }) {
                 <Conversation />
               ) : view === "newTask" ? (
                 <NewTaskPage />
+              ) : view === "bots" ? (
+                <div className="feature-page feature-page--bots">
+                  <BotWorkspaceHost />
+                </div>
               ) : view === "settings" ? (
                 <div className="feature-page feature-page--settings">
                   <SettingsView navHidden={!showDesktopSidebar} />
@@ -1054,7 +1160,7 @@ export function AppShell({ ipc }: { ipc: "tauri" | "mock" }) {
                   controls="braid-right-panel"
                   side="right"
                   value={panel}
-                  min={320}
+                  min={minPanel}
                   max={maxPanel}
                   onResize={handlePanelResize}
                 />
@@ -1065,9 +1171,25 @@ export function AppShell({ ipc }: { ipc: "tauri" | "mock" }) {
         </div>
       </div>
       <ImportSessionsDialog />
+      <ProviderAuthDialog />
       {scheduleDialogOpen && (
         <Suspense fallback={null}>
           <ScheduleFormDialog />
+        </Suspense>
+      )}
+      {botEditorDialogOpen && (
+        <Suspense fallback={null}>
+          <BotEditorDialog
+            open={botEditorDialogOpen}
+            onOpenChange={(open) => {
+              if (!open) closeCreateBotDialog();
+            }}
+            initialTemplate={botEditorInitialTemplate}
+            onSaved={(saved) => {
+              closeCreateBotDialog();
+              openBotWorkspace(saved.id, null, "chat");
+            }}
+          />
         </Suspense>
       )}
       <UpdaterHost />

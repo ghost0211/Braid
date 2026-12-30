@@ -582,16 +582,20 @@ mod tests {
         }
 
         fn descendant_pids(root_pid: u32) -> Vec<(u32, String)> {
+            // Compare CreationDate against the parent so an exited system process whose PID
+            // was later reused for our test child (e.g. smss.exe -> csrss.exe/winlogon.exe)
+            // is never misclassified as a descendant.
             let script = format!(
-                "$all = Get-CimInstance Win32_Process | Select-Object ProcessId, ParentProcessId, Name; \
+                "$all = Get-CimInstance Win32_Process | Select-Object ProcessId, ParentProcessId, Name, CreationDate; \
                  $byP = @{{}}; \
                  foreach ($p in $all) {{ $k = [int]$p.ParentProcessId; if (-not $byP.ContainsKey($k)) {{ $byP[$k] = @() }}; $byP[$k] += $p }}; \
                  $q = [System.Collections.Generic.Queue[int]]::new(); $q.Enqueue({root_pid}); $seen = @{{}}; $out = @(); \
                  while ($q.Count -gt 0) {{ \
                    $cur = $q.Dequeue(); if ($seen.ContainsKey($cur)) {{ continue }}; $seen[$cur] = $true; \
                    $proc = $all | Where-Object {{ $_.ProcessId -eq $cur }} | Select-Object -First 1; \
-                   if ($null -ne $proc) {{ $out += \"$($proc.ProcessId)|$($proc.Name)\" }}; \
-                   if ($byP.ContainsKey($cur)) {{ foreach ($c in $byP[$cur]) {{ $q.Enqueue([int]$c.ProcessId) }} }} \
+                   if ($null -eq $proc) {{ continue }}; \
+                   $out += \"$($proc.ProcessId)|$($proc.Name)\"; \
+                   if ($byP.ContainsKey($cur)) {{ foreach ($c in $byP[$cur]) {{ if ($null -eq $proc.CreationDate -or ($null -ne $c.CreationDate -and $c.CreationDate -ge $proc.CreationDate)) {{ $q.Enqueue([int]$c.ProcessId) }} }} }} \
                  }}; \
                  $out -join \"`n\""
             );

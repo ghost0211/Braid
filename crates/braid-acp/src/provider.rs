@@ -191,6 +191,16 @@ pub trait AcpFlavor: Send + Sync + 'static {
         Err(BraidError::not_implemented("provider update"))
     }
 
+    /// Returns a non-secret label describing the active authentication source, if known.
+    fn auth_source(&self) -> Option<String> {
+        None
+    }
+
+    /// Executes this flavor's official CLI logout flow where supported.
+    async fn logout_cli(&self, _target: Option<&str>) -> Result<Option<String>> {
+        Err(BraidError::not_implemented("provider logout"))
+    }
+
     /// Whether this flavor can supplement a pending prompt's native usage reports.
     fn polls_prompt_context(&self) -> bool {
         false
@@ -473,6 +483,14 @@ impl<F: AcpFlavor> Provider for AcpProvider<F> {
 
     async fn update_cli(&self) -> Result<Option<String>> {
         self.flavor.update_cli().await
+    }
+
+    fn auth_source(&self) -> Option<String> {
+        self.flavor.auth_source()
+    }
+
+    async fn logout_cli(&self, target: Option<&str>) -> Result<Option<String>> {
+        self.flavor.logout_cli(target).await
     }
 
     fn supports_external_sessions(&self) -> bool {

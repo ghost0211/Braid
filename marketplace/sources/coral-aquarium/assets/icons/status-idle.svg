@@ -1,0 +1,19 @@
+<svg viewBox="0 0 16 16" fill="none">
+  <style>
+    .shell {
+      transform-origin: 8px 11px;
+      animation: shell-rest 4.2s ease-in-out infinite;
+    }
+    @keyframes shell-rest {
+      0%, 100% { opacity: 0.76; transform: scale(1); }
+      50% { opacity: 0.96; transform: scale(1.03); }
+    }
+    @media (prefers-reduced-motion: reduce) {
+      .shell { animation: none; opacity: 0.85; }
+    }
+  </style>
+  <g class="shell" stroke="currentColor" stroke-width="1.25" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M2.6 8.4C2.6 5.2 5 3.2 8 3.2C11 3.2 13.4 5.2 13.4 8.4C13.4 10.6 11.4 11.8 9.6 12.2L9.2 13.2H6.8L6.4 12.2C4.6 11.8 2.6 10.6 2.6 8.4Z" fill="currentColor" fill-opacity="0.16"/>
+    <path d="M8 3.4V11.8M5.4 4.2L7.1 11.8M10.6 4.2L8.9 11.8" stroke-opacity="0.72" stroke-width="1"/>
+  </g>
+</svg>

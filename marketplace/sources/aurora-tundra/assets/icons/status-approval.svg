@@ -1,0 +1,11 @@
+<svg viewBox="0 0 16 16" fill="none">
+  <style>
+    .star { transform-origin: 8px 8px; animation: polar-pulse 1.7s ease-in-out infinite; }
+    .ring { transform-origin: 8px 8px; animation: polar-ring 1.7s ease-out infinite; }
+    @keyframes polar-pulse { 0%, 100% { transform: scale(0.9); } 50% { transform: scale(1.12); } }
+    @keyframes polar-ring { 0% { transform: scale(0.65); opacity: 0.8; } 100% { transform: scale(1.22); opacity: 0; } }
+    @media (prefers-reduced-motion: reduce) { .star, .ring { animation: none; } }
+  </style>
+  <circle class="ring" cx="8" cy="8" r="5.4" stroke="currentColor" stroke-width="1.15"/>
+  <path class="star" d="M8 2.2l1.7 4.1 4.1 1.7-4.1 1.7L8 13.8l-1.7-4.1L2.2 8l4.1-1.7L8 2.2z" fill="currentColor"/>
+</svg>

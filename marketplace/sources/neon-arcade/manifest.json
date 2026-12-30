@@ -3,7 +3,7 @@
   "id": "neon-arcade",
   "name": "Neon Arcade",
   "author": "Neon Forge",
-  "version": "2.0.0",
+  "version": "2.1.0",
   "description": "Synthwave arcade night with neon grid horizon, vivid cyan-magenta accents, and pixel-art icon glyphs.",
   "tags": [
     "dark",
@@ -96,7 +96,13 @@
     "appLogo": "assets/icons/arcade-bolt.svg",
     "navWorkflows": "assets/icons/arcade-bolt.svg",
     "composerSend": "assets/icons/arcade-send.svg",
-    "emptyStateEmblem": "assets/icons/arcade-invader.svg"
+    "emptyStateEmblem": "assets/icons/arcade-invader.svg",
+    "statusRunning": "assets/icons/status-running.svg",
+    "statusStarting": "assets/icons/status-starting.svg",
+    "statusApproval": "assets/icons/status-approval.svg",
+    "statusUnread": "assets/icons/status-unread.svg",
+    "statusIdle": "assets/icons/status-idle.svg",
+    "statusFailed": "assets/icons/status-failed.svg"
   },
   "iconStrokeWidth": 2.2,
   "customCssPath": null,
@@ -105,5 +111,6 @@
     "dockStyle": "glow",
     "folderStyle": "badge",
     "projectRunningEffect": "border"
-  }
+  },
+  "effectsCssPath": "effects.css"
 }

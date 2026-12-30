@@ -1,0 +1,136 @@
+{
+  "id": "01JRUN00000000000000000004",
+  "botId": "01JBOT00000000000000000001",
+  "requestId": "01JREQ00000000000000000004",
+  "revision": 4,
+  "mode": "plan",
+  "goal": "并行核对任务卡与测试覆盖，验证审批与问卷互不阻塞。",
+  "profileRevision": 2,
+  "memoryRevision": "b4c9a289323b21a01c3e940f150eb9b8c542587f1abfd8f0e1cc1ffc5e475514",
+  "workspaceId": "ws-braid",
+  "baseCommit": "6d4c219a1b2c3d4e5f6a7b8c9d0e1f2a3b4c5d6e",
+  "baseBranch": "main",
+  "status": "executing",
+  "plan": {
+    "version": 1,
+    "items": [
+      {
+        "id": "01JPLN00000000000000000021",
+        "title": "核对任务卡",
+        "targetKey": "reviewer",
+        "prompt": "运行只读命令检查提交范围并输出结论。",
+        "resolvedTarget": {
+          "key": "reviewer",
+          "label": "任务卡核对",
+          "provider": "codex",
+          "model": "gpt-5.3-codex",
+          "effort": "high"
+        }
+      },
+      {
+        "id": "01JPLN00000000000000000022",
+        "title": "核对测试",
+        "targetKey": "tester",
+        "prompt": "确认需要重点覆盖的回归场景并整理清单。",
+        "resolvedTarget": {
+          "key": "tester",
+          "label": "测试覆盖核对",
+          "provider": "mock",
+          "model": "mock-fast",
+          "effort": "medium"
+        }
+      }
+    ],
+    "confirmedDigest": "4e07408562bedb8b60ce05c1decfe3ad16b72230967de01f640b7e4729b49fce",
+    "confirmedAt": 1796365310000
+  },
+  "steps": [
+    {
+      "id": "01JSTP00000000000000000020",
+      "runId": "01JRUN00000000000000000004",
+      "kind": "coordinator",
+      "ordinal": 0,
+      "title": "交接检查员 · 生成计划",
+      "target": {
+        "key": "coordinator",
+        "label": "协调 Agent",
+        "provider": "agy",
+        "model": "gemini-4-neon",
+        "effort": "high"
+      },
+      "taskId": "task-bot-fixture-wait-0",
+      "turnId": "turn-bot-fixture-wait-0",
+      "afterSeq": 5,
+      "status": "completed",
+      "stopReason": "endTurn",
+      "usage": {
+        "input": 1500,
+        "output": 190,
+        "cached": 300,
+        "reasoning": 80
+      },
+      "usageKnown": true,
+      "summary": "已拆分两项检查并等待执行。",
+      "taskMissing": false,
+      "worktreePath": "D:\\worktrees\\Braid-bot\\run-01JRUN0004-coord",
+      "worktreeBranch": "braid/bot-01JRUN0004-coord",
+      "billingDay": "2026-12-29",
+      "startedAt": 1796365300000,
+      "finishedAt": 1796365308000
+    },
+    {
+      "id": "01JSTP00000000000000000021",
+      "runId": "01JRUN00000000000000000004",
+      "kind": "worker",
+      "ordinal": 1,
+      "planItemId": "01JPLN00000000000000000021",
+      "title": "核对任务卡",
+      "target": {
+        "key": "reviewer",
+        "label": "任务卡核对",
+        "provider": "codex",
+        "model": "gpt-5.3-codex",
+        "effort": "high"
+      },
+      "taskId": "task-bot-fixture-wait-1",
+      "turnId": "turn-bot-fixture-wait-1",
+      "afterSeq": 4,
+      "status": "waitingApproval",
+      "waitingRequestId": "perm-bot-fixture-1",
+      "usageKnown": false,
+      "taskMissing": false,
+      "worktreePath": "D:\\worktrees\\Braid-bot\\run-01JRUN0004-w1",
+      "worktreeBranch": "braid/bot-01JRUN0004-w1",
+      "billingDay": "2026-12-29",
+      "startedAt": 1796365311000
+    },
+    {
+      "id": "01JSTP00000000000000000022",
+      "runId": "01JRUN00000000000000000004",
+      "kind": "worker",
+      "ordinal": 2,
+      "planItemId": "01JPLN00000000000000000022",
+      "title": "核对测试",
+      "target": {
+        "key": "tester",
+        "label": "测试覆盖核对",
+        "provider": "mock",
+        "model": "mock-fast",
+        "effort": "medium"
+      },
+      "taskId": "task-bot-fixture-wait-2",
+      "turnId": "turn-bot-fixture-wait-2",
+      "afterSeq": 4,
+      "status": "waitingQuestion",
+      "waitingRequestId": "quest-bot-fixture-1",
+      "usageKnown": false,
+      "taskMissing": false,
+      "worktreePath": "D:\\worktrees\\Braid-bot\\run-01JRUN0004-w2",
+      "worktreeBranch": "braid/bot-01JRUN0004-w2",
+      "billingDay": "2026-12-29",
+      "startedAt": 1796365311500
+    }
+  ],
+  "createdAt": 1796365300000,
+  "updatedAt": 1796365314000
+}

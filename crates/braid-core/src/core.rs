@@ -8,17 +8,19 @@ use std::time::Duration;
 use crate::workspace_backend::{WorkspaceBackend, ssh_for_host};
 use braid_git::Git;
 use braid_protocol::{
-    AdoptComparisonInput, AdoptComparisonResult, AttachmentImageData, CompareVerificationReport,
-    Comparison, ContentBlock, CreateComparisonInput, CreateScheduleInput, CreateTaskInput,
-    DiscardComparisonInput, EditAndResendInput, Effort, ExternalSessionInfo, FileDiff,
-    FileDiffSummary, FileOpenTarget, FileReadResult, GitBranchList, GitStatus, HandoffPreview,
-    HandoffTaskInput, ImportExternalSessionInput, MergeStrategy, ModelInfo, PendingApproval,
-    PendingQuestion, ProviderConfig, ProviderInfo, ProviderInventory, ProviderStatus,
-    ProviderUpdateInfo, ProviderUpdateResult, ProviderUsage, QuestionAnswer, ScheduledTask,
-    ScheduledTaskRun, Settings, SlashCommand, SshTestResult, StartIndependentReviewInput, Task,
-    TaskCliResumeInfo, TaskEventEnvelope, TaskEventsTailPage, TaskFilter, TaskId, TaskPatch,
-    TaskStatus, TurnId, UpdateSchedulePatch, Workspace, WorkspaceOpenTarget, WorkspacePatch,
-    WorktreePruneResult,
+    AdoptComparisonInput, AdoptComparisonResult, AttachmentImageData, BotId, BotMemory,
+    BotMemorySaveInput, BotPlanConfirmInput, BotProfile, BotRun, BotRunAcceptInput, BotRunCursor,
+    BotRunId, BotRunPage, BotRunReconcileInput, BotRunStartInput, BotSaveInput, BotStopReport,
+    BotSummary, CompareVerificationReport, Comparison, ContentBlock, CreateComparisonInput,
+    CreateScheduleInput, CreateTaskInput, DiscardComparisonInput, EditAndResendInput, Effort,
+    ExternalSessionInfo, FileDiff, FileDiffSummary, FileOpenTarget, FileReadResult, GitBranchList,
+    GitStatus, HandoffPreview, HandoffTaskInput, ImportExternalSessionInput, MergeStrategy,
+    ModelInfo, PendingApproval, PendingQuestion, ProviderConfig, ProviderInfo, ProviderInventory,
+    ProviderStatus, ProviderUpdateInfo, ProviderUpdateResult, ProviderUsage, QuestionAnswer,
+    ScheduledTask, ScheduledTaskRun, Settings, SlashCommand, SshTestResult,
+    StartIndependentReviewInput, Task, TaskCliResumeInfo, TaskEventEnvelope, TaskEventsTailPage,
+    TaskFilter, TaskId, TaskPatch, TaskStatus, TurnId, UpdateSchedulePatch, Workspace,
+    WorkspaceOpenTarget, WorkspacePatch, WorktreePruneResult,
 };
 use braid_store::Store;
 use parking_lot::{Mutex, RwLock};
@@ -27,6 +29,7 @@ use tokio::task::JoinHandle;
 use tracing::{debug, warn};
 
 use crate::approval::ApprovalBroker;
+use crate::bot_runner::{BotRecoveryReport, BotRunner, BotRunnerConfig};
 use crate::compare::CompareService;
 use crate::diff::DiffService;
 use crate::error::{BraidError, Result};
@@ -81,6 +84,7 @@ pub struct BraidCore {
     scheduler: Arc<TaskScheduler>,
     schedules: Arc<ScheduleRunner>,
     comparisons: Arc<CompareService>,
+    bots: Arc<BotRunner>,
     live_sessions: SessionMap,
     provider_updates: Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
     bg_shutdown_tx: watch::Sender<bool>,
@@ -89,6 +93,7 @@ pub struct BraidCore {
 
 impl Drop for BraidCore {
     fn drop(&mut self) {
+        self.bots.signal_shutdown();
         let _ = self.bg_shutdown_tx.send(true);
         self.scheduler.shutdown();
     }
@@ -128,6 +133,27 @@ impl BraidCore {
             Some(worktree_root),
             LifecycleConfig::default(),
             DEFAULT_SCHEDULE_POLL_INTERVAL,
+            BotRunnerConfig::default(),
+        )
+    }
+
+    /// Constructs a `BraidCore` with custom [`BotRunnerConfig`] and optional worktree root
+    /// (useful for deterministic clocks, timeouts, and fault-injection tests).
+    pub fn with_bot_runner_config(
+        store: Store,
+        git: Option<Git>,
+        worktree_root: Option<PathBuf>,
+        bot_config: BotRunnerConfig,
+    ) -> Self {
+        Self::build(
+            store,
+            git,
+            DEFAULT_DELTA_WINDOW,
+            DEFAULT_CACHE_TTL,
+            worktree_root,
+            LifecycleConfig::default(),
+            DEFAULT_SCHEDULE_POLL_INTERVAL,
+            bot_config,
         )
     }
 
@@ -146,6 +172,7 @@ impl BraidCore {
             None,
             lifecycle_config,
             DEFAULT_SCHEDULE_POLL_INTERVAL,
+            BotRunnerConfig::default(),
         )
     }
 
@@ -163,6 +190,7 @@ impl BraidCore {
             None,
             LifecycleConfig::default(),
             schedule_poll_interval,
+            BotRunnerConfig::default(),
         )
     }
 
@@ -181,9 +209,11 @@ impl BraidCore {
             None,
             LifecycleConfig::default(),
             DEFAULT_SCHEDULE_POLL_INTERVAL,
+            BotRunnerConfig::default(),
         )
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn build(
         store: Store,
         git: Option<Git>,
@@ -192,6 +222,7 @@ impl BraidCore {
         worktree_root_override: Option<PathBuf>,
         lifecycle_config: LifecycleConfig,
         schedule_poll_interval: Duration,
+        bot_config: BotRunnerConfig,
     ) -> Self {
         let (broadcast_tx, _) = broadcast::channel(DEFAULT_BROADCAST_CAPACITY);
         let live_sessions: SessionMap = Arc::new(RwLock::new(HashMap::new()));
@@ -262,6 +293,14 @@ impl BraidCore {
             Arc::clone(&registry),
             Arc::clone(&sessions),
             Arc::clone(&worktrees),
+        ));
+        let bots = Arc::new(BotRunner::new(
+            store.clone(),
+            Arc::clone(&registry),
+            Arc::clone(&sessions),
+            Arc::clone(&approvals),
+            Arc::clone(&questions),
+            bot_config,
         ));
 
         let mut bg_handles = Vec::with_capacity(4);
@@ -373,6 +412,7 @@ impl BraidCore {
             scheduler,
             schedules,
             comparisons,
+            bots,
             live_sessions,
             provider_updates: Mutex::new(HashMap::new()),
             bg_shutdown_tx,
@@ -494,6 +534,11 @@ impl BraidCore {
         &self.scheduler
     }
 
+    /// Returns a reference to the [`BotRunner`] orchestration service.
+    pub fn bots(&self) -> &Arc<BotRunner> {
+        &self.bots
+    }
+
     /// Triggers one immediate idle session reclamation pass and returns how many sessions were reclaimed.
     pub async fn reclaim_idle_sessions_once(&self) -> usize {
         self.sessions.reclaim_idle_sessions_once().await
@@ -524,9 +569,19 @@ impl BraidCore {
             .await
     }
 
-    /// Gracefully stops background lifecycle/scheduler loops, shuts down all active provider
+    /// Reconciles all active Bot Runs persisted prior to the previous exit.
+    ///
+    /// Must be invoked strictly AFTER [`Self::recover_interrupted_tasks`]. Never re-dispatches
+    /// unlaunched steps; preserves valid `awaitingPlan` runs and settles or marks interrupted /
+    /// reconciling strictly from persisted SQLite data.
+    pub async fn recover_bots_on_startup(&self) -> Result<BotRecoveryReport> {
+        self.bots.recover_bots_on_startup().await
+    }
+
+    /// Gracefully stops Bot background drivers, lifecycle/scheduler loops, active provider
     /// sessions, and flushes pending events before exiting.
     pub async fn shutdown(&self) {
+        self.bots.shutdown().await;
         let _ = self.bg_shutdown_tx.send(true);
         self.scheduler.shutdown();
         let handles: Vec<JoinHandle<()>> = self.bg_handles.lock().drain(..).collect();
@@ -768,6 +823,132 @@ impl BraidCore {
             provider,
             updated,
             output: output?,
+        })
+    }
+
+    /// Returns the latest non-secret authentication source label reported by `provider_id`.
+    pub fn provider_auth_source(&self, provider_id: &str) -> Option<String> {
+        self.registry
+            .get(provider_id)
+            .ok()
+            .and_then(|provider| provider.auth_source())
+    }
+
+    /// Verifies `provider_id` is installed and idle, then drains pooled processes before
+    /// starting an interactive `/login` flow so fresh credentials take effect immediately.
+    pub async fn prepare_provider_for_auth(&self, provider_id: &str) -> Result<ProviderInfo> {
+        let provider = self.registry.get(provider_id)?;
+        let active_error = || {
+            BraidError::new(
+                BraidError::CONFLICT,
+                format!(
+                    "请先等待或停止 {} 当前正在运行的会话，再执行登录或切换账号。",
+                    provider.display_name()
+                ),
+            )
+        };
+        if self.has_active_running_provider_tasks(provider_id).await? {
+            return Err(active_error());
+        }
+        let activity = self.registry.activity_lock(provider_id);
+        let _exclusive = activity.write().await;
+        if self.has_active_running_provider_tasks(provider_id).await? {
+            return Err(active_error());
+        }
+        let provider = self.registry.get(provider_id)?;
+        let info = self
+            .registry
+            .cached_or_probe_under_guard(provider_id)
+            .await?;
+        if info.status == ProviderStatus::NotInstalled {
+            return Err(BraidError::new(
+                BraidError::PROVIDER_UNAVAILABLE,
+                format!("尚未检测到 {}，请先安装对应 CLI。", provider.display_name()),
+            ));
+        }
+        self.hibernate_idle_provider_sessions(provider_id).await?;
+        provider.drain_for_update().await;
+        Ok(info)
+    }
+
+    /// Drains pooled processes and re-probes `provider_id` after a login flow completes.
+    pub async fn refresh_provider_after_auth(
+        &self,
+        provider_id: &str,
+    ) -> Result<(ProviderInfo, Option<String>)> {
+        let activity = self.registry.activity_lock(provider_id);
+        let _exclusive = activity.write().await;
+        let provider = self.registry.get(provider_id)?;
+        self.hibernate_idle_provider_sessions(provider_id).await?;
+        provider.drain_for_update().await;
+        let refreshed = self
+            .registry
+            .refresh_after_update(provider_id, Arc::clone(&provider))
+            .await;
+        let auth_source = provider.auth_source();
+        Ok((refreshed, auth_source))
+    }
+
+    /// Serializes logout per provider, drains pooled processes so stale tokens are dropped,
+    /// executes the CLI's official logout command, and re-probes provider status.
+    pub async fn provider_auth_logout(
+        &self,
+        provider_id: &str,
+        target: Option<&str>,
+    ) -> Result<braid_protocol::ProviderAuthLogoutResult> {
+        let provider = self.registry.get(provider_id)?;
+        let single_flight = Arc::clone(
+            self.provider_updates
+                .lock()
+                .entry(provider_id.to_owned())
+                .or_default(),
+        );
+        let _guard = single_flight.try_lock().map_err(|_| {
+            BraidError::new(
+                BraidError::CONFLICT,
+                "当前已有更新或认证操作正在进行，请稍候。",
+            )
+        })?;
+        let active_error = || {
+            BraidError::new(
+                BraidError::CONFLICT,
+                format!(
+                    "请先等待或停止 {} 当前正在运行的会话，再退出登录。",
+                    provider.display_name()
+                ),
+            )
+        };
+        if self.has_active_running_provider_tasks(provider_id).await? {
+            return Err(active_error());
+        }
+        let activity = self.registry.activity_lock(provider_id);
+        let _exclusive = activity.write().await;
+        if self.has_active_running_provider_tasks(provider_id).await? {
+            return Err(active_error());
+        }
+        let provider = self.registry.get(provider_id)?;
+        let previous = self
+            .registry
+            .cached_or_probe_under_guard(provider_id)
+            .await?;
+        if previous.status == ProviderStatus::NotInstalled {
+            return Err(BraidError::new(
+                BraidError::PROVIDER_UNAVAILABLE,
+                format!("尚未检测到 {}，请先安装对应 CLI。", provider.display_name()),
+            ));
+        }
+        self.hibernate_idle_provider_sessions(provider_id).await?;
+        provider.drain_for_update().await;
+        let output = provider.logout_cli(target).await;
+        let refreshed = self
+            .registry
+            .refresh_after_update(provider_id, Arc::clone(&provider))
+            .await;
+        let auth_source = provider.auth_source();
+        Ok(braid_protocol::ProviderAuthLogoutResult {
+            provider: refreshed,
+            output: output?,
+            auth_source,
         })
     }
 
@@ -2234,6 +2415,80 @@ impl BraidCore {
         skin_id: &str,
     ) -> Result<braid_protocol::SkinSummary> {
         crate::skin_store::install_from_registry(&self.store, registry_id, skin_id).await
+    }
+
+    // -------------------------------------------------------------------------
+    // Bots (WP-154 frozen v1.66 contract / WP-159 BotRunner facade)
+    // -------------------------------------------------------------------------
+
+    /// Lists lightweight Bot summaries without exposing `MEMORY.md` Markdown bodies.
+    pub async fn bot_list(&self, include_archived: bool) -> Result<Vec<BotSummary>> {
+        self.bots.bot_list(include_archived).await
+    }
+
+    /// Fetches one Bot profile by ID (excludes `MEMORY.md` Markdown body).
+    pub async fn bot_get(&self, bot_id: &BotId) -> Result<BotProfile> {
+        self.bots.bot_get(bot_id).await
+    }
+
+    /// Creates, updates, disables, archives, or restores a Bot profile.
+    pub async fn bot_save(&self, input: BotSaveInput) -> Result<BotProfile> {
+        self.bots.bot_save(input).await
+    }
+
+    /// Reads `<data_dir>/bots/<botId>/MEMORY.md` for the memory editor.
+    pub async fn bot_memory_get(&self, bot_id: &BotId) -> Result<BotMemory> {
+        self.bots.bot_memory_get(bot_id).await
+    }
+
+    /// Atomically saves or clears `<data_dir>/bots/<botId>/MEMORY.md`.
+    pub async fn bot_memory_save(&self, input: BotMemorySaveInput) -> Result<BotMemory> {
+        self.bots.bot_memory_save(input).await
+    }
+
+    /// Starts (or idempotently replays) a Bot delegation Run and drives the coordinator turn.
+    pub async fn bot_run_start(&self, input: BotRunStartInput) -> Result<BotRun> {
+        self.bots.bot_run_start(input).await
+    }
+
+    /// Lists paginated Bot Runs ordered `(created_at DESC, id DESC)`.
+    pub async fn bot_run_list(
+        &self,
+        bot_id: &BotId,
+        cursor: Option<BotRunCursor>,
+        limit: Option<u32>,
+    ) -> Result<BotRunPage> {
+        self.bots.bot_run_list(bot_id, cursor, limit).await
+    }
+
+    /// Fetches one full Bot Run including latest steps, plan, and result.
+    pub async fn bot_run_get(&self, run_id: &BotRunId) -> Result<BotRun> {
+        self.bots.bot_run_get(run_id).await
+    }
+
+    /// Confirms an edited `awaitingPlan` Run, reserves all workers atomically, and dispatches them.
+    pub async fn bot_plan_confirm(&self, input: BotPlanConfirmInput) -> Result<BotRun> {
+        self.bots.bot_plan_confirm(input).await
+    }
+
+    /// Cancels one active Bot Run idempotently without overwriting finished step outcomes.
+    pub async fn bot_run_cancel(&self, run_id: &BotRunId) -> Result<BotRun> {
+        self.bots.bot_run_cancel(run_id).await
+    }
+
+    /// Cancels all active Bot Runs without affecting any ordinary non-Bot tasks.
+    pub async fn bot_stop_all(&self) -> Result<BotStopReport> {
+        self.bots.bot_stop_all().await
+    }
+
+    /// Explicitly accepts a `review` Bot Run while preserving execution evidence and verification status.
+    pub async fn bot_run_accept(&self, input: BotRunAcceptInput) -> Result<BotRun> {
+        self.bots.bot_run_accept(input).await
+    }
+
+    /// Re-probes or manually confirms stop for a `reconciling` Bot Run, releasing its active slot once resolved (contract v1.67).
+    pub async fn bot_run_reconcile(&self, input: BotRunReconcileInput) -> Result<BotRun> {
+        self.bots.bot_run_reconcile(input).await
     }
 }
 

@@ -188,6 +188,30 @@ pub fn build_claude_models(
     env: &[(String, String)],
     check_process_env: bool,
 ) -> Vec<ModelInfo> {
+    build_claude_models_with_endpoint(
+        init_models,
+        active_model,
+        env,
+        &[],
+        false,
+        check_process_env,
+    )
+}
+
+/// Extended version of [`build_claude_models`] that merges curated/fetched custom models from an
+/// active Braid third-party endpoint profile (`custom_models`).
+///
+/// When `exclusive_endpoint` is `true` and `custom_models` is non-empty, the endpoint's custom
+/// models are promoted as the selectable catalog without appending inapplicable official Anthropic
+/// aliases (`sonnet` / `opus` / `haiku`).
+pub fn build_claude_models_with_endpoint(
+    init_models: &[ClaudeModelEntry],
+    active_model: Option<&str>,
+    env: &[(String, String)],
+    custom_models: &[String],
+    exclusive_endpoint: bool,
+    check_process_env: bool,
+) -> Vec<ModelInfo> {
     let env_models = discover_env_models(env, check_process_env);
     let init_default_resolved = init_models
         .iter()
@@ -196,6 +220,40 @@ pub fn build_claude_models(
         .map(str::trim)
         .filter(|s| !s.is_empty());
 
+    let mut out: Vec<ModelInfo> = Vec::new();
+    let mut seen: HashSet<String> = HashSet::new();
+
+    // 0. Curated / fetched models declared on the active Braid third-party endpoint come first.
+    let mut has_endpoint_custom = false;
+    for raw in custom_models {
+        let id = raw.trim();
+        if id.is_empty() || !seen.insert(id.to_ascii_lowercase()) {
+            continue;
+        }
+        let is_default = !has_endpoint_custom;
+        has_endpoint_custom = true;
+        out.push(ModelInfo {
+            id: id.to_string(),
+            display_name: format_custom_model_name(id),
+            efforts: default_claude_efforts(),
+            is_default,
+        });
+    }
+
+    if exclusive_endpoint && has_endpoint_custom {
+        for env_model in &env_models {
+            if !is_standard_claude_model(env_model) && seen.insert(env_model.to_ascii_lowercase()) {
+                out.push(ModelInfo {
+                    id: env_model.clone(),
+                    display_name: format_custom_model_name(env_model),
+                    efforts: default_claude_efforts(),
+                    is_default: false,
+                });
+            }
+        }
+        return out;
+    }
+
     // Effective active model: explicit `active_model` (e.g. from system/init) >
     // `ANTHROPIC_MODEL` env > `default`'s resolvedModel.
     let primary_active = active_model
@@ -203,9 +261,6 @@ pub fn build_claude_models(
         .filter(|s| !s.is_empty())
         .or_else(|| env_models.first().map(String::as_str))
         .or(init_default_resolved);
-
-    let mut out: Vec<ModelInfo> = Vec::new();
-    let mut seen: HashSet<String> = HashSet::new();
 
     // 1. If the effective active model is a custom / third-party gateway model
     //    (e.g. `deepseek-chat`, `deepseek-reasoner`, `deepseek-v4-pro[1m]`), promote it to top!
@@ -226,7 +281,7 @@ pub fn build_claude_models(
                 id: custom_id.to_string(),
                 display_name: format_custom_model_name(custom_id),
                 efforts,
-                is_default: true,
+                is_default: !has_endpoint_custom,
             });
         }
     }

@@ -133,6 +133,7 @@ pub struct ClaudeProvider {
     cached_inventory: Arc<Mutex<CachedSystemInventory>>,
     cached_usage: Arc<Mutex<Option<ProviderUsage>>>,
     cached_cli_caps: Mutex<Option<ClaudeCliCapabilities>>,
+    auth_source: RwLock<Option<String>>,
     active_transports: Arc<Mutex<Vec<Weak<LiveTransportSlot>>>>,
 }
 
@@ -162,6 +163,7 @@ impl ClaudeProvider {
             cached_inventory: Arc::new(Mutex::new(CachedSystemInventory::default())),
             cached_usage: Arc::new(Mutex::new(None)),
             cached_cli_caps: Mutex::new(None),
+            auth_source: RwLock::new(None),
             active_transports: Arc::new(Mutex::new(Vec::new())),
         }
     }
@@ -243,6 +245,7 @@ impl ClaudeProvider {
         if let Some(caps) = outcome.cli_capabilities {
             *self.cached_cli_caps.lock() = Some(caps);
         }
+        *self.auth_source.write() = outcome.auth_source;
         outcome.info.id = self.id();
         outcome.info.display_name = self.display_name.clone();
         outcome.info
@@ -434,6 +437,7 @@ impl Provider for ClaudeProvider {
         if let Some(caps) = outcome.cli_capabilities {
             *self.cached_cli_caps.lock() = Some(caps);
         }
+        *self.auth_source.write() = outcome.auth_source;
         outcome.info.id = self.id();
         outcome.info.display_name = self.display_name.clone();
         outcome.info
@@ -631,6 +635,17 @@ impl Provider for ClaudeProvider {
     async fn update_cli(&self) -> Result<Option<String>> {
         let result = probe::update_claude(&self.config()).await;
         self.clear_caches();
+        result
+    }
+
+    fn auth_source(&self) -> Option<String> {
+        self.auth_source.read().clone()
+    }
+
+    async fn logout_cli(&self, _target: Option<&str>) -> Result<Option<String>> {
+        let result = probe::logout_claude(&self.config()).await;
+        self.clear_caches();
+        *self.auth_source.write() = None;
         result
     }
 
