@@ -695,6 +695,8 @@ export const useBotsStore = create<BotsState>((set, get) => {
   /** Unified monotonic logical clock ordering botList, botGet, loadMemory, and saveMemory observations per Bot. */
   let memoryRevClock = 0;
   const memoryRevAppliedAt = new Map<BotId, number>();
+  /** At most one lightweight botGet re-verification in flight per Bot when overlapping metadata disagrees with an open conflict preview. */
+  const inflightMemoryReverifications = new Map<BotId, Promise<void>>();
 
   function bumpMemoryDraftVersion(botId: BotId): number {
     const next = (memoryDraftVersion.get(botId) ?? 0) + 1;
@@ -740,6 +742,7 @@ export const useBotsStore = create<BotsState>((set, get) => {
     activeClearSessions.clear();
     memoryRevClock = 0;
     memoryRevAppliedAt.clear();
+    inflightMemoryReverifications.clear();
     startingBots.clear();
     inflightConfirms.clear();
     inflightCancels.clear();
@@ -858,6 +861,148 @@ export const useBotsStore = create<BotsState>((set, get) => {
     });
   }
 
+  /**
+   * Performs at most one bounded lightweight `botGet` re-verification when an
+   * overlapping earlier `botList`/`botGet` disagrees with an open conflict
+   * preview. Never triggers recursive re-verification and never calls
+   * `botMemoryGet` or mutates `profileLoadingById`.
+   */
+  function reverifyMemoryRevisionOnDisagreement(
+    botId: BotId,
+    epochAtStart: number,
+  ): Promise<void> {
+    const existing = inflightMemoryReverifications.get(botId);
+    if (existing) {
+      return existing;
+    }
+
+    const verifyStartedAt = ++memoryRevClock;
+    let request: Promise<BotProfile>;
+    try {
+      request = client.botGet(botId);
+    } catch {
+      return Promise.resolve();
+    }
+
+    const promise = request
+      .then((verifiedProfile) => {
+        if (epochAtStart !== storeEpoch) return;
+        set((state) => {
+          const lastMemApplied = memoryRevAppliedAt.get(botId) ?? 0;
+          if (verifyStartedAt < lastMemApplied) {
+            // A newer loadMemory/saveMemory/metadata observation already
+            // superseded this verification — never trigger another one.
+            return {};
+          }
+          memoryRevAppliedAt.set(botId, verifyStartedAt);
+
+          let nextSummaries = state.summaries;
+          const summaryIdx = state.summaries.findIndex(
+            (item) => item.id === botId,
+          );
+          if (
+            summaryIdx >= 0 &&
+            state.summaries[summaryIdx].memoryRevision !==
+              verifiedProfile.memoryRevision
+          ) {
+            nextSummaries = state.summaries.slice();
+            nextSummaries[summaryIdx] = {
+              ...state.summaries[summaryIdx],
+              memoryRevision: verifiedProfile.memoryRevision,
+            };
+          }
+
+          let nextProfilesById = state.profilesById;
+          const existingProfile = state.profilesById[botId];
+          if (
+            existingProfile &&
+            existingProfile.memoryRevision !== verifiedProfile.memoryRevision
+          ) {
+            nextProfilesById = {
+              ...state.profilesById,
+              [botId]: {
+                ...existingProfile,
+                memoryRevision: verifiedProfile.memoryRevision,
+              },
+            };
+          }
+
+          const cachedMem = state.memoryByBot[botId];
+          if (!cachedMem) {
+            return {
+              summaries: nextSummaries,
+              profilesById: nextProfilesById,
+            };
+          }
+
+          const matchesCached =
+            cachedMem.revision === verifiedProfile.memoryRevision;
+          let nextMemoryStaleByBot = state.memoryStaleByBot;
+          let nextMemoryConflictByBot = state.memoryConflictByBot;
+          let nextMemoryConflictServerLoadedByBot =
+            state.memoryConflictServerLoadedByBot;
+
+          if (matchesCached) {
+            if (state.memoryStaleByBot[botId]) {
+              nextMemoryStaleByBot = {
+                ...state.memoryStaleByBot,
+                [botId]: false,
+              };
+            }
+            if (
+              state.memoryConflictByBot[botId] &&
+              !state.memoryConflictServerLoadedByBot[botId]
+            ) {
+              nextMemoryConflictServerLoadedByBot = {
+                ...state.memoryConflictServerLoadedByBot,
+                [botId]: true,
+              };
+            }
+          } else {
+            if (!state.memoryStaleByBot[botId]) {
+              nextMemoryStaleByBot = {
+                ...state.memoryStaleByBot,
+                [botId]: true,
+              };
+            }
+            if (state.memoryConflictServerLoadedByBot[botId]) {
+              nextMemoryConflictServerLoadedByBot = {
+                ...state.memoryConflictServerLoadedByBot,
+                [botId]: false,
+              };
+            }
+            const draft = state.memoryDraftByBot[botId];
+            const hasUnsavedDraft =
+              draft !== undefined && draft !== cachedMem.markdown;
+            if (hasUnsavedDraft && !state.memoryConflictByBot[botId]) {
+              nextMemoryConflictByBot = {
+                ...state.memoryConflictByBot,
+                [botId]: true,
+              };
+            }
+          }
+
+          return {
+            summaries: nextSummaries,
+            profilesById: nextProfilesById,
+            memoryStaleByBot: nextMemoryStaleByBot,
+            memoryConflictByBot: nextMemoryConflictByBot,
+            memoryConflictServerLoadedByBot:
+              nextMemoryConflictServerLoadedByBot,
+          };
+        });
+      })
+      .catch(() => undefined)
+      .finally(() => {
+        if (inflightMemoryReverifications.get(botId) === promise) {
+          inflightMemoryReverifications.delete(botId);
+        }
+      });
+
+    inflightMemoryReverifications.set(botId, promise);
+    return promise;
+  }
+
   function fetchSummariesInternal(
     includeArchived: boolean,
     deduplicate: boolean,
@@ -898,9 +1043,12 @@ export const useBotsStore = create<BotsState>((set, get) => {
         }
         latestAppliedSummariesSeq = seq;
 
+        const botsToReverify = new Set<BotId>();
         set((state) => {
+          botsToReverify.clear();
           // Guard against reverting any single summary to a lower revision than locally cached mutations.
           const staleMemBotIds = new Set<BotId>();
+          const disagreedConflictBotIds = new Set<BotId>();
           const reconciled = list.map((summary) => {
             const cachedProfile = state.profilesById[summary.id];
             const cachedRun = summary.currentRun
@@ -908,6 +1056,7 @@ export const useBotsStore = create<BotsState>((set, get) => {
               : undefined;
             const lastMemApplied = memoryRevAppliedAt.get(summary.id) ?? 0;
             const isMemCausallyStale = memStartedAt < lastMemApplied;
+            const incomingMemRev = summary.memoryRevision;
             let nextSummary = summary;
             if (cachedProfile && cachedProfile.revision > summary.revision) {
               nextSummary = {
@@ -930,6 +1079,12 @@ export const useBotsStore = create<BotsState>((set, get) => {
                 cachedProfile?.memoryRevision ??
                 state.memoryByBot[summary.id]?.revision ??
                 nextSummary.memoryRevision;
+              if (
+                incomingMemRev !== preservedMemRev &&
+                state.memoryConflictServerLoadedByBot[summary.id]
+              ) {
+                disagreedConflictBotIds.add(summary.id);
+              }
               if (nextSummary.memoryRevision !== preservedMemRev) {
                 nextSummary = {
                   ...nextSummary,
@@ -1056,6 +1211,22 @@ export const useBotsStore = create<BotsState>((set, get) => {
                   }
                 }
               }
+            } else if (disagreedConflictBotIds.has(summary.id)) {
+              // Overlapping earlier botList observed a different disk revision
+              // while a conflict preview is unlocked: lock Adopt/Overwrite
+              // immediately without rolling metadata back, then verify once.
+              if (nextMemoryConflictServerLoadedByBot[summary.id]) {
+                if (
+                  nextMemoryConflictServerLoadedByBot ===
+                  state.memoryConflictServerLoadedByBot
+                ) {
+                  nextMemoryConflictServerLoadedByBot = {
+                    ...state.memoryConflictServerLoadedByBot,
+                  };
+                }
+                nextMemoryConflictServerLoadedByBot[summary.id] = false;
+              }
+              botsToReverify.add(summary.id);
             }
 
             const cur = summary.currentRun;
@@ -1093,6 +1264,9 @@ export const useBotsStore = create<BotsState>((set, get) => {
             summariesError: null,
           };
         });
+        for (const botId of botsToReverify) {
+          void reverifyMemoryRevisionOnDisagreement(botId, epoch);
+        }
         if (!skipDetailSync) {
           void get().syncActiveAndStaleRunDetails();
         }
@@ -1325,28 +1499,59 @@ export const useBotsStore = create<BotsState>((set, get) => {
         if (epoch !== storeEpoch || profileReqSeq.get(botId) !== seq) {
           return null;
         }
+        let shouldReverifyMemory = false;
         set((state) => {
+          shouldReverifyMemory = false;
           const existing = state.profilesById[botId];
+          const lastMemApplied = memoryRevAppliedAt.get(botId) ?? 0;
           if (existing && profile.revision < existing.revision) {
+            const preservedMemRev =
+              state.summaries.find((item) => item.id === botId)
+                ?.memoryRevision ??
+              existing.memoryRevision ??
+              state.memoryByBot[botId]?.revision ??
+              profile.memoryRevision;
+            const hasConflictDisagreement =
+              memStartedAt < lastMemApplied &&
+              profile.memoryRevision !== preservedMemRev &&
+              Boolean(state.memoryConflictServerLoadedByBot[botId]);
+            if (hasConflictDisagreement) {
+              shouldReverifyMemory = true;
+            }
             return {
               profileLoadingById: {
                 ...state.profileLoadingById,
                 [botId]: false,
               },
+              ...(hasConflictDisagreement
+                ? {
+                    memoryConflictServerLoadedByBot: {
+                      ...state.memoryConflictServerLoadedByBot,
+                      [botId]: false,
+                    },
+                  }
+                : {}),
             };
           }
 
-          const lastMemApplied = memoryRevAppliedAt.get(botId) ?? 0;
           if (memStartedAt < lastMemApplied) {
             // Causally older than a fresher loadMemory/saveMemory/metadata
-            // observation: keep non-memory profile fields but preserve the
-            // fresher memoryRevision without altering staleness or conflict.
+            // observation: keep non-memory profile fields and preserve the
+            // fresher memoryRevision. If the observed revision disagrees with
+            // an open conflict preview, immediately lock Adopt/Overwrite and
+            // schedule one bounded lightweight re-verification.
             const preservedMemRev =
               state.summaries.find((item) => item.id === botId)
                 ?.memoryRevision ??
               state.profilesById[botId]?.memoryRevision ??
               state.memoryByBot[botId]?.revision ??
               profile.memoryRevision;
+            const hasConflictDisagreement =
+              profile.memoryRevision !== preservedMemRev &&
+              Boolean(state.memoryConflictServerLoadedByBot[botId]);
+            if (hasConflictDisagreement) {
+              shouldReverifyMemory = true;
+            }
             const nextProfile: BotProfile =
               profile.memoryRevision === preservedMemRev
                 ? profile
@@ -1358,6 +1563,14 @@ export const useBotsStore = create<BotsState>((set, get) => {
                 [botId]: false,
               },
               profileErrorById: { ...state.profileErrorById, [botId]: null },
+              ...(hasConflictDisagreement
+                ? {
+                    memoryConflictServerLoadedByBot: {
+                      ...state.memoryConflictServerLoadedByBot,
+                      [botId]: false,
+                    },
+                  }
+                : {}),
             };
           }
 
@@ -1426,6 +1639,9 @@ export const useBotsStore = create<BotsState>((set, get) => {
               nextMemoryConflictServerLoadedByBot,
           };
         });
+        if (shouldReverifyMemory) {
+          void reverifyMemoryRevisionOnDisagreement(botId, epoch);
+        }
         return get().profilesById[botId] ?? profile;
       } catch (error) {
         if (epoch === storeEpoch && profileReqSeq.get(botId) === seq) {
