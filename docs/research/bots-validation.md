@@ -622,3 +622,50 @@
 
 - **未验证真机范围**：与 §12.4 ～ §16.4 一致，Windows 真机 `GetFileInformationByHandle` 编译与 NTFS 硬链接/重解析点实测、真实已登录外部 CLI Agent、真实远端 OpenSSH 主机、macOS 与真实 Tauri WebView 窗口点测仍属未实测范围，正式挂签发版前须补验。
 - **第九轮复审收口闭环判定**：P2-23（WP-182）、P2-24（WP-183）与 P2-25（WP-184）已零冲突合入本地 `main`，累计九轮审核 39 项缺陷（含本轮 12 项 `AUDIT182` + 6 项真实导航 + 前六轮 42 项历史独立复现共 54/54）、97 文件 895 项 Vitest、12 项 Bots Playwright E2E 与 Rust 870 项测试全部通过。
+
+---
+
+## 18. 复审十轮异步一致性与去重收口验证（WP-185～WP-187）
+
+> **范围声明**：本节记录对 Astra 第十轮复审（基线 `5081dd1`，覆盖 3 项 P2 + 1 项 P3 存量并发与重试边界问题 **P2-26**、**P2-27**、**P2-28**、**P3-01**，零本轮新增回归）并行完成 WP-185、WP-186、WP-187 修复并零冲突合入本地 `main`（`01d2cb4` + `bedc6a9` + `d6393b9`）后的合并全量复验结果，包括合并后全部 15 项 `AUDIT185` + 真实导航入口 `navigation.patch`（6/6）+ 全部 53 项前七轮历史独立复现（`AUDIT169`～`AUDIT182`）、永久自动化回归固化、Bots Playwright E2E（12/12）与全仓 `pnpm check`。仍严格区分 **(A) Mock 浏览器 E2E 与前端单测（`mockApi` / `pnpm dev:web` / Vitest）**、**(B) 真实 Rust 离线内核 + SQLite `0009` + 真实磁盘 `MEMORY.md` + 临时 Git 仓库集成测试** 与 **(C) 未实测真机范围**。复审复现补丁 `/tmp/braid-review-5081dd1/{all-new.patch,navigation.patch,prior.patch}` 仅作只读核验后即刻还原，未合入仓库。
+
+### 18.1 第十轮复审修复复验基线与环境
+
+| 项 | 值 |
+|---|---|
+| 修复与验收工作包 | WP-185（`wp/185-memory-metadata-reverify` `3bb4b51` → `01d2cb4`，修复 P2-26）+ WP-186（`wp/186-run-detail-history-version-guard` `e699402` → `bedc6a9`，修复 P2-27 / P2-28）+ WP-187（`wp/187-sync-resume-backoff-dedup` `ae6e8be` → `d6393b9`，修复 P3-01） |
+| 复审基线与合入 SHA | 复审基线 `5081dd1` / 本地 `main` 合入 `01d2cb4` + `bedc6a9` + `d6393b9` |
+| 复验日期 | 2026-12-30 |
+| 操作系统与工具链 | Linux `x86_64` · `rustc 1.98.0` / `node v22.23.2` / `pnpm 10.27.0` / `git 2.43.0` |
+| 构建缓存配置 | 主仓库原生 `target/`（`CARGO_PROFILE_DEV_DEBUG=0`、`CARGO_INCREMENTAL=0`、`CARGO_BUILD_JOBS=6`） |
+| 契约版本 | `v1.67`（未发生任何契约或 Rust 代码变更） |
+
+### 18.2 Astra 第十轮复审 4 项前端缺陷逐条复验对照表（P2-26 ～ P3-01）
+
+| 缺陷编号 | 级别 | 归属修复包 | 第十轮复审复现问题（对照 `/tmp/braid-review-5081dd1/all-new.patch`） | 修复后复验结果 | 永久自动化回归测试名（Vitest） | 合并后复现补丁验证证据 |
+|---|---|---|---|---|---|---|
+| **P2-26** | P2 | WP-185 | 已加载 V2 冲突预览时，外部修改磁盘至 V3，先发起的 `botList`/`botGet` 延后读盘取得 V3 却因 `memStartedAt < lastMemApplied` 被静默丢弃，点击「采用最新版本替换草稿」误采用旧 V2 丢弃用户草稿 | **通过**：`stores/bots.ts` 在重叠元数据观察到与已打开冲突预览不同的 `memoryRevision` 时不回滚摘要，原子锁止 `memoryConflictServerLoadedByBot` 并触发有界单次轻量 `botGet` 核实（证实磁盘为 V3 则推进摘要并置 `memoryStale: true` 保持锁止，证实仍为 V2 则重新解锁，RPC 失败维持安全锁止）；`BotMemoryTab.tsx` 移除滞后本地态实现零帧延迟锁止 | `bots.test.tsx` → `WP-185 P2-26`（`list`/`profile`/`listUnchanged`/`profileUnchanged` + 并发分歧合并与核实失败安全锁止回归，共 5 项） | `AUDIT185 newer disk observation` 4/4 通过（`list`/`profile`：`adopt: false, stale: true, editor: 'my unsaved draft', disk: 'external V3', summaryMatches: true`；`listUnchanged`/`profileUnchanged`：`adopt: true, stale: false`） |
+| **P2-27** | P2 | WP-186 | 仅刷新历史页取得 `cancelled rev 3` 且仅有单条未被取代的旧 `loadRunDetail` 返回 `awaitingPlan rev 2` 时，绕过 WP-183 跨来源校验覆写详情与摘要，聊天页重现「待确认执行计划」与可点击的「确认并派发」按钮 | **通过**：`loadRunDetail` 对被取代与未被取代响应统一执行跨 `summaries[].currentRun` + `runsPagesByBot` 的 `(revision, updatedAt)` 单调校验；过旧未取代响应拒绝调用 `applyRunSnapshot`，清理自身加载/在途状态并按最新权威摘要指纹触发至多 1 次有界后台补拉收敛 | `stores/bots.test.ts` → `WP-186 P2-27`（`manual`/`background`/`current` + `bounded backfill guard`，共 4 项） | `AUDIT185 refreshed history` 3/3 通过 + `AUDIT185UI` 3/3 通过（真实组件下 `rowAfter` 均含「已取消」、`plan: false`、`sendEnabled: false`、`AFTER` 全 `cancelled` 且 `poll: false`） |
+| **P2-28** | P2 | WP-186 | 停止成功后摘要、详情与历史均已收敛至 `cancelled rev 3` 且活动轮询已停，迟到的 `loadRuns(botId, true)` 重置分页直接用 `page.items` 替换历史行，持久回退为 `awaitingPlan rev 2` | **通过**：`loadRuns` 新增单调偏序对账器 `pickFresherSummary`，对 `page.items` 逐行与现有缓存页 `runsPagesByBot`、`summaries[].currentRun` 及 `runsById` 取最新权威状态；`reset === true` 严格保持第一页成员边界、`nextCursor` 与 `hasMore` 不混入旧页条目 | `stores/bots.test.ts` → `WP-186 P2-28`（`reset`/`current` + `pagination boundary & cross-source reconciliation`，共 3 项） | `AUDIT185 late history page after stopAll` 2/2 通过（`reset`/`current` 均保持 `history: 'cancelled', revision: 3`）+ `AUDIT185UI page` 通过 |
+| **P3-01** | P3 | WP-187 | 窗口恢复 `resume`（或手动 `triggerRefresh`）发起的 `botList` 迟到返回同指纹时，该 Run 已启动独立退避重试，控制器未排除 `resume`/`manual` 导致在退避定时前 10ms 额外发起重复 `botRunGet` | **通过**：`sync.ts` `runSummaryRefresh(source)` 将同指纹已尝试（`attemptedDetailFpByRun`）或已退避/已耗尽（`entry.attempts > 0 || entry.exhausted`）的排除条件推广至全部刷新来源（含 `resume`/`manual`），同时完整保留快速 `resume`/`manual` 的 0ms 立即拉取与新指纹 0ms 立即拉取 | `sync.test.ts` → `WP-187 P3-01`（`resume hung/late/normal`、`triggerRefresh manual late/normal`、`new fingerprint on late resume & manual botList`，共 6 项） | `AUDIT185 retry while resume list is pending` 3/3 通过（`hung`/`late` 严格 `[1000, 3000, 7000, 15000, 31000]`，`normal` 严格 `[0, 1000, 3000, 7000, 15000, 31000]`，`exhausted: true`） |
+
+### 18.3 合并后全量复验命令与门禁实测数据（本地 `main`）
+
+| # | 验证层级 | 执行命令 | 结果 | 通过 / 失败 / 跳过 | 耗时 / 备注 |
+|---|---|---|---|---|---|
+| 1 | 第十轮复现补丁合并回放（临时注入后自动还原） | `all-new.patch` → `vitest run src/features/bot-shell/sync.test.ts src/features/bots/bots.test.tsx -t AUDIT185` | 通过 | `2 文件 15 / 0 / 92` | `5.26s`；全部 15 项 `AUDIT185`（含 3 项真实组件 `AUDIT185UI`）100% 通过，验证后已自动还原无残留 |
+| 2 | 真实导航入口补丁回放（临时注入后自动还原） | `navigation.patch` → `vitest run src/features/bot-shell/sync.test.ts -t AUDIT180` | 通过 | `1 文件 6 / 0 / 48` | `819ms`；真实 `openBotWorkspace` 路径下全部 6 项通过，验证后已自动还原 |
+| 3 | 前七轮历史复现补丁合并回放（临时注入后自动还原） | `prior.patch` → `vitest run src/features/bot-shell/sync.test.ts src/features/bots/bots.test.tsx -t "^(?!.*WP-170).*AUDIT(169\|172\|174\|176\|178\|180\|182)"` | 通过 | `2 文件 53 / 0 / 92` | `3.44s`；全部 53 项历史独立复现零回归，验证后已自动还原无残留 |
+| 4 | Mock 浏览器 E2E（Chromium） | `BRAID_E2E_PORT=1602 pnpm e2e bots` | 通过 | `12 / 0 / 0` | `3.0m`；0 console errors、0 page errors、临时 `target/e2e-1602` 与历史截图已清理/还原 |
+| 5 | 全仓门禁：`pnpm lint` | `biome ci .` | 通过 | `450` 文件 `0 errors`（1 条既有 `reef-surface.ts:8` warning） | `369ms`；0 报错 |
+| 6 | 全仓门禁：`pnpm typecheck` | `pnpm -r run typecheck` | 通过 | `@braid/protocol-ts`（`86ms`）+ `@braid/desktop`（`1.3s`） | 0 错误 |
+| 7 | 全仓门禁：`pnpm test` | `pnpm --filter @braid/desktop test` | 通过 | `97 文件 913 / 0 / 0` | `52.03s`（较 WP-184 的 895 项净增 18 项永久回归：WP-185 5 项 + WP-186 7 项 + WP-187 6 项） |
+| 8 | 全仓门禁：`check:types` | `pnpm --filter @braid/protocol-ts check:types` | 通过 | `Protocol TypeScript bindings are up to date.` | Rust ↔ TS 契约 100% 同步 |
+| 9 | 全仓门禁：`cargo fmt` & `cargo clippy` | `cargo fmt --all --check && cargo clippy --workspace --all-targets -- -D warnings` | 通过 | 0 差异 / 0 警告 | 全工作区 target 无告警 |
+| 10 | 全仓门禁：`cargo test --workspace` | `cargo test --workspace` | 通过 | `77 套件 870 / 0 / 26` | 离线核心、Tauri 13 条命令、网关回归零退化；26 项 `#[ignore]` 为真机 CLI/SSH/压测/Shell 用例 |
+| 11 | 全仓门禁：`pnpm build --debug` | `pnpm build --debug` | 通过 | 产物 `target/debug/braid-desktop` | 前端 `1.07s` + Tauri Rust `12.58s`；整体退出码 `0` |
+
+### 18.4 未验证真机范围声明与最终判定
+
+- **未验证真机范围**：与 §12.4 ～ §17.4 一致，Windows 真机 `GetFileInformationByHandle` 编译与 NTFS 硬链接/重解析点实测、真实已登录外部 CLI Agent、真实远端 OpenSSH 主机、macOS 与真实 Tauri WebView 窗口点测仍属未实测范围，正式挂签发版前须补验。
+- **第十轮复审收口闭环判定**：P2-26（WP-185）、P2-27 / P2-28（WP-186）与 P3-01（WP-187）已零冲突合入本地 `main`，累计十轮审核 43 项缺陷（含本轮 15 项 `AUDIT185` + 6 项真实导航 + 前七轮 53 项历史独立复现共 74/74）、97 文件 913 项 Vitest、12 项 Bots Playwright E2E 与 Rust 870 项测试全部通过。
