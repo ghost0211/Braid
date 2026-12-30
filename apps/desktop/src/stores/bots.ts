@@ -824,6 +824,7 @@ export const useBotsStore = create<BotsState>((set, get) => {
       revAtStart: string | undefined;
       triggeredByRevs: Set<string>;
       taintedByNewDisagreement: boolean;
+      sawRepeatedDisagreementWhileInFlight: boolean;
     }
   >();
 
@@ -852,8 +853,11 @@ export const useBotsStore = create<BotsState>((set, get) => {
     observedMemRev: string,
   ) {
     const active = inflightMemoryReverifications.get(botId);
-    if (active && !active.triggeredByRevs.has(observedMemRev)) {
+    if (!active) return;
+    if (!active.triggeredByRevs.has(observedMemRev)) {
       active.taintedByNewDisagreement = true;
+    } else {
+      active.sawRepeatedDisagreementWhileInFlight = true;
     }
   }
 
@@ -1047,23 +1051,28 @@ export const useBotsStore = create<BotsState>((set, get) => {
   }
 
   /**
-   * Performs at most one bounded lightweight `botGet` re-verification when an
+   * Performs a bounded lightweight `botGet` re-verification when an
    * overlapping earlier `botList`/`botGet` disagrees with an open conflict
-   * preview. Never triggers recursive re-verification and never calls
-   * `botMemoryGet` or mutates `profileLoadingById`.
+   * preview. Allows at most one follow-up confirmation (`followUpDepth < 1`,
+   * max 2 `botGet` total) if a repeated disagreeing revision arrives while the
+   * initial check is in flight (which could reflect a `V1 -> V2 -> V1` disk
+   * restore), failing closed on depth exhaustion. Never calls `botMemoryGet`
+   * or mutates `profileLoadingById`.
    */
   function reverifyMemoryRevisionOnDisagreement(
     botId: BotId,
     epochAtStart: number,
     triggeredByRev?: string,
+    followUpDepth = 0,
   ): Promise<void> {
     const existing = inflightMemoryReverifications.get(botId);
     if (existing) {
-      if (
-        triggeredByRev !== undefined &&
-        !existing.triggeredByRevs.has(triggeredByRev)
-      ) {
-        existing.taintedByNewDisagreement = true;
+      if (triggeredByRev !== undefined) {
+        if (!existing.triggeredByRevs.has(triggeredByRev)) {
+          existing.taintedByNewDisagreement = true;
+        } else {
+          existing.sawRepeatedDisagreementWhileInFlight = true;
+        }
       }
       return existing.promise;
     }
@@ -1094,11 +1103,13 @@ export const useBotsStore = create<BotsState>((set, get) => {
       revAtStart,
       triggeredByRevs,
       taintedByNewDisagreement: false,
+      sawRepeatedDisagreementWhileInFlight: false,
     };
 
     const promise = request
       .then((verifiedProfile) => {
         if (epochAtStart !== storeEpoch) return;
+        let needsFollowUpConfirm = false;
         set((state) => {
           const lastMemApplied = memoryRevAppliedAt.get(botId) ?? 0;
           const currentKnownRev =
@@ -1142,6 +1153,48 @@ export const useBotsStore = create<BotsState>((set, get) => {
               (cachedMem !== undefined &&
                 verifiedProfile.memoryRevision === cachedMem.revision))
           ) {
+            const nextMemoryStaleByBot =
+              cachedMem && !state.memoryStaleByBot[botId]
+                ? { ...state.memoryStaleByBot, [botId]: true }
+                : state.memoryStaleByBot;
+            const nextMemoryConflictServerLoadedByBot = state
+              .memoryConflictServerLoadedByBot[botId]
+              ? {
+                  ...state.memoryConflictServerLoadedByBot,
+                  [botId]: false,
+                }
+              : state.memoryConflictServerLoadedByBot;
+            if (
+              nextMemoryStaleByBot === state.memoryStaleByBot &&
+              nextMemoryConflictServerLoadedByBot ===
+                state.memoryConflictServerLoadedByBot
+            ) {
+              return {};
+            }
+            return {
+              memoryStaleByBot: nextMemoryStaleByBot,
+              memoryConflictServerLoadedByBot:
+                nextMemoryConflictServerLoadedByBot,
+            };
+          }
+
+          // Case C2: While verification was in flight and returned the old
+          // baseline revision, another overlapping read delivered a repeated
+          // disagreeing revision (already in triggeredByRevs). Disk may have
+          // been restored (V1 -> V2 -> V1) after this botGet read V2, or the
+          // second read may be a true duplicate of pre-V2 V1. Perform at most
+          // one bounded follow-up confirmation botGet; fail closed if depth is
+          // exhausted so recursion/loops are impossible.
+          if (
+            record.sawRepeatedDisagreementWhileInFlight &&
+            (verifiedProfile.memoryRevision === revAtStart ||
+              (cachedMem !== undefined &&
+                verifiedProfile.memoryRevision === cachedMem.revision))
+          ) {
+            if (followUpDepth < 1) {
+              needsFollowUpConfirm = true;
+              return {};
+            }
             const nextMemoryStaleByBot =
               cachedMem && !state.memoryStaleByBot[botId]
                 ? { ...state.memoryStaleByBot, [botId]: true }
@@ -1270,6 +1323,17 @@ export const useBotsStore = create<BotsState>((set, get) => {
               nextMemoryConflictServerLoadedByBot,
           };
         });
+        if (needsFollowUpConfirm && epochAtStart === storeEpoch) {
+          if (inflightMemoryReverifications.get(botId) === record) {
+            inflightMemoryReverifications.delete(botId);
+          }
+          return reverifyMemoryRevisionOnDisagreement(
+            botId,
+            epochAtStart,
+            undefined,
+            followUpDepth + 1,
+          );
+        }
       })
       .catch(() => undefined)
       .finally(() => {
