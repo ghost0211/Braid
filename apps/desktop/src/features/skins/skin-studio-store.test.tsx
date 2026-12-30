@@ -729,8 +729,8 @@ describe("WP-122 Visual Theme Studio & Online Community Skin Store", () => {
     for (const [livingId, expectedVer] of [
       ["winter-snow", "2.5.0"],
       ["midnight-sakura", "2.5.0"],
-      ["old-town-water", "2.4.0"],
-      ["harbor-dusk", "2.4.0"],
+      ["old-town-water", "2.5.0"],
+      ["harbor-dusk", "2.5.0"],
       ["cosmic-nebula", "2.4.0"],
     ] as const) {
       const livingEntry = catalog.entries.find((e) => e.id === livingId);
@@ -763,9 +763,13 @@ describe("WP-122 Visual Theme Studio & Online Community Skin Store", () => {
       "terracotta-dusk",
     ]) {
       const upgraded = catalog.entries.find((e) => e.id === expectedHdId);
-      expect(upgraded?.version).toBe(
-        expectedHdId === "blueprint-draft" ? "2.2.0" : "2.1.0",
-      );
+      const expectedVersion =
+        expectedHdId === "blueprint-draft"
+          ? "2.3.0"
+          : expectedHdId === "bauhaus-grid" || expectedHdId === "dunhuang-mural"
+            ? "2.2.0"
+            : "2.1.0";
+      expect(upgraded?.version).toBe(expectedVersion);
       expect(upgraded?.tags).toContain("hd");
     }
 

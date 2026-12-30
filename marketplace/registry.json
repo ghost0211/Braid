@@ -203,7 +203,7 @@
       "id": "ocean-abyss",
       "name": "Ocean Abyss",
       "author": "Tidal Studio",
-      "version": "2.2.0",
+      "version": "2.3.0",
       "description": "Deep-sea teal workspace with caustic light rays, glass panels, and calm high-contrast code colors.",
       "tags": [
         "dark",
@@ -213,7 +213,7 @@
         "glass",
         "fonts",
         "animated",
-        "ripples",
+        "ocean",
         "nature"
       ],
       "previewSwatches": [
@@ -224,9 +224,9 @@
         "#38bdf8"
       ],
       "previewImageUrl": "https://raw.githubusercontent.com/ghost0211/Braid/main/marketplace/previews/ocean-abyss.png",
-      "downloadUrl": "https://raw.githubusercontent.com/ghost0211/Braid/main/marketplace/packages/ocean-abyss-2.2.0.braid-skin",
-      "sha256": "f1dc347cae011fc16e8d65bfbbe6a7fc6b85daeb10e996e7c084fb19e1ee8287",
-      "sizeBytes": 76489,
+      "downloadUrl": "https://raw.githubusercontent.com/ghost0211/Braid/main/marketplace/packages/ocean-abyss-2.3.0.braid-skin",
+      "sha256": "f57634fa7bafc5cbe540d2ac3f57dac90703fb670471e1910c36424c6b987388",
+      "sizeBytes": 76743,
       "minAppVersion": "0.8.8"
     },
     {
@@ -558,8 +558,8 @@
       "id": "rain-city",
       "name": "Rain City",
       "author": "Midnight Block",
-      "version": "2.1.0",
-      "description": "Rain-slicked metropolis at night with glowing windows, neon storefront reflections, and amber streetlight warmth.",
+      "version": "2.2.0",
+      "description": "Rain-slicked metropolis at night with delicate falling rain streaks, wet terrace splashes, glowing streetlamps, and neon reflections.",
       "tags": [
         "dark",
         "background",
@@ -580,16 +580,16 @@
         "#fcd34d"
       ],
       "previewImageUrl": "https://raw.githubusercontent.com/ghost0211/Braid/main/marketplace/previews/rain-city.png",
-      "downloadUrl": "https://raw.githubusercontent.com/ghost0211/Braid/main/marketplace/packages/rain-city-2.1.0.braid-skin",
-      "sha256": "6261a8fd3adb4ae1dfeace3864b715a44b12435aacc8d18c03b7f4f5a2ea4c17",
-      "sizeBytes": 222546,
+      "downloadUrl": "https://raw.githubusercontent.com/ghost0211/Braid/main/marketplace/packages/rain-city-2.2.0.braid-skin",
+      "sha256": "a16d4ed66075ea20b737d5d9108a9f735a278f9ccd8a9e7035e21aaafa704a9a",
+      "sizeBytes": 225260,
       "minAppVersion": "0.8.8"
     },
     {
       "id": "old-town-water",
       "name": "Old Town Water",
       "author": "Canal Studio",
-      "version": "2.4.0",
+      "version": "2.5.0",
       "description": "Stone bridge, whitewashed walls, dark tiled eaves, flickering Jiangnan eaves lanterns, and shimmering willow-lined canal reflections.",
       "tags": [
         "dark",
@@ -611,9 +611,9 @@
         "#7dd3fc"
       ],
       "previewImageUrl": "https://raw.githubusercontent.com/ghost0211/Braid/main/marketplace/previews/old-town-water.png",
-      "downloadUrl": "https://raw.githubusercontent.com/ghost0211/Braid/main/marketplace/packages/old-town-water-2.4.0.braid-skin",
-      "sha256": "6c72708a19c57aa7325a78f3b92c31da52f322c85106f3294560f385427981fd",
-      "sizeBytes": 225737,
+      "downloadUrl": "https://raw.githubusercontent.com/ghost0211/Braid/main/marketplace/packages/old-town-water-2.5.0.braid-skin",
+      "sha256": "f71e5a14bf27ec06a8dd79b2dfb506db700ea584f2f0715f7f832cb5d9a20c56",
+      "sizeBytes": 225717,
       "minAppVersion": "0.8.8"
     },
     {
@@ -651,7 +651,7 @@
       "id": "harbor-dusk",
       "name": "Harbor Dusk",
       "author": "Lagoon Studio",
-      "version": "2.4.0",
+      "version": "2.5.0",
       "description": "Pastel hillside harbor glowing at dusk with a sweeping lighthouse beacon, warm village windows, calm shimmering waves, and sunset reflections.",
       "tags": [
         "dark",
@@ -673,16 +673,16 @@
         "#7dd3fc"
       ],
       "previewImageUrl": "https://raw.githubusercontent.com/ghost0211/Braid/main/marketplace/previews/harbor-dusk.png",
-      "downloadUrl": "https://raw.githubusercontent.com/ghost0211/Braid/main/marketplace/packages/harbor-dusk-2.4.0.braid-skin",
-      "sha256": "c9cec21e61c5ca615456a03f3fe24e73d6e82a00e75f2c22089fc9987797523b",
-      "sizeBytes": 136077,
+      "downloadUrl": "https://raw.githubusercontent.com/ghost0211/Braid/main/marketplace/packages/harbor-dusk-2.5.0.braid-skin",
+      "sha256": "064ef27fe159e547e715d4cd9ecfd2192e4acdb01a2928fc8ff46f46896ece4c",
+      "sizeBytes": 136058,
       "minAppVersion": "0.8.8"
     },
     {
       "id": "bauhaus-grid",
       "name": "Bauhaus Grid",
       "author": "Werkbund Studio",
-      "version": "2.1.0",
+      "version": "2.2.0",
       "description": "Bauhaus poster composition on warm paper: primary red, yellow and blue circles, squares and triangles on a strict modular grid, with square-cornered panels.",
       "tags": [
         "dark",
@@ -704,9 +704,9 @@
         "#1f4fa8"
       ],
       "previewImageUrl": "https://raw.githubusercontent.com/ghost0211/Braid/main/marketplace/previews/bauhaus-grid.png",
-      "downloadUrl": "https://raw.githubusercontent.com/ghost0211/Braid/main/marketplace/packages/bauhaus-grid-2.1.0.braid-skin",
-      "sha256": "922c17906ed2c68fbe633470fb2b5da5a23683a9a4116af5be468f8fda636fe2",
-      "sizeBytes": 86314,
+      "downloadUrl": "https://raw.githubusercontent.com/ghost0211/Braid/main/marketplace/packages/bauhaus-grid-2.2.0.braid-skin",
+      "sha256": "48666173abd20015580d8b0f72313a497a744ca27da42a410d0094aaf3400cf3",
+      "sizeBytes": 86281,
       "minAppVersion": "0.8.8"
     },
     {
@@ -773,7 +773,7 @@
       "id": "dunhuang-mural",
       "name": "Dunhuang Mural",
       "author": "Mogao Atelier",
-      "version": "2.1.0",
+      "version": "2.2.0",
       "description": "Weathered Mogao cave fresco in mineral pigments: lotus caisson ceiling, flying apsara ribbons and auspicious cloud scrolls in ochre, malachite and cinnabar.",
       "tags": [
         "dark",
@@ -795,16 +795,16 @@
         "#b8432f"
       ],
       "previewImageUrl": "https://raw.githubusercontent.com/ghost0211/Braid/main/marketplace/previews/dunhuang-mural.png",
-      "downloadUrl": "https://raw.githubusercontent.com/ghost0211/Braid/main/marketplace/packages/dunhuang-mural-2.1.0.braid-skin",
-      "sha256": "42b0b0c624e15f5367aa32c919d2f85baee8eff03183e201b2a511ba661475dd",
-      "sizeBytes": 338481,
+      "downloadUrl": "https://raw.githubusercontent.com/ghost0211/Braid/main/marketplace/packages/dunhuang-mural-2.2.0.braid-skin",
+      "sha256": "e3761249fe4abac520d70930dcf105be8e7d8a55141649c89964af223e51e09b",
+      "sizeBytes": 338600,
       "minAppVersion": "0.8.8"
     },
     {
       "id": "blueprint-draft",
       "name": "Blueprint Draft",
       "author": "Drafting Room",
-      "version": "2.2.0",
+      "version": "2.3.0",
       "description": "Engineering cyanotype with a fine drafting grid, white-line gear schematic, dimension arrows and a title block; crisp technical type and highlighter-yellow accents.",
       "tags": [
         "dark",
@@ -826,9 +826,9 @@
         "#7fd4ff"
       ],
       "previewImageUrl": "https://raw.githubusercontent.com/ghost0211/Braid/main/marketplace/previews/blueprint-draft.png",
-      "downloadUrl": "https://raw.githubusercontent.com/ghost0211/Braid/main/marketplace/packages/blueprint-draft-2.2.0.braid-skin",
-      "sha256": "ac04e234ab49b5882c2026b2e865ab996d2d518408d1696d901d832a612ce824",
-      "sizeBytes": 256261,
+      "downloadUrl": "https://raw.githubusercontent.com/ghost0211/Braid/main/marketplace/packages/blueprint-draft-2.3.0.braid-skin",
+      "sha256": "114c414fdeb1f4a3e1bc8fb3d9390ab01ee0d3c27c233da55dde1b550a5a039b",
+      "sizeBytes": 256229,
       "minAppVersion": "0.8.8"
     },
     {

@@ -3,7 +3,7 @@
   "id": "harbor-dusk",
   "name": "Harbor Dusk",
   "author": "Lagoon Studio",
-  "version": "2.4.0",
+  "version": "2.5.0",
   "description": "Pastel hillside harbor glowing at dusk with a sweeping lighthouse beacon, warm village windows, calm shimmering waves, and sunset reflections.",
   "tags": [
     "dark",
@@ -135,11 +135,6 @@
     },
     "panelOpacity": 0.66,
     "panelBlurPx": 3,
-    "motion": {
-      "kind": "ripples",
-      "intensity": 0.45,
-      "speed": 0.85
-    },
     "sceneAspectRatio": 1.7778,
     "sceneEffects": [
       {

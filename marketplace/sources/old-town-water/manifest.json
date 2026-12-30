@@ -3,7 +3,7 @@
   "id": "old-town-water",
   "name": "Old Town Water",
   "author": "Canal Studio",
-  "version": "2.4.0",
+  "version": "2.5.0",
   "description": "Stone bridge, whitewashed walls, dark tiled eaves, flickering Jiangnan eaves lanterns, and shimmering willow-lined canal reflections.",
   "tags": [
     "dark",
@@ -135,11 +135,6 @@
     },
     "panelOpacity": 0.66,
     "panelBlurPx": 3,
-    "motion": {
-      "kind": "ripples",
-      "intensity": 0.4,
-      "speed": 0.6
-    },
     "sceneAspectRatio": 1.7778,
     "sceneEffects": [
       {

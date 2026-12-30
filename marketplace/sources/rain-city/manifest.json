@@ -3,8 +3,8 @@
   "id": "rain-city",
   "name": "Rain City",
   "author": "Midnight Block",
-  "version": "2.1.0",
-  "description": "Rain-slicked metropolis at night with glowing windows, neon storefront reflections, and amber streetlight warmth.",
+  "version": "2.2.0",
+  "description": "Rain-slicked metropolis at night with delicate falling rain streaks, wet terrace splashes, glowing streetlamps, and neon reflections.",
   "tags": [
     "dark",
     "background",
@@ -86,10 +86,88 @@
     },
     "panelOpacity": 0.64,
     "panelBlurPx": 3,
-    "motion": {
-      "kind": "ripples",
-      "intensity": 0.45,
-      "speed": 1.2
+    "sceneAspectRatio": 1.7778,
+    "sceneEffects": [
+      {
+        "kind": "glow",
+        "x": 0.642,
+        "y": 0.566,
+        "size": 0.09,
+        "color": "#7ce8ff",
+        "intensity": 0.78,
+        "speed": 0.72
+      },
+      {
+        "kind": "glow",
+        "x": 0.804,
+        "y": 0.536,
+        "size": 0.095,
+        "color": "#ffd07a",
+        "intensity": 0.8,
+        "speed": 0.68
+      },
+      {
+        "kind": "glow",
+        "x": 0.203,
+        "y": 0.63,
+        "size": 0.055,
+        "color": "#ffbe66",
+        "intensity": 0.65,
+        "speed": 0.84
+      },
+      {
+        "kind": "glow",
+        "x": 0.408,
+        "y": 0.625,
+        "size": 0.055,
+        "color": "#ffbe66",
+        "intensity": 0.65,
+        "speed": 0.78
+      },
+      {
+        "kind": "glow",
+        "x": 0.492,
+        "y": 0.595,
+        "size": 0.052,
+        "color": "#ffd27d",
+        "intensity": 0.64,
+        "speed": 0.82
+      },
+      {
+        "kind": "shimmer",
+        "x": 0.642,
+        "y": 0.895,
+        "size": 0.16,
+        "color": "#7ae6ff",
+        "intensity": 0.58,
+        "speed": 0.76
+      },
+      {
+        "kind": "shimmer",
+        "x": 0.795,
+        "y": 0.825,
+        "size": 0.16,
+        "color": "#ffd07a",
+        "intensity": 0.56,
+        "speed": 0.7
+      },
+      {
+        "kind": "shimmer",
+        "x": 0.455,
+        "y": 0.69,
+        "size": 0.2,
+        "color": "#ffcb78",
+        "intensity": 0.52,
+        "speed": 0.66
+      }
+    ],
+    "sceneSandbox": {
+      "entry": "scene/index.html",
+      "fpsCap": 30,
+      "speed": 1,
+      "intensity": 0.75,
+      "pointer": false,
+      "reducedMotion": "hide"
     }
   },
   "fonts": [],

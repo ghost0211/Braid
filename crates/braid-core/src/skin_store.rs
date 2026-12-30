@@ -2244,7 +2244,7 @@ mod tests {
                     | "cosmic-nebula"
             ) {
                 let expected_version = match id.as_str() {
-                    "winter-snow" | "midnight-sakura" => "2.5.0",
+                    "winter-snow" | "midnight-sakura" | "old-town-water" | "harbor-dusk" => "2.5.0",
                     _ => "2.4.0",
                 };
                 assert_eq!(
@@ -2282,12 +2282,12 @@ mod tests {
                     braid_protocol::SkinComposerEffect::BorderFlow,
                 )),
                 "ocean-abyss" => Some((
-                    "2.2.0",
+                    "2.3.0",
                     braid_protocol::SkinComposerStyle::Pill,
                     braid_protocol::SkinComposerEffect::Aurora,
                 )),
                 "blueprint-draft" => Some((
-                    "2.2.0",
+                    "2.3.0",
                     braid_protocol::SkinComposerStyle::Bordered,
                     braid_protocol::SkinComposerEffect::Pulse,
                 )),
