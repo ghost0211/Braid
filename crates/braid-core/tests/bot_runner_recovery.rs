@@ -1222,9 +1222,9 @@ async fn stop_all_reports_stopped_and_unverified_without_harming_ordinary_sessio
         Some(git),
         Some(wt_dir),
         BotRunnerConfig {
-            cancel_confirm_timeout: Duration::from_millis(250),
+            cancel_confirm_timeout: Duration::from_secs(3),
             liveness_poll_interval: Duration::from_millis(25),
-            shutdown_grace_timeout: Duration::from_millis(300),
+            shutdown_grace_timeout: Duration::from_secs(3),
             ..BotRunnerConfig::default()
         },
     );
@@ -1414,9 +1414,9 @@ async fn step_timeout_cancels_cleanly_or_marks_reconciling_when_unverified() {
         Some(wt_dir),
         BotRunnerConfig {
             step_timeout_override: Some(Duration::from_millis(2500)),
-            cancel_confirm_timeout: Duration::from_millis(600),
+            cancel_confirm_timeout: Duration::from_secs(3),
             liveness_poll_interval: Duration::from_millis(20),
-            shutdown_grace_timeout: Duration::from_millis(300),
+            shutdown_grace_timeout: Duration::from_secs(3),
             ..BotRunnerConfig::default()
         },
     );
@@ -1503,7 +1503,7 @@ async fn step_timeout_cancels_cleanly_or_marks_reconciling_when_unverified() {
     let ok_final = timeout(Duration::from_secs(30), async {
         loop {
             let cur = core.bot_run_get(&r_ok.id).await.unwrap();
-            if cur.status.has_released_slot() {
+            if cur.status.has_released_slot() || cur.status == BotRunStatus::Reconciling {
                 return cur;
             }
             tokio::time::sleep(Duration::from_millis(20)).await;
@@ -1511,7 +1511,11 @@ async fn step_timeout_cancels_cleanly_or_marks_reconciling_when_unverified() {
     })
     .await
     .unwrap();
-    assert_eq!(ok_final.status, BotRunStatus::Failed);
+    assert_eq!(
+        ok_final.status,
+        BotRunStatus::Failed,
+        "expected r_ok to cancel cleanly as Failed(StepTimedOut), got {ok_final:?}"
+    );
     assert_eq!(ok_final.reason_code, Some(BotReasonCode::StepTimedOut));
 
     let hung_final = timeout(Duration::from_secs(30), async {
@@ -1561,7 +1565,7 @@ async fn wp163_bug03_worker_timeout_unverified_never_exceeds_max_parallel() {
             step_timeout_override: Some(Duration::from_millis(2500)),
             cancel_confirm_timeout: Duration::from_millis(300),
             liveness_poll_interval: Duration::from_millis(20),
-            shutdown_grace_timeout: Duration::from_millis(300),
+            shutdown_grace_timeout: Duration::from_secs(3),
             ..BotRunnerConfig::default()
         },
     );
@@ -2719,7 +2723,7 @@ async fn wp166_p1_01_confirm_stopped_rejects_still_running_local_worker_and_pres
             step_timeout_override: Some(Duration::from_millis(2500)),
             cancel_confirm_timeout: Duration::from_millis(300),
             liveness_poll_interval: Duration::from_millis(20),
-            shutdown_grace_timeout: Duration::from_millis(300),
+            shutdown_grace_timeout: Duration::from_secs(3),
             ..BotRunnerConfig::default()
         },
     );

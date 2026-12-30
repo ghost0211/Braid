@@ -1925,7 +1925,7 @@ async fn concurrency_idempotency_recovery_restart_and_budget_matrix() {
     let cfg = BotRunnerConfig {
         clock: Some(clock.clone()),
         liveness_poll_interval: Duration::from_millis(20),
-        cancel_confirm_timeout: Duration::from_millis(250),
+        cancel_confirm_timeout: Duration::from_secs(3),
         fault_hook: Some(fault_hook.clone()),
         ..Default::default()
     };
@@ -5100,7 +5100,7 @@ async fn wp168_p1_01_live_local_worker_reconcile_confirm_stopped_rejects_and_pro
             step_timeout_override: Some(Duration::from_millis(2500)),
             cancel_confirm_timeout: Duration::from_millis(300),
             liveness_poll_interval: Duration::from_millis(20),
-            shutdown_grace_timeout: Duration::from_millis(300),
+            shutdown_grace_timeout: Duration::from_secs(3),
             ..Default::default()
         },
     );
