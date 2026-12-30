@@ -1619,6 +1619,13 @@ export const useBotsStore = create<BotsState>((set, get) => {
       const seq = (memoryReqSeq.get(botId) ?? 0) + 1;
       memoryReqSeq.set(botId, seq);
 
+      const stateAtStart = get();
+      const knownRevAtStart =
+        stateAtStart.summaries.find((item) => item.id === botId)
+          ?.memoryRevision ??
+        stateAtStart.profilesById[botId]?.memoryRevision ??
+        stateAtStart.memoryByBot[botId]?.revision;
+
       set((state) => ({
         memoryLoadingByBot: { ...state.memoryLoadingByBot, [botId]: true },
         memoryErrorByBot: { ...state.memoryErrorByBot, [botId]: null },
@@ -1629,14 +1636,63 @@ export const useBotsStore = create<BotsState>((set, get) => {
         if (epoch !== storeEpoch || memoryReqSeq.get(botId) !== seq) {
           return null;
         }
-        const pendingSnippet = pendingMemoryExcerpts.get(botId);
-        if (pendingSnippet) {
-          pendingMemoryExcerpts.delete(botId);
-        }
 
         let draftMutated = false;
+        let discardedStale = false;
         set((state) => {
           const prevMemory = state.memoryByBot[botId];
+          const currentSummaryRev =
+            state.summaries.find((item) => item.id === botId)?.memoryRevision ??
+            state.profilesById[botId]?.memoryRevision;
+          const summaryChangedDuringLoad =
+            currentSummaryRev !== undefined &&
+            knownRevAtStart !== undefined &&
+            currentSummaryRev !== knownRevAtStart;
+          const isStaleBehindSummary =
+            currentSummaryRev !== undefined &&
+            memory.revision !== currentSummaryRev &&
+            (summaryChangedDuringLoad ||
+              (prevMemory !== undefined &&
+                memory.revision === prevMemory.revision &&
+                Boolean(state.memoryStaleByBot[botId])));
+
+          if (isStaleBehindSummary) {
+            // A newer memory revision arrived via summaries/profile while this
+            // read was in flight (or was already known stale behind it). Do not
+            // roll summaries/profile backward, do not consume pending excerpts,
+            // and keep Adopt/Overwrite locked until a fresh load confirms it.
+            discardedStale = true;
+            const existingDraft = state.memoryDraftByBot[botId];
+            const hasUnsavedDraft =
+              existingDraft !== undefined &&
+              prevMemory !== undefined &&
+              existingDraft !== prevMemory.markdown;
+            return {
+              memoryLoadingByBot: {
+                ...state.memoryLoadingByBot,
+                [botId]: false,
+              },
+              memoryStaleByBot: {
+                ...state.memoryStaleByBot,
+                [botId]: true,
+              },
+              memoryConflictByBot: {
+                ...state.memoryConflictByBot,
+                [botId]:
+                  Boolean(state.memoryConflictByBot[botId]) || hasUnsavedDraft,
+              },
+              memoryConflictServerLoadedByBot: {
+                ...state.memoryConflictServerLoadedByBot,
+                [botId]: false,
+              },
+            };
+          }
+
+          const pendingSnippet = pendingMemoryExcerpts.get(botId);
+          if (pendingSnippet) {
+            pendingMemoryExcerpts.delete(botId);
+          }
+
           const prevBaseRevision =
             state.memoryBaseRevisionByBot[botId] ?? prevMemory?.revision;
           const existingDraft = state.memoryDraftByBot[botId];
@@ -1776,6 +1832,9 @@ export const useBotsStore = create<BotsState>((set, get) => {
               : {}),
           };
         });
+        if (discardedStale) {
+          return null;
+        }
         if (draftMutated) {
           bumpMemoryDraftVersion(botId);
         }
