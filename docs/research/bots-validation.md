@@ -669,3 +669,49 @@
 
 - **未验证真机范围**：与 §12.4 ～ §17.4 一致，Windows 真机 `GetFileInformationByHandle` 编译与 NTFS 硬链接/重解析点实测、真实已登录外部 CLI Agent、真实远端 OpenSSH 主机、macOS 与真实 Tauri WebView 窗口点测仍属未实测范围，正式挂签发版前须补验。
 - **第十轮复审收口闭环判定**：P2-26（WP-185）、P2-27 / P2-28（WP-186）与 P3-01（WP-187）已零冲突合入本地 `main`，累计十轮审核 43 项缺陷（含本轮 15 项 `AUDIT185` + 6 项真实导航 + 前七轮 53 项历史独立复现共 74/74）、97 文件 913 项 Vitest、12 项 Bots Playwright E2E 与 Rust 870 项测试全部通过。
+
+---
+
+## 19. 复审十一轮实时 Broker 兼容与竞态收口验证（WP-188～WP-189）
+
+> **范围声明**：本节记录对 Astra 第十一轮复审（基线 `29a8551`，覆盖 1 项 P1 + 2 项 P2 回归缺陷 **P1-05**、**P2-29**、**P2-30**）并行完成 WP-188、WP-189 修复并零冲突合入本地 `main`（`21a7430` + `1f16b84`）后的合并全量复验结果，包括合并后全部 13 项 `AUDIT188`（`repro.patch`）+ 真实导航入口 `navigation.patch`（6/6）+ 全部 68 项前八轮历史独立复现（`AUDIT169`～`AUDIT185`）、永久自动化回归固化、Bots Playwright E2E（12/12）与全仓 `pnpm check`。仍严格区分 **(A) Mock 浏览器 E2E 与前端单测（`mockApi` / `pnpm dev:web` / Vitest）**、**(B) 真实 Rust 离线内核 + SQLite `0009` + 真实磁盘 `MEMORY.md` + 临时 Git 仓库集成测试** 与 **(C) 未实测真机范围**。复审复现补丁 `/tmp/braid-review-29a8551/{repro.patch,detail.patch,memory.patch,navigation.patch,prior.patch}` 仅作只读核验后即刻还原，未合入仓库。
+
+### 19.1 第十一轮复审修复复验基线与环境
+
+| 项 | 值 |
+|---|---|
+| 修复与验收工作包 | WP-188（`wp/188-detail-broker-and-retry-guard` `3d5e4f6` → `21a7430`，修复 P1-05 / P2-29）+ WP-189（`wp/189-memory-reverify-race-guard` `8ec78a9` → `1f16b84`，修复 P2-30） |
+| 复审基线与合入 SHA | 复审基线 `29a8551` / 本地 `main` 合入 `21a7430` + `1f16b84` |
+| 复验日期 | 2026-12-30 |
+| 操作系统与工具链 | Linux `x86_64` · `rustc 1.98.0` / `node v22.23.2` / `pnpm 10.27.0` / `git 2.43.0` |
+| 构建缓存配置 | 主仓库原生 `target/`（`CARGO_PROFILE_DEV_DEBUG=0`、`CARGO_INCREMENTAL=0`、`CARGO_BUILD_JOBS=6`） |
+| 契约版本 | `v1.67`（未发生任何契约或 Rust 代码变更） |
+
+### 19.2 Astra 第十一轮复审 3 项前端缺陷逐条复验对照表（P1-05、P2-29、P2-30）
+
+| 缺陷编号 | 级别 | 归属修复包 | 第十一轮复审复现问题（对照 `/tmp/braid-review-29a8551/repro.patch`） | 修复后复验结果 | 永久自动化回归测试名（Vitest） | 合并后复现补丁验证证据 |
+|---|---|---|---|---|---|---|
+| **P1-05** | P1 | WP-188 | 首次加载详情连续两次不满足摘要被拒收后，Store 仅清零 `runLoadingById` 且无错误/拒收标记，触发 `BotChatTab`、`BotRunsTab`、`BotsView` 自动水合 `useEffect` 紧密循环重拉（13 次后被测试保护截断） | **通过**：新增权威指纹级 `runDetailStaleRejectedFingerprintById`、`selectAuthoritativeRunFingerprint`、`selectIsRunDetailStaleRejected` 与后台同指纹去重；首次加载补拉仍拒收时记录陈旧拒收指纹且不再闪烁 `loading`，组件自动水合立刻停机并将后续恢复交由 `BotShellSyncController` 有界退避（每拍 1 次请求）、摘要版本推进或空详情区显式“重试刷新详情”按钮 | `stores/bots.test.ts`（+4）与 `bots-detail-hydration.test.tsx`（8 项，覆盖 Chat/Runs 持续陈旧 2 次停机、`staleOnce` 第 2 次收敛、版本推进解阻、手动重试与控制器 1s→16s 退避耗尽闭环） | `AUDIT188` `stale` / `runsStale` 均 `calls: 2, cached: undefined, loading: false, error: false`；`staleOnce` `calls: 2, cached: 'cancelled'`；`plain`/`runsPlain` `calls: 1` |
+| **P2-29** | P2 | WP-188 | Rust `BotRunner::bot_list` 将内存 `ApprovalBroker`/`QuestionBroker` 实时待办叠加到活跃委托的 `summary.currentRun.pendingCount`/`pendingKind`，但持久化 `bot_run_get` 步骤仍为 `running`，导致同 `revision` 同 `updatedAt` 合法详情被误判过期拒收 | **通过**：新增 `isPersistedRunSummaryBehind` 区分持久化字段新鲜度与活跃委托实时 Broker 叠加（`isCachedRunStale` 与 `loadRunDetail` 同步放行，严格保留全部持久化字段与非活跃 `pendingCount`/`pendingKind` 校验）；`applyRunSnapshot` 与 `loadRuns` 对同 `runId` 同 `revision` 活跃快照保留实时 `pendingCount`/`pendingKind` 与 `pendingActions` | `stores/bots.test.ts`（WP-188 P2-29 实时 approval/question 单次水合、计数保留与持久化/非活跃护栏）与 `bots-detail-hydration.test.tsx`（Chat/Runs 实时审批与提问） | `AUDIT188` `approval` / `question` / `runsApproval` 均 `calls: 1, cached: 'planning', loading: false, error: false, pending: 1`；`storeOnly` `calls: 1, result: 'planning', cached: 'planning'` |
+| **P2-30** | P2 | WP-189 | WP-185 新增的轻量二次核实读取 V2 后暂缓返回，期间先发起的普通 `botGet`/`botList` 晚读盘落地 V3 并锁止预览；迟到核实因 `verifyStartedAt > lastMemApplied` 将摘要回滚为 V2、清除 `memoryStale` 并重新解锁陈旧冲突预览 | **通过**：新增每 Bot 单调 `memoryRevApplySeq` 与结构化在途核实记录；`reverifyMemoryRevisionOnDisagreement` 启动前捕获 `revAtStart` 与 `cachedRevAtStart`，交付时严格拦截新操作/重载取代、在途摘要偏离基线（V2→V3）及未见第三版本污染三类竞态，同时保持同版本分歧合并单次 `botGet` 与 `unchanged` 正常解锁 | `bots.test.tsx` → `WP-189 P2-30`（`newProfile`/`newList`/`unchanged`/`reload` + 同版本合并与未见第三版本污染回归，共 5 项） | `AUDIT188 re-verification races with` 4/4 通过（`newProfile`/`newList`：`verifiedV2: true, adopt: false, stale: true, editor: 'my unsaved draft', disk: 'external V3', summaryMatches: true`；`unchanged`/`reload`：`adopt: true, stale: false`） |
+
+### 19.3 合并后全量复验命令与门禁实测数据（本地 `main`）
+
+| # | 验证层级 | 执行命令 | 结果 | 通过 / 失败 / 跳过 | 耗时 / 备注 |
+|---|---|---|---|---|---|
+| 1 | 第十一轮复现补丁合并回放（临时注入后自动还原） | `repro.patch` → `vitest run src/features/bots/bots.test.tsx -t AUDIT188` | 通过 | `1 文件 13 / 0 / 49` | `2.58s`；全部 13 项 `AUDIT188`（9 项详情/Broker + 4 项记忆核实）100% 通过，验证后已自动还原无残留 |
+| 2 | 真实导航入口补丁回放（临时注入后自动还原） | `navigation.patch` → `vitest run src/features/bot-shell/sync.test.ts -t AUDIT180` | 通过 | `1 文件 6 / 0 / 48` | `836ms`；真实 `openBotWorkspace` 路径下全部 6 项通过，验证后已自动还原 |
+| 3 | 前八轮历史复现补丁合并回放（临时注入后自动还原） | `prior.patch` → `vitest run src/features/bot-shell/sync.test.ts src/features/bots/bots.test.tsx -t "^(?!.*WP-170).* > AUDIT(169\|172\|174\|176\|178\|180\|182\|185)"` | 通过 | `2 文件 68 / 0 / 97` | `7.48s`；全部 68 项历史独立复现零回归，验证后已自动还原无残留 |
+| 4 | Mock 浏览器 E2E（Chromium） | `BRAID_E2E_PORT=1604 pnpm e2e bots` | 通过 | `12 / 0 / 0` | `3.1m`；0 console errors、0 page errors、临时 `target/e2e-1604` 与历史截图已清理/还原 |
+| 5 | 全仓门禁：`pnpm lint` | `biome ci .` | 通过 | `451` 文件 `0 errors`（1 条既有 `reef-surface.ts:8` warning） | `342ms`；0 报错 |
+| 6 | 全仓门禁：`pnpm typecheck` | `pnpm -r run typecheck` | 通过 | `@braid/protocol-ts`（`84ms`）+ `@braid/desktop`（`1.2s`） | 0 错误 |
+| 7 | 全仓门禁：`pnpm test` | `pnpm --filter @braid/desktop test` | 通过 | `98 文件 930 / 0 / 0` | `51.75s`（较 WP-187 的 913 项净增 17 项永久回归：WP-188 12 项 + WP-189 5 项） |
+| 8 | 全仓门禁：`check:types` | `pnpm --filter @braid/protocol-ts check:types` | 通过 | `Protocol TypeScript bindings are up to date.` | Rust ↔ TS 契约 100% 同步 |
+| 9 | 全仓门禁：`cargo fmt` & `cargo clippy` | `cargo fmt --all --check && cargo clippy --workspace --all-targets -- -D warnings` | 通过 | 0 差异 / 0 警告 | 全工作区 target 无告警 |
+| 10 | 全仓门禁：`cargo test --workspace` | `cargo test --workspace` | 通过 | `77 套件 870 / 0 / 26` | 离线核心、Tauri 13 条命令、网关回归零退化；26 项 `#[ignore]` 为真机 CLI/SSH/压测/Shell 用例 |
+| 11 | 全仓门禁：`pnpm build --debug` | `pnpm build --debug` | 通过 | 产物 `target/debug/braid-desktop` | 前端 `948ms` + Tauri Rust `12.08s`；整体退出码 `0` |
+
+### 19.4 未验证真机范围声明与最终判定
+
+- **未验证真机范围**：与 §12.4 ～ §18.4 一致，Windows 真机 `GetFileInformationByHandle` 编译与 NTFS 硬链接/重解析点实测、真实已登录外部 CLI Agent、真实远端 OpenSSH 主机、macOS 与真实 Tauri WebView 窗口点测仍属未实测范围，正式挂签发版前须补验。
+- **第十一轮复审收口闭环判定**：P1-05 / P2-29（WP-188）与 P2-30（WP-189）已零冲突合入本地 `main`，累计十一轮审核 46 项缺陷（含本轮 13 项 `AUDIT188` + 6 项真实导航 + 前八轮 68 项历史独立复现共 87/87）、98 文件 930 项 Vitest、12 项 Bots Playwright E2E 与 Rust 870 项测试全部通过。
