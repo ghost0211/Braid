@@ -704,6 +704,14 @@ export const useBotsStore = create<BotsState>((set, get) => {
     }
   >();
   let inflightStopAll: Promise<BotStopReport> | null = null;
+  const inflightRunDetails = new Map<
+    BotRunId,
+    {
+      seq: number;
+      targetFingerprint: string;
+      promise: Promise<BotRun | null>;
+    }
+  >();
 
   function clearInternalTracking() {
     storeEpoch += 1;
@@ -724,9 +732,26 @@ export const useBotsStore = create<BotsState>((set, get) => {
     inflightReconciles.clear();
     inflightSyncDetails.clear();
     inflightStopAll = null;
+    inflightRunDetails.clear();
   }
 
-  function applyRunSnapshot(run: BotRun, selectIfCurrentBot = false) {
+  function applyRunSnapshot(
+    run: BotRun,
+    selectIfCurrentBot = false,
+    options?: { invalidateInflightDetail?: boolean },
+  ) {
+    const invalidateInflightDetail =
+      options?.invalidateInflightDetail !== false;
+    const existingBefore = get().runsById[run.id];
+    if (existingBefore && run.revision < existingBefore.revision) {
+      return;
+    }
+    if (invalidateInflightDetail) {
+      runDetailReqSeq.set(run.id, (runDetailReqSeq.get(run.id) ?? 0) + 1);
+      inflightSyncDetails.delete(run.id);
+      inflightRunDetails.delete(run.id);
+    }
+
     set((state) => {
       const existing = state.runsById[run.id];
       if (existing && run.revision < existing.revision) {
@@ -780,6 +805,26 @@ export const useBotsStore = create<BotsState>((set, get) => {
         nextExhaustedFp = restFp;
       }
 
+      let detailInvalidationPatch:
+        | {
+            runLoadingById: Record<BotRunId, boolean>;
+            runLoadingTargetFingerprintById: Record<
+              BotRunId,
+              string | undefined
+            >;
+            runErrorById: Record<BotRunId, BotActionError | null>;
+          }
+        | undefined;
+      if (invalidateInflightDetail) {
+        const { [run.id]: _clearedLoadingFp, ...restLoadingFp } =
+          state.runLoadingTargetFingerprintById;
+        detailInvalidationPatch = {
+          runLoadingById: { ...state.runLoadingById, [run.id]: false },
+          runLoadingTargetFingerprintById: restLoadingFp,
+          runErrorById: { ...state.runErrorById, [run.id]: null },
+        };
+      }
+
       return {
         summaries: nextSummaries,
         runsById: {
@@ -793,6 +838,7 @@ export const useBotsStore = create<BotsState>((set, get) => {
         runDetailRetryExhaustedById: nextExhausted,
         runDetailExhaustedFingerprintById: nextExhaustedFp,
         ...(shouldSelect ? { selectedRunId: run.id } : {}),
+        ...(detailInvalidationPatch ?? {}),
       };
     });
   }
@@ -1101,6 +1147,20 @@ export const useBotsStore = create<BotsState>((set, get) => {
           promises.push(inflight.promise);
           continue;
         }
+        const activeDetail = inflightRunDetails.get(runId);
+        if (
+          activeDetail &&
+          activeDetail.targetFingerprint === targetFingerprint
+        ) {
+          promises.push(activeDetail.promise.catch(() => null));
+          continue;
+        }
+        if (
+          state.runLoadingById[runId] &&
+          state.runLoadingTargetFingerprintById[runId] === targetFingerprint
+        ) {
+          continue;
+        }
         const fetchPromise = get()
           .loadRunDetail(runId, { background: true, targetFingerprint })
           .catch(() => null)
@@ -1397,7 +1457,7 @@ export const useBotsStore = create<BotsState>((set, get) => {
       return get().loadRuns(botId, false, limit);
     },
 
-    loadRunDetail: async (runId, options) => {
+    loadRunDetail: (runId, options) => {
       const epoch = storeEpoch;
       const seq = (runDetailReqSeq.get(runId) ?? 0) + 1;
       runDetailReqSeq.set(runId, seq);
@@ -1440,49 +1500,71 @@ export const useBotsStore = create<BotsState>((set, get) => {
         };
       });
 
-      try {
-        const run = await client.botRunGet(runId);
-        if (epoch !== storeEpoch || runDetailReqSeq.get(runId) !== seq) {
-          return null;
-        }
-        applyRunSnapshot(run, false);
-        set((state) => {
-          let nextExhausted = state.runDetailRetryExhaustedById;
-          let nextExhaustedFp = state.runDetailExhaustedFingerprintById;
-          if (nextExhausted[runId] || nextExhaustedFp[runId] !== undefined) {
-            const { [runId]: _cleared, ...rest } = nextExhausted;
-            const { [runId]: _clearedFp, ...restFp } = nextExhaustedFp;
-            nextExhausted = rest;
-            nextExhaustedFp = restFp;
+      let settled = false;
+      const promise = (async (): Promise<BotRun | null> => {
+        try {
+          const run = await client.botRunGet(runId);
+          if (epoch !== storeEpoch || runDetailReqSeq.get(runId) !== seq) {
+            return null;
           }
-          const { [runId]: _clearedLoadingFp, ...restLoadingFp } =
-            state.runLoadingTargetFingerprintById;
-          return {
-            runLoadingById: { ...state.runLoadingById, [runId]: false },
-            runLoadingTargetFingerprintById: restLoadingFp,
-            runErrorById: { ...state.runErrorById, [runId]: null },
-            runDetailRetryExhaustedById: nextExhausted,
-            runDetailExhaustedFingerprintById: nextExhaustedFp,
-          };
-        });
-        return get().runsById[runId] ?? run;
-      } catch (error) {
-        if (epoch === storeEpoch && runDetailReqSeq.get(runId) === seq) {
-          set((state) => {
-            const { [runId]: _clearedLoadingFp, ...restLoadingFp } =
-              state.runLoadingTargetFingerprintById;
-            return {
-              runLoadingById: { ...state.runLoadingById, [runId]: false },
-              runLoadingTargetFingerprintById: restLoadingFp,
-              runErrorById: {
-                ...state.runErrorById,
-                [runId]: parseBotError(error),
-              },
-            };
-          });
+          applyRunSnapshot(run, false, { invalidateInflightDetail: false });
+          if (epoch === storeEpoch && runDetailReqSeq.get(runId) === seq) {
+            set((state) => {
+              let nextExhausted = state.runDetailRetryExhaustedById;
+              let nextExhaustedFp = state.runDetailExhaustedFingerprintById;
+              if (
+                nextExhausted[runId] ||
+                nextExhaustedFp[runId] !== undefined
+              ) {
+                const { [runId]: _cleared, ...rest } = nextExhausted;
+                const { [runId]: _clearedFp, ...restFp } = nextExhaustedFp;
+                nextExhausted = rest;
+                nextExhaustedFp = restFp;
+              }
+              const { [runId]: _clearedLoadingFp, ...restLoadingFp } =
+                state.runLoadingTargetFingerprintById;
+              return {
+                runLoadingById: { ...state.runLoadingById, [runId]: false },
+                runLoadingTargetFingerprintById: restLoadingFp,
+                runErrorById: { ...state.runErrorById, [runId]: null },
+                runDetailRetryExhaustedById: nextExhausted,
+                runDetailExhaustedFingerprintById: nextExhaustedFp,
+              };
+            });
+          }
+          return get().runsById[runId] ?? run;
+        } catch (error) {
+          if (epoch === storeEpoch && runDetailReqSeq.get(runId) === seq) {
+            set((state) => {
+              const { [runId]: _clearedLoadingFp, ...restLoadingFp } =
+                state.runLoadingTargetFingerprintById;
+              return {
+                runLoadingById: { ...state.runLoadingById, [runId]: false },
+                runLoadingTargetFingerprintById: restLoadingFp,
+                runErrorById: {
+                  ...state.runErrorById,
+                  [runId]: parseBotError(error),
+                },
+              };
+            });
+          }
+          throw error;
+        } finally {
+          settled = true;
+          if (inflightRunDetails.get(runId)?.seq === seq) {
+            inflightRunDetails.delete(runId);
+          }
         }
-        throw error;
+      })();
+
+      if (
+        !settled &&
+        epoch === storeEpoch &&
+        runDetailReqSeq.get(runId) === seq
+      ) {
+        inflightRunDetails.set(runId, { seq, targetFingerprint, promise });
       }
+      return promise;
     },
 
     saveBot: async (input) => {
@@ -2288,11 +2370,15 @@ export const useBotsStore = create<BotsState>((set, get) => {
 
       const promise = client
         .botStopAll()
-        .then(async (report) => {
+        .then((report) => {
           if (epoch !== storeEpoch) return report;
-          set({ lastStopReport: report });
+          if (inflightStopAll === promise) {
+            inflightStopAll = null;
+          }
+          set({ lastStopReport: report, stoppingAll: false });
           bumpMutationAndRefreshSummaries();
-          // Refresh affected loaded runs so active detail views update immediately.
+          // Dispatch affected detail refreshes independently so a hung botRunGet
+          // never keeps stoppingAll locked or blocks subsequent stopAll() calls.
           const affectedIds = new Set<BotRunId>(
             report.items.map((item) => item.runId),
           );
@@ -2300,17 +2386,19 @@ export const useBotsStore = create<BotsState>((set, get) => {
           if (selected && get().runsById[selected]) {
             affectedIds.add(selected);
           }
-          await Promise.allSettled(
-            [...affectedIds].map((id) => get().loadRunDetail(id)),
-          );
+          for (const id of affectedIds) {
+            void get()
+              .loadRunDetail(id, { background: true })
+              .catch(() => undefined);
+          }
           return report;
         })
         .finally(() => {
           if (inflightStopAll === promise) {
             inflightStopAll = null;
-          }
-          if (epoch === storeEpoch) {
-            set({ stoppingAll: false });
+            if (epoch === storeEpoch) {
+              set({ stoppingAll: false });
+            }
           }
         });
 
