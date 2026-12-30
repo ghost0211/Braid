@@ -19,12 +19,14 @@ import { ToastViewport, TooltipProvider } from "../../components/ui";
 import { createMockApi } from "../../lib/ipc/mock";
 import {
   selectIsRunDetailStaleRejected,
+  selectIsRunPlanActionBlocked,
   useBotsStore,
 } from "../../stores/bots";
 import { useProvidersStore } from "../../stores/providers";
 import { bindAppearance, useSettingsStore } from "../../stores/settings";
 import { useWorkspacesStore } from "../../stores/workspaces";
 import { createBotShellSyncController } from "../bot-shell/sync";
+import { BotPlanConfirmCard } from "./BotPlanConfirmCard";
 import { BotsView, type BotWorkspaceTab } from "./BotsView";
 
 function MountedBotsWorkspace({
@@ -727,4 +729,486 @@ describe("WP-188 Bots detail hydration, live broker enrichment (P2-29), and stal
       }
     },
   );
+
+  test.each([
+    { tab: "chat" as const, mode: "slowDetail" as const },
+    { tab: "chat" as const, mode: "errorDetail" as const },
+    { tab: "chat" as const, mode: "listError" as const },
+    { tab: "chat" as const, mode: "slowList" as const },
+    { tab: "chat" as const, mode: "normal" as const },
+    { tab: "runs" as const, mode: "slowDetail" as const },
+    { tab: "runs" as const, mode: "errorDetail" as const },
+    { tab: "runs" as const, mode: "listError" as const },
+    { tab: "runs" as const, mode: "slowList" as const },
+    { tab: "runs" as const, mode: "normal" as const },
+  ])(
+    "WP-192 P2-33 ($tab / $mode): stopAll immediately blocks already-open plan confirmation in UI and store without mutating cached detail",
+    async ({ tab, mode }) => {
+      const mock = createMockApi({
+        bots: {
+          seedDefault: false,
+          asyncTransitionDelayMs: null,
+          emitAsyncTaskEvents: false,
+        },
+      });
+      const workspaces = await mock.workspaceList();
+      const providers = await mock.providerList();
+      const botA = await mock.botSave({
+        id: null,
+        expectedRevision: null,
+        name: "WP-192 Open Plan Bot",
+        avatar: "bot",
+        purpose: "Verify stopAll blocks cached awaitingPlan confirmation",
+        rules: "",
+        workspaceId: "ws-braid",
+        coordinator: { key: "coordinator", provider: "agy" },
+        workers: [{ key: "reviewer", provider: "codex" }],
+        limits: {
+          maxWorkers: 2,
+          maxParallel: 1,
+          timeoutMinutes: 15,
+          dailySteps: 20,
+          dailyTokens: null,
+        },
+        enabled: true,
+        archived: false,
+      });
+
+      useWorkspacesStore.setState({ workspaces });
+      useProvidersStore.setState({ providers });
+      const store = useBotsStore.getState;
+      store().setApi(mock);
+
+      const run = await store().startRun(botA.id, "plan", "visible approval");
+      const id = run.id;
+      const planItemsPayload = (run.plan?.items ?? []).map((item) => ({
+        id: item.id,
+        title: item.title,
+        targetKey: item.targetKey,
+        prompt: item.prompt,
+      }));
+      expect(planItemsPayload.length).toBeGreaterThan(0);
+
+      const controller = createBotShellSyncController({
+        client: mock,
+        pollIntervalMs: 30_000,
+      });
+      controller.start();
+
+      let release!: () => void;
+      const gate = new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      let released = false;
+      const releaseGate = () => {
+        if (!released) {
+          released = true;
+          release();
+        }
+      };
+
+      try {
+        render(
+          <MountedBotsWorkspace
+            initialBotId={botA.id}
+            initialRunId={id}
+            initialTab={tab}
+            workspaces={workspaces}
+            providers={providers}
+          />,
+        );
+
+        const stopButton = (
+          await screen.findAllByRole("button", { name: "停止全部 Bot" })
+        )[0];
+        await waitFor(() =>
+          expect(store().runsPagesByBot[botA.id]?.loading).toBe(false),
+        );
+        await screen.findByRole("region", { name: "待确认执行计划" });
+
+        const origGet = mock.botRunGet.bind(mock);
+        const origList = mock.botList.bind(mock);
+        vi.spyOn(mock, "botRunGet").mockImplementation(async (key) => {
+          if (mode === "errorDetail") {
+            throw new Error("detail unavailable");
+          }
+          const snapshot = await origGet(key);
+          if (mode === "slowDetail" || mode === "listError") {
+            await gate;
+          }
+          return snapshot;
+        });
+        vi.spyOn(mock, "botList").mockImplementation(async (include) => {
+          if (mode === "listError") {
+            throw new Error("post-stop list unavailable");
+          }
+          if (mode === "slowList") {
+            await gate;
+          }
+          return origList(include);
+        });
+        const confirmSpy = vi.spyOn(mock, "botPlanConfirm");
+
+        await act(async () => {
+          fireEvent.click(stopButton);
+        });
+        await waitFor(() =>
+          expect(store().lastStopReport?.items[0]?.status).toBe("cancelled"),
+        );
+        expect((await origGet(id)).status).toBe("cancelled");
+
+        // UI plan confirmation region and button must be immediately blocked/unmounted.
+        const plan = screen.queryByRole("region", { name: "待确认执行计划" });
+        const sendButton = plan
+          ? within(plan).queryByRole("button", { name: /确认并派发/ })
+          : null;
+        expect(plan).toBeNull();
+        expect(
+          Boolean(sendButton) && !sendButton?.hasAttribute("disabled"),
+        ).toBe(false);
+        expect(selectIsRunPlanActionBlocked(store(), id)).toBe(true);
+
+        if (tab === "runs") {
+          // Runs tab falls back cleanly to the read-only plan snapshot section.
+          expect(screen.getByText("执行计划快照")).toBeTruthy();
+        }
+        if (mode === "normal") {
+          expect(store().runsById[id]?.status).toBe("cancelled");
+          expect(
+            store().stopConfirmedNonActiveStatusByRunId[id],
+          ).toBeUndefined();
+        } else {
+          // Genuine cached detail is preserved (not artificially mutated to cancelled),
+          // while reactive stop-confirmed state blocks plan confirmation.
+          expect(store().runsById[id]?.status).toBe("awaitingPlan");
+          expect(store().stopConfirmedNonActiveStatusByRunId[id]).toBe(
+            "cancelled",
+          );
+        }
+
+        // Direct store-level confirmPlan must also reject locally with 0 IPC calls.
+        await expect(
+          store().confirmPlan(id, run.revision, planItemsPayload),
+        ).rejects.toMatchObject({
+          code: "conflict",
+          reasonCode: "invalidStateTransition",
+        });
+        expect(store().runActionErrorById[id]?.reasonCode).toBe(
+          "invalidStateTransition",
+        );
+        expect(confirmSpy).toHaveBeenCalledTimes(0);
+
+        // Once slow detail/list gates release, genuine detail backfill converges cleanly
+        // and removes the run from stopConfirmedNonActiveStatusByRunId.
+        if (
+          mode === "slowDetail" ||
+          mode === "listError" ||
+          mode === "slowList"
+        ) {
+          await act(async () => {
+            releaseGate();
+          });
+          await waitFor(() =>
+            expect(store().runsById[id]?.status).toBe("cancelled"),
+          );
+          expect(
+            store().stopConfirmedNonActiveStatusByRunId[id],
+          ).toBeUndefined();
+        }
+      } finally {
+        controller.dispose();
+        await act(async () => {
+          releaseGate();
+        });
+      }
+    },
+  );
+
+  test("WP-192 P2-33 isolation: subsequent stopAll overwriting lastStopReport never unblocks earlier cancelled run, and unrelated Bot awaitingPlan remains confirmable", async () => {
+    const mock = createMockApi({
+      bots: {
+        seedDefault: false,
+        asyncTransitionDelayMs: null,
+        emitAsyncTaskEvents: false,
+      },
+    });
+    const workspaces = await mock.workspaceList();
+    const providers = await mock.providerList();
+    const makeBot = (name: string) =>
+      mock.botSave({
+        id: null,
+        expectedRevision: null,
+        name,
+        avatar: "bot",
+        purpose: `Isolation check for ${name}`,
+        rules: "",
+        workspaceId: "ws-braid",
+        coordinator: { key: "coordinator", provider: "agy" },
+        workers: [{ key: "reviewer", provider: "codex" }],
+        limits: {
+          maxWorkers: 2,
+          maxParallel: 1,
+          timeoutMinutes: 15,
+          dailySteps: 20,
+          dailyTokens: null,
+        },
+        enabled: true,
+        archived: false,
+      });
+
+    const botA = await makeBot("Bot A Cancelled");
+    const botB = await makeBot("Bot B Unrelated");
+    useWorkspacesStore.setState({ workspaces });
+    useProvidersStore.setState({ providers });
+    const store = useBotsStore.getState;
+    store().setApi(mock);
+
+    const runA = await store().startRun(botA.id, "plan", "plan for bot A");
+    const itemsA = (runA.plan?.items ?? []).map((item) => ({
+      id: item.id,
+      title: item.title,
+      targetKey: item.targetKey,
+      prompt: item.prompt,
+    }));
+
+    let releaseRunA!: () => void;
+    const gateA = new Promise<void>((resolve) => {
+      releaseRunA = resolve;
+    });
+    let releasedA = false;
+    const releaseGateA = () => {
+      if (!releasedA) {
+        releasedA = true;
+        releaseRunA();
+      }
+    };
+
+    try {
+      const origGet = mock.botRunGet.bind(mock);
+      const origList = mock.botList.bind(mock);
+      const origStopAll = mock.botStopAll.bind(mock);
+      let failList = true;
+
+      vi.spyOn(mock, "botRunGet").mockImplementation(async (key) => {
+        const snapshot = await origGet(key);
+        if (key === runA.id) {
+          await gateA;
+        }
+        return snapshot;
+      });
+      vi.spyOn(mock, "botList").mockImplementation(async (include) => {
+        if (failList) {
+          throw new Error("list unavailable after first stop");
+        }
+        return origList(include);
+      });
+      const confirmSpy = vi.spyOn(mock, "botPlanConfirm");
+
+      // Stop #1 confirms runA cancelled while botList fails and botRunGet hangs.
+      const report1 = await store().stopAll();
+      expect(report1.items[0]?.runId).toBe(runA.id);
+      expect(report1.items[0]?.status).toBe("cancelled");
+      expect(store().runsById[runA.id]?.status).toBe("awaitingPlan");
+      expect(store().stopConfirmedNonActiveStatusByRunId[runA.id]).toBe(
+        "cancelled",
+      );
+      expect(selectIsRunPlanActionBlocked(store(), runA.id)).toBe(true);
+
+      // Start an unrelated awaitingPlan on Bot B.
+      const runB = await store().startRun(botB.id, "plan", "plan for bot B");
+      const itemsB = (runB.plan?.items ?? []).map((item) => ({
+        id: item.id,
+        title: item.title,
+        targetKey: item.targetKey,
+        prompt: item.prompt,
+      }));
+      expect(store().runsById[runB.id]?.status).toBe("awaitingPlan");
+      expect(selectIsRunPlanActionBlocked(store(), runB.id)).toBe(false);
+
+      // Stop #2 returns an empty report overwriting lastStopReport (without touching runA or runB).
+      const stopSpy = vi.spyOn(mock, "botStopAll").mockResolvedValueOnce({
+        requestedAt: Date.now(),
+        items: [],
+        requestedCount: 0,
+        unverifiedCount: 0,
+      });
+      const report2 = await store().stopAll();
+      expect(report2.items).toHaveLength(0);
+      expect(store().lastStopReport?.items).toHaveLength(0);
+      stopSpy.mockImplementation(origStopAll);
+
+      // Overwriting lastStopReport must NOT unblock runA!
+      expect(store().stopConfirmedNonActiveStatusByRunId[runA.id]).toBe(
+        "cancelled",
+      );
+      expect(selectIsRunPlanActionBlocked(store(), runA.id)).toBe(true);
+      await expect(
+        store().confirmPlan(runA.id, runA.revision, itemsA),
+      ).rejects.toMatchObject({
+        code: "conflict",
+        reasonCode: "invalidStateTransition",
+      });
+      expect(confirmSpy).toHaveBeenCalledTimes(0);
+
+      // Unrelated Bot B's awaitingPlan remains fully confirmable.
+      failList = false;
+      expect(selectIsRunPlanActionBlocked(store(), runB.id)).toBe(false);
+      const confirmedB = await store().confirmPlan(
+        runB.id,
+        runB.revision,
+        itemsB,
+      );
+      expect(confirmedB.id).toBe(runB.id);
+      expect(confirmSpy).toHaveBeenCalledTimes(1);
+
+      // Releasing runA's hung detail converges genuinely to cancelled and clears the guard entry.
+      releaseGateA();
+      await waitFor(() =>
+        expect(store().runsById[runA.id]?.status).toBe("cancelled"),
+      );
+      expect(
+        store().stopConfirmedNonActiveStatusByRunId[runA.id],
+      ).toBeUndefined();
+    } finally {
+      releaseGateA();
+    }
+  });
+
+  test("WP-192 P2-33 reconciling & standalone BotPlanConfirmCard defense-in-depth: never forces reconciling to cancelled, and disables card button immediately on stop confirmation", async () => {
+    const mock = createMockApi({
+      bots: {
+        seedDefault: false,
+        asyncTransitionDelayMs: null,
+        emitAsyncTaskEvents: false,
+      },
+    });
+    const workspaces = await mock.workspaceList();
+    const providers = await mock.providerList();
+    const bot = await mock.botSave({
+      id: null,
+      expectedRevision: null,
+      name: "WP-192 Reconcile & Card Bot",
+      avatar: "bot",
+      purpose: "Verify reconciling preservation and standalone card guard",
+      rules: "",
+      workspaceId: "ws-braid",
+      coordinator: { key: "coordinator", provider: "agy" },
+      workers: [{ key: "reviewer", provider: "codex" }],
+      limits: {
+        maxWorkers: 2,
+        maxParallel: 1,
+        timeoutMinutes: 15,
+        dailySteps: 20,
+        dailyTokens: null,
+      },
+      enabled: true,
+      archived: false,
+    });
+
+    useWorkspacesStore.setState({ workspaces });
+    useProvidersStore.setState({ providers });
+    const store = useBotsStore.getState;
+    store().setApi(mock);
+
+    const run = await store().startRun(bot.id, "plan", "reconciling check");
+    const id = run.id;
+
+    let releaseReconcile!: () => void;
+    const reconcileGate = new Promise<void>((resolve) => {
+      releaseReconcile = resolve;
+    });
+    let released = false;
+    const releaseAll = () => {
+      if (!released) {
+        released = true;
+        releaseReconcile();
+      }
+    };
+
+    try {
+      // Part A: stopAll returning active `reconciling` must NOT record into
+      // stopConfirmedNonActiveStatusByRunId or force runsById[id].status to "cancelled".
+      vi.spyOn(mock, "botStopAll").mockResolvedValueOnce({
+        requestedAt: Date.now(),
+        items: [
+          {
+            botId: bot.id,
+            botName: bot.name,
+            runId: id,
+            outcome: "unverified",
+            status: "reconciling",
+            reasonCode: "stopUnverified",
+            affectedTaskIds: [],
+          },
+        ],
+        requestedCount: 0,
+        unverifiedCount: 1,
+      });
+      const origList = mock.botList.bind(mock);
+      const origGet = mock.botRunGet.bind(mock);
+      vi.spyOn(mock, "botList").mockImplementation(async (include) => {
+        await reconcileGate;
+        return origList(include);
+      });
+      vi.spyOn(mock, "botRunGet").mockImplementation(async (key) => {
+        await reconcileGate;
+        return origGet(key);
+      });
+
+      await store().stopAll();
+      expect(store().stopConfirmedNonActiveStatusByRunId[id]).toBeUndefined();
+      expect(store().runsById[id]?.status).toBe("awaitingPlan");
+      expect(selectIsRunPlanActionBlocked(store(), id)).toBe(false);
+
+      // Authoritative summary reporting `reconciling` at a newer revision blocks plan confirmation
+      // without ever coercing status to "cancelled".
+      const currentSummaries = await origList(false);
+      const reconcilingSummaries = currentSummaries.map((summary) =>
+        summary.id === bot.id && summary.currentRun?.id === id
+          ? {
+              ...summary,
+              currentRun: {
+                ...summary.currentRun,
+                status: "reconciling" as const,
+                revision: run.revision + 1,
+                updatedAt: run.updatedAt + 1_000,
+              },
+            }
+          : summary,
+      );
+      useBotsStore.setState({ summaries: reconcilingSummaries });
+      expect(store().runsById[id]?.status).toBe("awaitingPlan");
+      expect(selectIsRunPlanActionBlocked(store(), id)).toBe(true);
+
+      // Restore awaitingPlan summaries for Part B standalone BotPlanConfirmCard test.
+      useBotsStore.setState({ summaries: currentSummaries });
+      expect(selectIsRunPlanActionBlocked(store(), id)).toBe(false);
+
+      // Part B: standalone BotPlanConfirmCard disables button & bails on click immediately
+      // when stopConfirmedNonActiveStatusByRunId marks run cancelled even if `run` prop is stale.
+      const confirmSpy = vi.spyOn(mock, "botPlanConfirm");
+      render(
+        <TooltipProvider>
+          <BotPlanConfirmCard profile={bot} run={run} providers={providers} />
+          <ToastViewport />
+        </TooltipProvider>,
+      );
+
+      const confirmButton = screen.getByRole("button", { name: /确认并派发/ });
+      expect(confirmButton.hasAttribute("disabled")).toBe(false);
+
+      await act(async () => {
+        await store().stopAll();
+      });
+
+      expect(store().stopConfirmedNonActiveStatusByRunId[id]).toBe("cancelled");
+      expect(confirmButton.hasAttribute("disabled")).toBe(true);
+      await act(async () => {
+        fireEvent.click(confirmButton);
+      });
+      expect(confirmSpy).toHaveBeenCalledTimes(0);
+    } finally {
+      releaseAll();
+    }
+  });
 });

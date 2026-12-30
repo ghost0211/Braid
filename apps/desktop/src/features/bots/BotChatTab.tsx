@@ -36,6 +36,7 @@ import {
   isBotRunActiveStatus,
   selectIsRunDetailStale,
   selectIsRunDetailStaleRejected,
+  selectIsRunPlanActionBlocked,
   useBotsStore,
   utf8ByteLength,
 } from "../../stores/bots";
@@ -112,6 +113,9 @@ function BotDelegationCard({
   );
   const detailRetryExhausted = useBotsStore((state) =>
     Boolean(state.runDetailRetryExhaustedById[run.id]),
+  );
+  const isPlanActionBlocked = useBotsStore((state) =>
+    selectIsRunPlanActionBlocked(state, run.id),
   );
   const showStaleDetailBanner =
     runDetailError !== null || (isDetailStale && detailRetryExhausted);
@@ -257,7 +261,7 @@ function BotDelegationCard({
         </div>
       )}
 
-      {run.status === "awaitingPlan" && run.plan && (
+      {run.status === "awaitingPlan" && run.plan && !isPlanActionBlocked && (
         <BotPlanConfirmCard
           profile={profile}
           summary={summary}
@@ -377,24 +381,25 @@ function BotDelegationCard({
         </section>
       )}
 
-      {actionError && run.status !== "awaitingPlan" && (
-        <div className="bots-banner" data-tone="danger" role="alert">
-          <AlertTriangle size={14} aria-hidden="true" />
-          <div className="bots-banner-body">
-            <span>{formatBotActionError(actionError, t)}</span>
-            {actionError.reasonCode === "revisionMismatch" && (
-              <Button
-                type="button"
-                variant="default"
-                onClick={() => void loadRunDetail(run.id)}
-              >
-                <RefreshCw size={12} aria-hidden="true" />
-                <span>{t("bots.chat.refreshRun")}</span>
-              </Button>
-            )}
+      {actionError &&
+        (run.status !== "awaitingPlan" || isPlanActionBlocked) && (
+          <div className="bots-banner" data-tone="danger" role="alert">
+            <AlertTriangle size={14} aria-hidden="true" />
+            <div className="bots-banner-body">
+              <span>{formatBotActionError(actionError, t)}</span>
+              {actionError.reasonCode === "revisionMismatch" && (
+                <Button
+                  type="button"
+                  variant="default"
+                  onClick={() => void loadRunDetail(run.id)}
+                >
+                  <RefreshCw size={12} aria-hidden="true" />
+                  <span>{t("bots.chat.refreshRun")}</span>
+                </Button>
+              )}
+            </div>
           </div>
-        </div>
-      )}
+        )}
 
       <footer className="bots-run-card-footer">
         <div className="bots-run-card-footer-left">

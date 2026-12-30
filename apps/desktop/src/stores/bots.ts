@@ -646,6 +646,11 @@ export interface BotsState {
   savingBotIds: Record<string, boolean>;
   stoppingAll: boolean;
   lastStopReport: BotStopReport | null;
+  /** Non-active statuses authoritatively confirmed by `botStopAll()` per run until a non-active `BotRun` snapshot lands. */
+  stopConfirmedNonActiveStatusByRunId: Record<
+    BotRunId,
+    BotRunStatus | undefined
+  >;
   runActionErrorById: Record<BotRunId, BotActionError | null>;
 
   /** Injects a custom BraidApi client (primarily for tests/embedding; pass null to restore default). */
@@ -778,6 +783,10 @@ const initialStateData = () => ({
   savingBotIds: {} as Record<string, boolean>,
   stoppingAll: false,
   lastStopReport: null as BotStopReport | null,
+  stopConfirmedNonActiveStatusByRunId: {} as Record<
+    BotRunId,
+    BotRunStatus | undefined
+  >,
   runActionErrorById: {} as Record<BotRunId, BotActionError | null>,
 });
 
@@ -891,8 +900,6 @@ export const useBotsStore = create<BotsState>((set, get) => {
   >();
   /** Per-run minimum `runDetailReqSeq` boundary invalidated by `stopAll()`. */
   const stopInvalidatedDetailSeq = new Map<BotRunId, number>();
-  /** Non-active statuses authoritatively confirmed by `botStopAll()` until a non-active snapshot lands. */
-  const stopConfirmedNonActiveStatus = new Map<BotRunId, BotRunStatus>();
 
   function clearInternalTracking() {
     storeEpoch += 1;
@@ -920,7 +927,6 @@ export const useBotsStore = create<BotsState>((set, get) => {
     inflightStopAll = null;
     inflightRunDetails.clear();
     stopInvalidatedDetailSeq.clear();
-    stopConfirmedNonActiveStatus.clear();
   }
 
   function applyRunSnapshot(
@@ -933,9 +939,6 @@ export const useBotsStore = create<BotsState>((set, get) => {
     const existingBefore = get().runsById[run.id];
     if (existingBefore && run.revision < existingBefore.revision) {
       return;
-    }
-    if (!isBotRunActiveStatus(run.status)) {
-      stopConfirmedNonActiveStatus.delete(run.id);
     }
     if (invalidateInflightDetail) {
       runDetailReqSeq.set(run.id, (runDetailReqSeq.get(run.id) ?? 0) + 1);
@@ -1020,6 +1023,16 @@ export const useBotsStore = create<BotsState>((set, get) => {
         nextStaleRejectedFp = restStaleRejected;
       }
 
+      let nextStopConfirmed = state.stopConfirmedNonActiveStatusByRunId;
+      if (
+        !isBotRunActiveStatus(run.status) &&
+        nextStopConfirmed[run.id] !== undefined
+      ) {
+        const { [run.id]: _clearedStopConfirmed, ...restStopConfirmed } =
+          nextStopConfirmed;
+        nextStopConfirmed = restStopConfirmed;
+      }
+
       let detailInvalidationPatch:
         | {
             runLoadingById: Record<BotRunId, boolean>;
@@ -1053,6 +1066,7 @@ export const useBotsStore = create<BotsState>((set, get) => {
         runDetailRetryExhaustedById: nextExhausted,
         runDetailExhaustedFingerprintById: nextExhaustedFp,
         runDetailStaleRejectedFingerprintById: nextStaleRejectedFp,
+        stopConfirmedNonActiveStatusByRunId: nextStopConfirmed,
         ...(shouldSelect ? { selectedRunId: run.id } : {}),
         ...(detailInvalidationPatch ?? {}),
       };
@@ -2220,7 +2234,7 @@ export const useBotsStore = create<BotsState>((set, get) => {
               incomingSummary,
             ));
         const stopConfirmedNonActive =
-          stopConfirmedNonActiveStatus.has(targetRunId);
+          state.stopConfirmedNonActiveStatusByRunId[targetRunId] !== undefined;
         const preStopInvalidated =
           requestSeq <= (stopInvalidatedDetailSeq.get(targetRunId) ?? 0);
         const satisfiesSummary =
@@ -3355,6 +3369,21 @@ export const useBotsStore = create<BotsState>((set, get) => {
     },
 
     confirmPlan: (runId, expectedRevision, items) => {
+      if (selectIsRunPlanActionBlocked(get(), runId)) {
+        const err = parseBotError({
+          code: "conflict",
+          message:
+            "[invalidStateTransition] Bot run is no longer awaiting plan confirmation",
+        });
+        set((state) => ({
+          runActionErrorById: {
+            ...state.runActionErrorById,
+            [runId]: err,
+          },
+        }));
+        return Promise.reject(err);
+      }
+
       const existingInflight = inflightConfirms.get(runId);
       if (existingInflight) {
         return existingInflight;
@@ -3472,11 +3501,6 @@ export const useBotsStore = create<BotsState>((set, get) => {
           const affectedIds = [
             ...new Set<BotRunId>(report.items.map((item) => item.runId)),
           ];
-          for (const item of report.items) {
-            if (!isBotRunActiveStatus(item.status)) {
-              stopConfirmedNonActiveStatus.set(item.runId, item.status);
-            }
-          }
           const reqSeqAtStop = new Map<BotRunId, number>();
           for (const id of affectedIds) {
             const prevSeq = runDetailReqSeq.get(id) ?? 0;
@@ -3488,8 +3512,22 @@ export const useBotsStore = create<BotsState>((set, get) => {
           set((state) => {
             let nextRunLoadingById = state.runLoadingById;
             let nextRunLoadingFpById = state.runLoadingTargetFingerprintById;
+            let nextStopConfirmed = state.stopConfirmedNonActiveStatusByRunId;
             let loadingChanged = false;
             let loadingFpChanged = false;
+            let stopConfirmedChanged = false;
+            for (const item of report.items) {
+              if (
+                !isBotRunActiveStatus(item.status) &&
+                nextStopConfirmed[item.runId] !== item.status
+              ) {
+                if (!stopConfirmedChanged) {
+                  nextStopConfirmed = { ...nextStopConfirmed };
+                  stopConfirmedChanged = true;
+                }
+                nextStopConfirmed[item.runId] = item.status;
+              }
+            }
             for (const id of affectedIds) {
               if (nextRunLoadingById[id]) {
                 if (!loadingChanged) {
@@ -3509,6 +3547,9 @@ export const useBotsStore = create<BotsState>((set, get) => {
             return {
               lastStopReport: report,
               stoppingAll: false,
+              ...(stopConfirmedChanged
+                ? { stopConfirmedNonActiveStatusByRunId: nextStopConfirmed }
+                : {}),
               ...(loadingChanged ? { runLoadingById: nextRunLoadingById } : {}),
               ...(loadingFpChanged
                 ? { runLoadingTargetFingerprintById: nextRunLoadingFpById }
@@ -3908,6 +3949,53 @@ export function selectIsRunDetailStale(
     return true;
   }
 
+  return false;
+}
+
+/**
+ * Pure boolean selector returning whether plan confirmation actions for a Run
+ * are blocked because any authoritative source (`stopConfirmedNonActiveStatusByRunId`,
+ * cached `runsById`, `summaries[].currentRun`, or `runsPagesByBot`) confirms the
+ * Run is no longer in `awaitingPlan`.
+ */
+export function selectIsRunPlanActionBlocked(
+  state: BotsState,
+  runId: BotRunId,
+): boolean {
+  if (state.stopConfirmedNonActiveStatusByRunId[runId] !== undefined) {
+    return true;
+  }
+  const cached = state.runsById[runId];
+  if (cached && cached.status !== "awaitingPlan") {
+    return true;
+  }
+  const minRevision = cached?.revision ?? 0;
+  let freshestSummary: BotRunSummary | undefined;
+  for (const summary of state.summaries) {
+    const cur = summary.currentRun;
+    if (cur && cur.id === runId) {
+      freshestSummary = freshestSummary
+        ? pickFresherRunSummary(freshestSummary, cur)
+        : cur;
+    }
+  }
+  for (const page of Object.values(state.runsPagesByBot)) {
+    if (!page) continue;
+    for (const item of page.items) {
+      if (item.id === runId) {
+        freshestSummary = freshestSummary
+          ? pickFresherRunSummary(freshestSummary, item)
+          : item;
+      }
+    }
+  }
+  if (
+    freshestSummary &&
+    freshestSummary.revision >= minRevision &&
+    freshestSummary.status !== "awaitingPlan"
+  ) {
+    return true;
+  }
   return false;
 }
 

@@ -26,7 +26,11 @@ import {
   toast,
 } from "../../components/ui";
 import { useT } from "../../i18n";
-import { useBotsStore, utf8ByteLength } from "../../stores/bots";
+import {
+  selectIsRunPlanActionBlocked,
+  useBotsStore,
+  utf8ByteLength,
+} from "../../stores/bots";
 import {
   computePlanDiff,
   type EditablePlanItem,
@@ -64,6 +68,9 @@ export function BotPlanConfirmCard({
   );
   const actionError = useBotsStore(
     (state) => state.runActionErrorById[run.id] ?? null,
+  );
+  const isPlanActionBlocked = useBotsStore((state) =>
+    selectIsRunPlanActionBlocked(state, run.id),
   );
 
   const originalItems = useMemo(() => run.plan?.items ?? [], [run.plan]);
@@ -128,7 +135,15 @@ export function BotPlanConfirmCard({
   }
 
   async function handleConfirm() {
-    if (confirmLockRef.current || confirming || cancelling) return;
+    if (
+      confirmLockRef.current ||
+      confirming ||
+      cancelling ||
+      isPlanActionBlocked ||
+      selectIsRunPlanActionBlocked(useBotsStore.getState(), run.id)
+    ) {
+      return;
+    }
     setValidationError(null);
 
     if (draftItems.length === 0) {
@@ -462,7 +477,12 @@ export function BotPlanConfirmCard({
         <Button
           type="button"
           variant="primary"
-          disabled={confirming || cancelling || draftItems.length === 0}
+          disabled={
+            confirming ||
+            cancelling ||
+            isPlanActionBlocked ||
+            draftItems.length === 0
+          }
           onClick={() => void handleConfirm()}
         >
           <Check size={13} aria-hidden="true" />
