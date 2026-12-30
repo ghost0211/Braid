@@ -13,6 +13,7 @@ import {
   useBotsStore,
 } from "../../stores/bots";
 import { useUiStore } from "../../stores/ui";
+import { openBotWorkspace } from "./navigation";
 import { createBotShellSyncController } from "./sync";
 
 function makeSummary(
@@ -2936,4 +2937,623 @@ describe("BotShellSyncController anti-leak, coalescing, sleep/wake & error backo
       }
     },
   );
+
+  test.each([
+    "listSuperseded",
+    "autoSuperseded",
+    "pendingList",
+    "listError",
+    "mutationSuperseded",
+  ] as const)(
+    "WP-180 P2-21 (%s): valid post-stop botList or fallback always converges affected run details",
+    async (mode) => {
+      const mockApi = createMockApi({
+        bots: {
+          seedDefault: false,
+          asyncTransitionDelayMs: null,
+          emitAsyncTaskEvents: false,
+        },
+      });
+      const bot = await mockApi.botSave({
+        id: null,
+        expectedRevision: null,
+        name: `StopAll Summary Guard Bot (${mode})`,
+        avatar: "bot",
+        purpose: "Verify principled summary apply guard and post-stop fallback",
+        rules: "",
+        workspaceId: "ws-braid",
+        coordinator: { key: "coordinator", provider: "agy" },
+        workers: [{ key: "reviewer", provider: "codex" }],
+        limits: {
+          maxWorkers: 2,
+          maxParallel: 1,
+          timeoutMinutes: 15,
+          dailySteps: 20,
+          dailyTokens: null,
+        },
+        enabled: true,
+        archived: false,
+      });
+
+      useBotsStore.getState().setApi(mockApi);
+      const controller = createBotShellSyncController({
+        client: mockApi,
+        pollIntervalMs: BOT_ACTIVE_POLL_INTERVAL_MS,
+      });
+      controller.start();
+      await vi.advanceTimersByTimeAsync(0);
+
+      const origGet = mockApi.botRunGet.bind(mockApi);
+      const origList = mockApi.botList.bind(mockApi);
+      const store = useBotsStore.getState;
+
+      const run = await store().startRun(
+        bot.id,
+        "plan",
+        "[mock:async-plan] [mock:silent-async] P2-21 active run",
+      );
+      const id = run.id;
+      await vi.advanceTimersByTimeAsync(0);
+
+      let releaseList!: () => void;
+      const listGate = new Promise<void>((resolve) => {
+        releaseList = resolve;
+      });
+      let releasePending!: () => void;
+      const pendingGate = new Promise<void>((resolve) => {
+        releasePending = resolve;
+      });
+
+      let listCalls = 0;
+      let getCalls = 0;
+      vi.spyOn(mockApi, "botList").mockImplementation(async (include) => {
+        const index = ++listCalls;
+        if (index === 1) {
+          const snapshot = await origList(include);
+          await listGate;
+          if (mode === "listError") {
+            throw new Error("post-stop list failed");
+          }
+          return snapshot;
+        }
+        if (mode === "pendingList") {
+          await pendingGate;
+          return origList(include);
+        }
+        if (
+          mode === "listSuperseded" ||
+          mode === "autoSuperseded" ||
+          mode === "mutationSuperseded"
+        ) {
+          throw new Error("subsequent list unavailable");
+        }
+        return origList(include);
+      });
+      vi.spyOn(mockApi, "botRunGet").mockImplementation(async (key) => {
+        if (key === id) {
+          getCalls += 1;
+        }
+        return origGet(key);
+      });
+
+      try {
+        const pendingStop = store().stopAll();
+        await vi.advanceTimersByTimeAsync(0);
+        expect(store().lastStopReport?.requestedCount).toBe(1);
+        expect(store().stoppingAll).toBe(false);
+        expect((await origGet(id)).status).toBe("cancelled");
+
+        if (mode === "autoSuperseded" || mode === "pendingList") {
+          await vi.advanceTimersByTimeAsync(3_100);
+        } else if (mode === "listSuperseded") {
+          void store()
+            .refreshSummaries()
+            .catch(() => undefined);
+          await vi.advanceTimersByTimeAsync(0);
+        } else if (mode === "mutationSuperseded") {
+          await store().saveBot({
+            id: null,
+            expectedRevision: null,
+            name: "Concurrent Mutation Bot B",
+            avatar: "bot",
+            purpose: "Bump mutationGeneration while stopAll botList is pending",
+            rules: "",
+            workspaceId: "ws-braid",
+            coordinator: { key: "coordinator", provider: "agy" },
+            workers: [],
+            limits: bot.limits,
+            enabled: true,
+            archived: false,
+          });
+          await vi.advanceTimersByTimeAsync(0);
+        }
+
+        releaseList();
+        await vi.advanceTimersByTimeAsync(0);
+
+        if (mode === "listSuperseded" || mode === "autoSuperseded") {
+          expect(store().summariesError).toBeNull();
+          expect(store().summariesLoading).toBe(false);
+        }
+
+        await vi.advanceTimersByTimeAsync(120_000);
+
+        const state = store();
+        expect(getCalls).toBe(1);
+        expect(state.runsById[id]?.status).toBe("cancelled");
+        expect(state.runLoadingById[id]).toBe(false);
+        expect(state.runErrorById[id] ?? null).toBeNull();
+        expect(
+          state.summaries.find((b) => b.id === bot.id)?.currentRun?.status,
+        ).toBe("cancelled");
+        expect(controller.getDebugState().pollPausedOnErrors).toBe(false);
+        expect(controller.getDebugState().hasDetailRetryTimer).toBe(false);
+        expect(controller.getDebugState().hasPollTimer).toBe(false);
+
+        if (mode === "pendingList") {
+          expect(state.summariesLoading).toBe(true);
+        } else {
+          expect(state.summariesLoading).toBe(false);
+        }
+
+        releasePending();
+        await pendingStop;
+        await vi.advanceTimersByTimeAsync(0);
+        expect(store().summariesLoading).toBe(false);
+      } finally {
+        releaseList();
+        releasePending();
+        controller.dispose();
+        await vi.advanceTimersByTimeAsync(0);
+      }
+    },
+  );
+
+  test("WP-180 P2-21 (includeArchived & monotonic seq): mismatched archive filter and older overtaken botList remain strictly discarded", async () => {
+    const mockApi = createMockApi({
+      bots: {
+        seedDefault: false,
+        asyncTransitionDelayMs: null,
+        emitAsyncTaskEvents: false,
+      },
+    });
+    const activeBot = await mockApi.botSave({
+      id: null,
+      expectedRevision: null,
+      name: "Active Filter Bot",
+      avatar: "bot",
+      purpose: "Visible when includeArchived is false",
+      rules: "",
+      workspaceId: "ws-braid",
+      coordinator: { key: "coordinator", provider: "agy" },
+      workers: [],
+      limits: {
+        maxWorkers: 1,
+        maxParallel: 1,
+        timeoutMinutes: 15,
+        dailySteps: 20,
+        dailyTokens: null,
+      },
+      enabled: true,
+      archived: false,
+    });
+    const archivedBot = await mockApi.botSave({
+      id: null,
+      expectedRevision: null,
+      name: "Archived Filter Bot",
+      avatar: "bot",
+      purpose: "Visible only when includeArchived is true",
+      rules: "",
+      workspaceId: "ws-braid",
+      coordinator: { key: "coordinator", provider: "agy" },
+      workers: [],
+      limits: activeBot.limits,
+      enabled: false,
+      archived: true,
+    });
+
+    useBotsStore.getState().setApi(mockApi);
+    const origList = mockApi.botList.bind(mockApi);
+
+    let releaseFirst!: () => void;
+    const firstGate = new Promise<void>((resolve) => {
+      releaseFirst = resolve;
+    });
+    let releaseOvertaken!: () => void;
+    const overtakenGate = new Promise<void>((resolve) => {
+      releaseOvertaken = resolve;
+    });
+
+    let callCount = 0;
+    vi.spyOn(mockApi, "botList").mockImplementation(async (includeArchived) => {
+      const idx = ++callCount;
+      const snapshot = await origList(includeArchived);
+      if (idx === 1) {
+        await firstGate;
+      } else if (idx === 3) {
+        await overtakenGate;
+      }
+      return snapshot;
+    });
+
+    try {
+      // 1. Start includeArchived=false (seq 1), then switch to includeArchived=true (seq 2).
+      const p1 = useBotsStore.getState().loadSummaries(false);
+      const p2 = useBotsStore.getState().loadSummaries(true);
+      await p2;
+      expect(useBotsStore.getState().includeArchived).toBe(true);
+      expect(
+        useBotsStore
+          .getState()
+          .summaries.map((item) => item.id)
+          .sort(),
+      ).toEqual([activeBot.id, archivedBot.id].sort());
+
+      // Release older includeArchived=false response: must be strictly discarded.
+      releaseFirst();
+      await p1;
+      expect(useBotsStore.getState().includeArchived).toBe(true);
+      expect(
+        useBotsStore
+          .getState()
+          .summaries.map((item) => item.id)
+          .sort(),
+      ).toEqual([activeBot.id, archivedBot.id].sort());
+
+      // 2. Start seq 3 (delayed) and seq 4 (succeeds first) on same includeArchived=true:
+      // once seq 4 has applied (latestAppliedSummariesSeq = 4), older seq 3 must not overwrite it.
+      const p3 = useBotsStore
+        .getState()
+        .refreshSummaries(true, { skipDetailSync: true });
+      // Mutate backend name externally so seq 4 carries a newer snapshot than seq 3.
+      await mockApi.botSave({
+        id: activeBot.id,
+        expectedRevision: activeBot.revision,
+        name: "Active Filter Bot Renamed",
+        avatar: activeBot.avatar,
+        purpose: activeBot.purpose,
+        rules: activeBot.rules,
+        workspaceId: activeBot.workspaceId,
+        coordinator: activeBot.coordinator,
+        workers: activeBot.workers,
+        limits: activeBot.limits,
+        enabled: true,
+        archived: false,
+      });
+      // Force non-deduped newer list by toggling filter or bypassing inflight via false->true:
+      // use a second fresh store refresh after seq 3 is captured.
+      // Directly invoke loadSummaries(false) then loadSummaries(true) to get seq 4 & 5 cleanly,
+      // or verify seq 3 (which captured pre-rename snapshot) is rejected after seq 5 applies.
+      const p4 = useBotsStore.getState().loadSummaries(false);
+      const p5 = useBotsStore.getState().loadSummaries(true);
+      await Promise.all([p4, p5]);
+      expect(
+        useBotsStore.getState().summaries.find((b) => b.id === activeBot.id)
+          ?.name,
+      ).toBe("Active Filter Bot Renamed");
+
+      releaseOvertaken();
+      await p3;
+      expect(
+        useBotsStore.getState().summaries.find((b) => b.id === activeBot.id)
+          ?.name,
+      ).toBe("Active Filter Bot Renamed");
+    } finally {
+      releaseFirst();
+      releaseOvertaken();
+    }
+  });
+
+  test.each(["loadRunDetail", "openBotWorkspace"] as const)(
+    "WP-180 P2-22 (%s): post-stop manual open converges even when follow-up auto sync hangs and later fails",
+    async (entryPoint) => {
+      const mockApi = createMockApi({
+        bots: {
+          seedDefault: false,
+          asyncTransitionDelayMs: null,
+          emitAsyncTaskEvents: false,
+        },
+      });
+      const bot = await mockApi.botSave({
+        id: null,
+        expectedRevision: null,
+        name: `Post-Stop Manual Open Bot (${entryPoint})`,
+        avatar: "bot",
+        purpose:
+          "Verify monotonic detail convergence on post-stop manual open before botList returns",
+        rules: "",
+        workspaceId: "ws-braid",
+        coordinator: { key: "coordinator", provider: "agy" },
+        workers: [{ key: "reviewer", provider: "codex" }],
+        limits: {
+          maxWorkers: 2,
+          maxParallel: 1,
+          timeoutMinutes: 15,
+          dailySteps: 20,
+          dailyTokens: null,
+        },
+        enabled: true,
+        archived: false,
+      });
+
+      useBotsStore.getState().setApi(mockApi);
+      const controller = createBotShellSyncController({
+        client: mockApi,
+        pollIntervalMs: BOT_ACTIVE_POLL_INTERVAL_MS,
+      });
+      controller.start();
+      await vi.advanceTimersByTimeAsync(0);
+
+      const origGet = mockApi.botRunGet.bind(mockApi);
+      const origList = mockApi.botList.bind(mockApi);
+      const store = useBotsStore.getState;
+
+      const run = await store().startRun(
+        bot.id,
+        "plan",
+        "[mock:async-plan] [mock:silent-async] P2-22 active run",
+      );
+      const id = run.id;
+      await vi.advanceTimersByTimeAsync(0);
+
+      let releaseList!: () => void;
+      const listGate = new Promise<void>((resolve) => {
+        releaseList = resolve;
+      });
+      let releaseManual!: () => void;
+      const manualGate = new Promise<void>((resolve) => {
+        releaseManual = resolve;
+      });
+      let releaseAuto!: () => void;
+      const autoGate = new Promise<void>((resolve) => {
+        releaseAuto = resolve;
+      });
+
+      let listCalls = 0;
+      let postList = false;
+      vi.spyOn(mockApi, "botList").mockImplementation(async (include) => {
+        const index = ++listCalls;
+        if (index === 1) {
+          const snapshot = await origList(include);
+          await listGate;
+          return snapshot;
+        }
+        return origList(include);
+      });
+      vi.spyOn(mockApi, "botRunGet").mockImplementation(async (key) => {
+        if (key !== id) return origGet(key);
+        const afterList = postList;
+        const snapshot = await origGet(key);
+        if (!afterList) {
+          await manualGate;
+          return snapshot;
+        }
+        await autoGate;
+        throw new Error("late hung auto sync failed");
+      });
+
+      try {
+        const pendingStop = store().stopAll();
+        await vi.advanceTimersByTimeAsync(0);
+        expect(store().lastStopReport?.requestedCount).toBe(1);
+        expect((await origGet(id)).status).toBe("cancelled");
+
+        // User opens the Run after stop report returned but before botList returned.
+        let manualPromise: Promise<BotRun | null> | undefined;
+        if (entryPoint === "loadRunDetail") {
+          manualPromise = store().loadRunDetail(id);
+        } else {
+          openBotWorkspace(bot.id, id, "chat");
+        }
+
+        // Post-stop botList now lands cancelled rev 2 and triggers auto sync (which hangs).
+        postList = true;
+        releaseList();
+        await vi.advanceTimersByTimeAsync(0);
+
+        // Manual fetch now resolves with cancelled rev 2 -> must converge immediately.
+        releaseManual();
+        const manualReply = manualPromise ? await manualPromise : undefined;
+        await vi.advanceTimersByTimeAsync(120_000);
+
+        const state = store();
+        if (entryPoint === "loadRunDetail") {
+          expect(manualReply?.status).toBe("cancelled");
+        }
+        expect(state.runsById[id]?.status).toBe("cancelled");
+        expect(state.runLoadingById[id]).toBe(false);
+        expect(state.runErrorById[id] ?? null).toBeNull();
+        expect(controller.getDebugState().hasDetailRetryTimer).toBe(false);
+        expect(controller.getDebugState().hasPollTimer).toBe(false);
+
+        // Unblock the hanging follow-up auto fetch so it rejects late:
+        // must never overwrite converged detail or set runErrorById.
+        releaseAuto();
+        await pendingStop;
+        await vi.advanceTimersByTimeAsync(0);
+
+        expect(store().runsById[id]?.status).toBe("cancelled");
+        expect(store().runLoadingById[id]).toBe(false);
+        expect(store().runErrorById[id] ?? null).toBeNull();
+      } finally {
+        releaseList();
+        releaseManual();
+        releaseAuto();
+        controller.dispose();
+        await vi.advanceTimersByTimeAsync(0);
+      }
+    },
+  );
+
+  test("WP-180 P2-22 (obsolete & exited snapshots): stale awaitingPlan behind cancelled rev 3 or exited run is strictly discarded", async () => {
+    const mockApi = createMockApi({
+      bots: {
+        seedDefault: false,
+        asyncTransitionDelayMs: null,
+        emitAsyncTaskEvents: false,
+      },
+    });
+    const bot = await mockApi.botSave({
+      id: null,
+      expectedRevision: null,
+      name: "Monotonic Discard Guard Bot",
+      avatar: "bot",
+      purpose: "Verify obsolete older snapshots never satisfy newer summaries",
+      rules: "",
+      workspaceId: "ws-braid",
+      coordinator: { key: "coordinator", provider: "agy" },
+      workers: [{ key: "reviewer", provider: "codex" }],
+      limits: {
+        maxWorkers: 2,
+        maxParallel: 1,
+        timeoutMinutes: 15,
+        dailySteps: 20,
+        dailyTokens: null,
+      },
+      enabled: true,
+      archived: false,
+    });
+
+    useBotsStore.getState().setApi(mockApi);
+    const origGet = mockApi.botRunGet.bind(mockApi);
+    const store = useBotsStore.getState;
+
+    // Part A: obsolete awaitingPlan (rev 2) must be discarded when summary is already cancelled (rev 3).
+    const run1 = await store().startRun(
+      bot.id,
+      "plan",
+      "[mock:async-plan] [mock:silent-async] obsolete snapshot test",
+    );
+    expect(store().runsById[run1.id]?.status).toBe("planning");
+    expect(store().runsById[run1.id]?.revision).toBe(1);
+
+    let releaseObsolete!: () => void;
+    const obsoleteGate = new Promise<void>((resolve) => {
+      releaseObsolete = resolve;
+    });
+    let releaseCurrent!: () => void;
+    const currentGate = new Promise<void>((resolve) => {
+      releaseCurrent = resolve;
+    });
+
+    let getCalls = 0;
+    const getSpy = vi
+      .spyOn(mockApi, "botRunGet")
+      .mockImplementation(async (key) => {
+        if (key !== run1.id) return origGet(key);
+        const idx = ++getCalls;
+        const snapshot = await origGet(key);
+        if (idx === 1) {
+          await obsoleteGate;
+          return snapshot;
+        }
+        await currentGate;
+        return snapshot;
+      });
+
+    try {
+      // Backend advances to awaitingPlan (rev 2); Call 1 captures awaitingPlan rev 2 and pauses.
+      expect(mockApi.advanceAsyncTransitions(run1.id)).toBe(1);
+      const obsoletePromise = store().loadRunDetail(run1.id);
+      await vi.advanceTimersByTimeAsync(0);
+
+      // Backend now cancels to cancelled (rev 3); summary refresh lands rev 3 and starts Call 2.
+      const cancelledOnServer = await mockApi.botRunCancel(run1.id);
+      expect(cancelledOnServer.revision).toBeGreaterThan(2);
+      await store().refreshSummaries();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(getCalls).toBe(2);
+
+      // Release obsolete awaitingPlan (rev 2): must be discarded and NOT stop Call 2.
+      releaseObsolete();
+      const obsoleteResult = await obsoletePromise;
+      expect(obsoleteResult).toBeNull();
+      expect(store().runsById[run1.id]?.status).toBe("planning");
+      expect(store().runLoadingById[run1.id]).toBe(true);
+
+      // Release Call 2 (cancelled rev 3): converges cleanly.
+      releaseCurrent();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(store().runsById[run1.id]?.status).toBe("cancelled");
+      expect(store().runsById[run1.id]?.revision).toBe(
+        cancelledOnServer.revision,
+      );
+      expect(store().runLoadingById[run1.id]).toBe(false);
+    } finally {
+      releaseObsolete();
+      releaseCurrent();
+      getSpy.mockRestore();
+    }
+
+    // Part B: exited run must never accept a stale active (awaitingPlan) snapshot.
+    const run2 = await store().startRun(
+      bot.id,
+      "plan",
+      "[mock:async-plan] [mock:silent-async] exited run guard test",
+    );
+    expect(store().runsById[run2.id]?.status).toBe("planning");
+
+    let releaseStaleActive!: () => void;
+    const staleActiveGate = new Promise<void>((resolve) => {
+      releaseStaleActive = resolve;
+    });
+    let releaseTerminal!: () => void;
+    const terminalGate = new Promise<void>((resolve) => {
+      releaseTerminal = resolve;
+    });
+
+    let run2Calls = 0;
+    const getSpy2 = vi
+      .spyOn(mockApi, "botRunGet")
+      .mockImplementation(async (key) => {
+        if (key !== run2.id) return origGet(key);
+        const idx = ++run2Calls;
+        const snapshot = await origGet(key);
+        if (idx === 1) {
+          await staleActiveGate;
+          return snapshot;
+        }
+        await terminalGate;
+        return snapshot;
+      });
+
+    try {
+      expect(mockApi.advanceAsyncTransitions(run2.id)).toBe(1);
+      const staleActivePromise = store().loadRunDetail(run2.id);
+      await vi.advanceTimersByTimeAsync(0);
+
+      // Cancel run2 and start run3 on backend so bot summary currentRun switches to run3.
+      await mockApi.botRunCancel(run2.id);
+      const run3 = await mockApi.botRunStart({
+        botId: bot.id,
+        requestId: "req-exited-replacement-run",
+        mode: "plan",
+        goal: "[mock:async-plan] [mock:silent-async] replacement run",
+        expectedProfileRevision: bot.revision,
+        expectedMemoryRevision: bot.memoryRevision,
+      });
+      expect(run3.id).not.toBe(run2.id);
+
+      await store().refreshSummaries();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(run2Calls).toBe(2);
+
+      // Release stale active awaitingPlan snapshot for exited run2: MUST be rejected.
+      releaseStaleActive();
+      const staleRes = await staleActivePromise;
+      expect(staleRes).toBeNull();
+      expect(store().runsById[run2.id]?.status).toBe("planning");
+      expect(store().runLoadingById[run2.id]).toBe(true);
+
+      // Release terminal cancelled fetch for exited run2: converges cleanly.
+      releaseTerminal();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(store().runsById[run2.id]?.status).toBe("cancelled");
+      expect(store().runLoadingById[run2.id]).toBe(false);
+    } finally {
+      releaseStaleActive();
+      releaseTerminal();
+      getSpy2.mockRestore();
+    }
+  });
 });
