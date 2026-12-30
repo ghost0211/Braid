@@ -10,6 +10,7 @@ import { create } from "zustand";
 import {
   DRAWER_MEDIA_QUERY,
   isNarrowViewport,
+  isSidebarAutoCollapsedForRightPanel,
   isWideView,
   NARROW_SIDEBAR_BREAKPOINT,
   RAIL_MEDIA_QUERY,
@@ -750,16 +751,24 @@ export const useUiStore = create<UiState>((set, get) => {
         rightTab: tab,
         rightPanelPayload: payload,
         rightPanelOpen: true,
+        sidebarMobileOpen: false,
       }),
     toggleSidebar: () =>
       set((state) => {
-        if (isNarrowViewport()) {
-          return { sidebarMobileOpen: !state.sidebarMobileOpen };
-        }
         const width =
           typeof window === "undefined"
             ? WIDE_VIEW_SIDEBAR_COLLAPSE_BREAKPOINT
             : window.innerWidth;
+        const rightPanelActive =
+          state.view === "main" &&
+          state.rightPanelOpen &&
+          Boolean(state.selectedTaskId);
+        if (
+          isNarrowViewport() ||
+          isSidebarAutoCollapsedForRightPanel(rightPanelActive, width)
+        ) {
+          return { sidebarMobileOpen: !state.sidebarMobileOpen };
+        }
         if (isSidebarAutoCollapsedForView(state.view, width)) {
           return { wideViewSidebarExpanded: !state.wideViewSidebarExpanded };
         }
@@ -768,7 +777,13 @@ export const useUiStore = create<UiState>((set, get) => {
         return { sidebarCollapsed };
       }),
     toggleRightPanel: () =>
-      set((state) => ({ rightPanelOpen: !state.rightPanelOpen })),
+      set((state) => {
+        const nextOpen = !state.rightPanelOpen;
+        return {
+          rightPanelOpen: nextOpen,
+          ...(nextOpen ? { sidebarMobileOpen: false } : {}),
+        };
+      }),
     setApprovalInboxAnchor: (approvalInboxAnchor) =>
       set({ approvalInboxAnchor }),
     setSidebarFilters: (patch) =>

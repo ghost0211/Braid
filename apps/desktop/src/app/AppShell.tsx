@@ -82,7 +82,11 @@ import {
 import { useWorkflowsStore } from "../stores/workflows";
 import { isScratchWorkspace } from "../stores/workspaces";
 import { newTask, reportError } from "./actions";
-import { isNarrowViewport, RIGHT_DRAWER_BREAKPOINT } from "./breakpoints";
+import {
+  computeShellPanelMetrics,
+  isNarrowViewport,
+  isSidebarAutoCollapsedForRightPanel,
+} from "./breakpoints";
 import { registerBotCommands, registerCommand } from "./commands";
 import {
   RIGHT_PANEL_TABS,
@@ -930,7 +934,6 @@ export function AppShell({ ipc }: { ipc: "tauri" | "mock" }) {
 
   const width = useSyncExternalStore(subscribeWidth, windowWidth);
   const narrow = isNarrowViewport(width);
-  const drawer = width < RIGHT_DRAWER_BREAKPOINT;
   const [sidebarWidth, setSidebarWidth] = useState(
     () => loadLayoutPrefs().sidebarWidth,
   );
@@ -964,28 +967,29 @@ export function AppShell({ ipc }: { ipc: "tauri" | "mock" }) {
   const task = useSelectedTask();
   const isScratch = task ? isScratchWorkspace(task.workspaceId) : false;
   const showRight = view === "main" && Boolean(task) && rightPanelOpen;
-  const wideAutoCollapsed =
-    isSidebarAutoCollapsedForView(view, width) && !wideViewSidebarExpanded;
-  const showDesktopSidebar = isDesktopSidebarVisible(
-    { view, sidebarCollapsed, wideViewSidebarExpanded },
+  const rightPanelAutoCollapsed = isSidebarAutoCollapsedForRightPanel(
+    showRight,
     width,
   );
-  const showMobileSidebar = narrow && sidebarMobileOpen;
-  const maxSidebar = Math.max(
-    190,
-    Math.min(360, width - 48 - 420 - (showRight && !drawer ? 336 : 16)),
-  );
-  const sidebar = Math.min(sidebarWidth, maxSidebar);
-  const maxPanel = Math.max(
-    320,
-    Math.min(
-      Math.floor(width / 2),
-      drawer
-        ? width - 64
-        : width - 48 - (showDesktopSidebar ? sidebar : 0) - 436,
-    ),
-  );
-  const panel = Math.min(panelWidth, maxPanel);
+  const wideAutoCollapsed =
+    (isSidebarAutoCollapsedForView(view, width) && !wideViewSidebarExpanded) ||
+    rightPanelAutoCollapsed;
+  const showDesktopSidebar =
+    !rightPanelAutoCollapsed &&
+    isDesktopSidebarVisible(
+      { view, sidebarCollapsed, wideViewSidebarExpanded },
+      width,
+    );
+  const showMobileSidebar =
+    (narrow || rightPanelAutoCollapsed) && sidebarMobileOpen;
+  const { drawer, sidebar, maxSidebar, panel, minPanel, maxPanel } =
+    computeShellPanelMetrics({
+      viewportWidth: width,
+      showDesktopSidebar,
+      showRight,
+      sidebarWidth,
+      panelWidth,
+    });
   const Page =
     view === "main" ||
     view === "newTask" ||
@@ -1156,7 +1160,7 @@ export function AppShell({ ipc }: { ipc: "tauri" | "mock" }) {
                   controls="braid-right-panel"
                   side="right"
                   value={panel}
-                  min={320}
+                  min={minPanel}
                   max={maxPanel}
                   onResize={handlePanelResize}
                 />

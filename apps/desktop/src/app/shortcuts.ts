@@ -8,7 +8,11 @@ import { useTasksStore } from "../stores/tasks";
 import { useUiStore } from "../stores/ui";
 import { useWorkspacesStore } from "../stores/workspaces";
 import { addWorkspace, newTask, reportError } from "./actions";
-import { DRAWER_MEDIA_QUERY, isNarrowViewport } from "./breakpoints";
+import {
+  DRAWER_MEDIA_QUERY,
+  isNarrowViewport,
+  isSidebarAutoCollapsedForRightPanel,
+} from "./breakpoints";
 import { getCommands, registerCommand } from "./commands";
 
 const MODIFIER_ONLY_KEYS = new Set([
@@ -367,7 +371,16 @@ export function bindShortcuts() {
         ui.toggleRightPanel();
         return;
       }
-      if (ui.sidebarMobileOpen && isNarrowViewport()) {
+      if (
+        ui.sidebarMobileOpen &&
+        (isNarrowViewport() ||
+          isSidebarAutoCollapsedForRightPanel(
+            ui.view === "main" &&
+              ui.rightPanelOpen &&
+              Boolean(ui.selectedTaskId),
+            window.innerWidth,
+          ))
+      ) {
         ui.toggleSidebar();
         return;
       }
