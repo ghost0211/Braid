@@ -4031,4 +4031,403 @@ describe("BotShellSyncController anti-leak, coalescing, sleep/wake & error backo
       await vi.advanceTimersByTimeAsync(0);
     }
   });
+
+  test.each(["hung", "late", "normal"] as const)(
+    "WP-187 P3-01 (resume %s): late same-fingerprint botList honors active per-run backoff without firing duplicate botRunGet",
+    async (mode) => {
+      const mockApi = createMockApi({
+        bots: {
+          seedDefault: false,
+          asyncTransitionDelayMs: null,
+          emitAsyncTaskEvents: false,
+        },
+      });
+      const bot = await mockApi.botSave({
+        id: null,
+        expectedRevision: null,
+        name: "Resume Backoff Dedup Bot",
+        avatar: "bot",
+        purpose:
+          "Ensure late resume botList with same fingerprint never duplicates active backoff retries",
+        rules: "",
+        workspaceId: "ws-braid",
+        coordinator: { key: "coordinator", provider: "agy" },
+        workers: [{ key: "reviewer", provider: "codex" }],
+        limits: {
+          maxWorkers: 2,
+          maxParallel: 1,
+          timeoutMinutes: 15,
+          dailySteps: 20,
+          dailyTokens: null,
+        },
+        enabled: true,
+        archived: false,
+      });
+
+      useBotsStore.getState().setApi(mockApi);
+      const controller = createBotShellSyncController({
+        client: mockApi,
+        pollIntervalMs: BOT_ACTIVE_POLL_INTERVAL_MS,
+      });
+      controller.start();
+      await vi.advanceTimersByTimeAsync(0);
+
+      const origGet = mockApi.botRunGet.bind(mockApi);
+      const origList = mockApi.botList.bind(mockApi);
+      const store = useBotsStore.getState;
+
+      const run = await store().startRun(
+        bot.id,
+        "plan",
+        "[mock:async-plan] [mock:silent-async] P3-01 resume dedup",
+      );
+      await vi.advanceTimersByTimeAsync(0);
+
+      let releaseList!: () => void;
+      const listGate = new Promise<void>((resolve) => {
+        releaseList = resolve;
+      });
+      const times: number[] = [];
+      let baseTime = Date.now();
+      vi.spyOn(mockApi, "botRunGet").mockImplementation(async (key) => {
+        if (key !== run.id) return origGet(key);
+        times.push(Date.now() - baseTime);
+        throw new Error("temporary detail failure");
+      });
+
+      try {
+        await store().stopAll();
+        await vi.advanceTimersByTimeAsync(0);
+        expect(
+          store().summaries.find((b) => b.id === bot.id)?.currentRun?.status,
+        ).toBe("cancelled");
+        expect(times).toHaveLength(1);
+
+        times.length = 0;
+        baseTime = Date.now();
+        vi.spyOn(mockApi, "botList").mockImplementation(async (include) => {
+          if (mode !== "normal") {
+            await listGate;
+          }
+          return origList(include);
+        });
+
+        window.dispatchEvent(new Event("focus"));
+        await vi.advanceTimersByTimeAsync(30_990);
+        if (mode === "late") {
+          releaseList();
+        }
+        await vi.advanceTimersByTimeAsync(60_000);
+
+        expect(store().runDetailRetryExhaustedById[run.id]).toBe(true);
+        expect(controller.getDebugState().detailRetryExhausted).toBe(true);
+        expect(controller.getDebugState().hasDetailRetryTimer).toBe(false);
+        expect(times).toEqual(
+          mode === "normal"
+            ? [0, 1_000, 3_000, 7_000, 15_000, 31_000]
+            : [1_000, 3_000, 7_000, 15_000, 31_000],
+        );
+        expect(
+          times.slice(1).every((time, idx) => time - times[idx] >= 1_000),
+        ).toBe(true);
+
+        // Even if a previously hung botList settles after exhaustion with the
+        // same fingerprint, zero extra botRunGet calls may fire.
+        if (mode === "hung") {
+          releaseList();
+          await vi.advanceTimersByTimeAsync(10_000);
+          expect(times).toEqual([1_000, 3_000, 7_000, 15_000, 31_000]);
+        }
+      } finally {
+        releaseList();
+        controller.dispose();
+        await vi.advanceTimersByTimeAsync(0);
+      }
+    },
+  );
+
+  test.each(["late", "normal"] as const)(
+    "WP-187 P3-01 (triggerRefresh manual %s): delayed same-fingerprint botList dedups against active backoff while fast manual refresh fetches at 0ms",
+    async (mode) => {
+      const mockApi = createMockApi({
+        bots: {
+          seedDefault: false,
+          asyncTransitionDelayMs: null,
+          emitAsyncTaskEvents: false,
+        },
+      });
+      const bot = await mockApi.botSave({
+        id: null,
+        expectedRevision: null,
+        name: "Manual Refresh Backoff Dedup Bot",
+        avatar: "bot",
+        purpose:
+          "Ensure delayed manual triggerRefresh botList honors active backoff while fast refresh fetches immediately",
+        rules: "",
+        workspaceId: "ws-braid",
+        coordinator: { key: "coordinator", provider: "agy" },
+        workers: [{ key: "reviewer", provider: "codex" }],
+        limits: {
+          maxWorkers: 2,
+          maxParallel: 1,
+          timeoutMinutes: 15,
+          dailySteps: 20,
+          dailyTokens: null,
+        },
+        enabled: true,
+        archived: false,
+      });
+
+      useBotsStore.getState().setApi(mockApi);
+      const controller = createBotShellSyncController({
+        client: mockApi,
+        pollIntervalMs: BOT_ACTIVE_POLL_INTERVAL_MS,
+      });
+      controller.start();
+      await vi.advanceTimersByTimeAsync(0);
+
+      const origGet = mockApi.botRunGet.bind(mockApi);
+      const origList = mockApi.botList.bind(mockApi);
+      const store = useBotsStore.getState;
+
+      const run = await store().startRun(
+        bot.id,
+        "plan",
+        "[mock:async-plan] [mock:silent-async] P3-01 manual dedup",
+      );
+      await vi.advanceTimersByTimeAsync(0);
+
+      let releaseList!: () => void;
+      const listGate = new Promise<void>((resolve) => {
+        releaseList = resolve;
+      });
+      const times: number[] = [];
+      let baseTime = Date.now();
+      vi.spyOn(mockApi, "botRunGet").mockImplementation(async (key) => {
+        if (key !== run.id) return origGet(key);
+        times.push(Date.now() - baseTime);
+        throw new Error("temporary detail failure");
+      });
+
+      try {
+        await store().stopAll();
+        await vi.advanceTimersByTimeAsync(0);
+        expect(times).toHaveLength(1);
+
+        times.length = 0;
+        baseTime = Date.now();
+        vi.spyOn(mockApi, "botList").mockImplementation(async (include) => {
+          if (mode === "late") {
+            await listGate;
+          }
+          return origList(include);
+        });
+
+        controller.triggerRefresh();
+        await vi.advanceTimersByTimeAsync(30_990);
+        if (mode === "late") {
+          releaseList();
+        }
+        await vi.advanceTimersByTimeAsync(60_000);
+
+        expect(store().runDetailRetryExhaustedById[run.id]).toBe(true);
+        expect(controller.getDebugState().detailRetryExhausted).toBe(true);
+        expect(controller.getDebugState().hasDetailRetryTimer).toBe(false);
+        expect(times).toEqual(
+          mode === "normal"
+            ? [0, 1_000, 3_000, 7_000, 15_000, 31_000]
+            : [1_000, 3_000, 7_000, 15_000, 31_000],
+        );
+        expect(
+          times.slice(1).every((time, idx) => time - times[idx] >= 1_000),
+        ).toBe(true);
+      } finally {
+        releaseList();
+        controller.dispose();
+        await vi.advanceTimersByTimeAsync(0);
+      }
+    },
+  );
+
+  test("WP-187 P3-01 (new fingerprint on late resume & manual botList): fetches brand-new revision immediately at 0ms even when prior fingerprint was backing off or exhausted", async () => {
+    const mockApi = createMockApi({
+      bots: {
+        seedDefault: false,
+        asyncTransitionDelayMs: null,
+        emitAsyncTaskEvents: false,
+      },
+    });
+    const bot = await mockApi.botSave({
+      id: null,
+      expectedRevision: null,
+      name: "Late New Fingerprint Bot",
+      avatar: "bot",
+      purpose:
+        "Verify new fingerprint delivered by late resume/manual botList fetches immediately without waiting for old backoff",
+      rules: "",
+      workspaceId: "ws-braid",
+      coordinator: { key: "coordinator", provider: "agy" },
+      workers: [{ key: "reviewer", provider: "codex" }],
+      limits: {
+        maxWorkers: 2,
+        maxParallel: 1,
+        timeoutMinutes: 15,
+        dailySteps: 20,
+        dailyTokens: null,
+      },
+      enabled: true,
+      archived: false,
+    });
+
+    useBotsStore.getState().setApi(mockApi);
+    const controller = createBotShellSyncController({
+      client: mockApi,
+      pollIntervalMs: BOT_ACTIVE_POLL_INTERVAL_MS,
+    });
+    controller.start();
+    await vi.advanceTimersByTimeAsync(0);
+
+    const origGet = mockApi.botRunGet.bind(mockApi);
+    const origList = mockApi.botList.bind(mockApi);
+    const store = useBotsStore.getState;
+
+    // Part A: Active backoff on awaitingPlan (fp1) -> late resume botList at
+    // t=30_990ms delivers cancelled (fp2) -> MUST fetch fp2 immediately (0ms).
+    const run1 = await store().startRun(
+      bot.id,
+      "plan",
+      "[mock:async-plan] [mock:silent-async] P3-01 late resume new fp",
+    );
+    await vi.advanceTimersByTimeAsync(0);
+
+    let failRun1 = true;
+    const run1Times: number[] = [];
+    let baseTime1 = Date.now();
+    const getSpy1 = vi
+      .spyOn(mockApi, "botRunGet")
+      .mockImplementation(async (key) => {
+        if (key !== run1.id) return origGet(key);
+        run1Times.push(Date.now() - baseTime1);
+        if (failRun1) {
+          throw new Error("fp1 detail failure");
+        }
+        return origGet(key);
+      });
+
+    let releaseList1!: () => void;
+    const listGate1 = new Promise<void>((resolve) => {
+      releaseList1 = resolve;
+    });
+    let listSpy1: ReturnType<typeof vi.spyOn> | null = null;
+
+    try {
+      // Transition run1 to awaitingPlan (fp1) and let poll discover it + fail once.
+      expect(mockApi.advanceAsyncTransitions(run1.id)).toBe(1);
+      await vi.advanceTimersByTimeAsync(BOT_ACTIVE_POLL_INTERVAL_MS);
+      expect(
+        store().summaries.find((b) => b.id === bot.id)?.currentRun?.status,
+      ).toBe("awaitingPlan");
+      expect(run1Times).toHaveLength(1);
+
+      run1Times.length = 0;
+      baseTime1 = Date.now();
+      listSpy1 = vi
+        .spyOn(mockApi, "botList")
+        .mockImplementation(async (include) => {
+          await listGate1;
+          return origList(include);
+        });
+
+      window.dispatchEvent(new Event("focus"));
+      await vi.advanceTimersByTimeAsync(30_990);
+      expect(run1Times).toEqual([1_000, 3_000, 7_000, 15_000]);
+
+      // Backend advances to cancelled (brand-new fp2) and detail endpoint recovers.
+      failRun1 = false;
+      await mockApi.botRunCancel(run1.id);
+      releaseList1();
+      await vi.advanceTimersByTimeAsync(0);
+
+      // Must fetch fp2 immediately at t=30_990ms (0ms delay), not wait for 31_000ms.
+      expect(run1Times).toEqual([1_000, 3_000, 7_000, 15_000, 30_990]);
+      expect(store().runsById[run1.id]?.status).toBe("cancelled");
+      expect(store().runDetailRetryExhaustedById[run1.id]).toBeFalsy();
+      expect(controller.getDebugState().hasDetailRetryTimer).toBe(false);
+    } finally {
+      releaseList1();
+      await vi.advanceTimersByTimeAsync(0);
+      listSpy1?.mockRestore();
+      getSpy1.mockRestore();
+    }
+
+    // Part B: Exhausted backoff on awaitingPlan (fp1) -> late manual
+    // triggerRefresh() botList at t=35_000ms delivers cancelled (fp2) ->
+    // MUST clear exhaustion and fetch fp2 immediately (0ms).
+    const run2 = await store().startRun(
+      bot.id,
+      "plan",
+      "[mock:async-plan] [mock:silent-async] P3-01 late manual new fp",
+    );
+    await vi.advanceTimersByTimeAsync(0);
+
+    let failRun2 = true;
+    const run2Times: number[] = [];
+    let baseTime2 = Date.now();
+    const getSpy2 = vi
+      .spyOn(mockApi, "botRunGet")
+      .mockImplementation(async (key) => {
+        if (key !== run2.id) return origGet(key);
+        run2Times.push(Date.now() - baseTime2);
+        if (failRun2) {
+          throw new Error("fp1 detail failure until exhausted");
+        }
+        return origGet(key);
+      });
+
+    let releaseList2!: () => void;
+    const listGate2 = new Promise<void>((resolve) => {
+      releaseList2 = resolve;
+    });
+    let listSpy2: ReturnType<typeof vi.spyOn> | null = null;
+
+    try {
+      expect(mockApi.advanceAsyncTransitions(run2.id)).toBe(1);
+      await vi.advanceTimersByTimeAsync(BOT_ACTIVE_POLL_INTERVAL_MS);
+      expect(
+        store().summaries.find((b) => b.id === bot.id)?.currentRun?.status,
+      ).toBe("awaitingPlan");
+      expect(run2Times).toHaveLength(1);
+
+      run2Times.length = 0;
+      baseTime2 = Date.now();
+      listSpy2 = vi
+        .spyOn(mockApi, "botList")
+        .mockImplementation(async (include) => {
+          await listGate2;
+          return origList(include);
+        });
+
+      controller.triggerRefresh();
+      await vi.advanceTimersByTimeAsync(35_000);
+      expect(run2Times).toEqual([1_000, 3_000, 7_000, 15_000, 31_000]);
+      expect(store().runDetailRetryExhaustedById[run2.id]).toBe(true);
+
+      failRun2 = false;
+      await mockApi.botRunCancel(run2.id);
+      releaseList2();
+      await vi.advanceTimersByTimeAsync(0);
+
+      expect(run2Times).toEqual([1_000, 3_000, 7_000, 15_000, 31_000, 35_000]);
+      expect(store().runsById[run2.id]?.status).toBe("cancelled");
+      expect(store().runDetailRetryExhaustedById[run2.id]).toBeFalsy();
+      expect(controller.getDebugState().detailRetryExhausted).toBe(false);
+      expect(controller.getDebugState().hasDetailRetryTimer).toBe(false);
+    } finally {
+      releaseList2();
+      controller.dispose();
+      await vi.advanceTimersByTimeAsync(0);
+      listSpy2?.mockRestore();
+      getSpy2.mockRestore();
+    }
+  });
 });

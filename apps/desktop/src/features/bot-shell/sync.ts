@@ -688,25 +688,33 @@ export function createBotShellSyncController(
       }
 
       // Reconcile per-run retry state against freshly fetched summaries before
-      // syncing details: background poll/event refreshes skip runs already under
-      // per-run backoff, already attempted for this fingerprint, or exhausted
-      // so another active Bot's 3s poll never re-fetches an exhausted or
-      // backing-off Run, while newly discovered fingerprints still launch an
-      // immediate initial detail fetch without a 1s backoff delay.
+      // syncing details:
+      // - For all refresh sources (including resume/manual/initial), skip runs
+      //   whose current fingerprint has already been attempted or entered
+      //   active backoff / exhaustion while botList was pending so a late
+      //   same-fingerprint botList never fires a duplicate botRunGet right
+      //   before a scheduled backoff deadline or past the exhaustion cap.
+      // - For background poll/event refreshes, also skip runs that were already
+      //   scheduled for retry on this fingerprint before botList started so
+      //   another active Bot's 3s poll never preempts an awaiting retry.
+      // - Fast resume/manual refreshes (before the 1s retry timer fires) and
+      //   newly discovered fingerprints (whose old entries were cleared by
+      //   reconcilePerRunRetryEntries) remain unexcluded and fetch immediately.
       const staleFingerprints = reconcilePerRunRetryEntries();
       const excludeRunIds = new Set<BotRunId>();
-      if (source === "poll" || source === "event") {
-        for (const [runId, currentFp] of staleFingerprints) {
-          const entry = detailRetryByRun.get(runId);
-          if (
-            preExistingRetryFp.get(runId) === currentFp ||
-            attemptedDetailFpByRun.get(runId) === currentFp ||
-            (entry !== undefined &&
-              entry.fingerprint === currentFp &&
-              (entry.exhausted || entry.attempts > 0))
-          ) {
-            excludeRunIds.add(runId);
-          }
+      const isBackgroundRefresh = source === "poll" || source === "event";
+      for (const [runId, currentFp] of staleFingerprints) {
+        const entry = detailRetryByRun.get(runId);
+        const alreadyAttemptedOrBackedOff =
+          attemptedDetailFpByRun.get(runId) === currentFp ||
+          (entry !== undefined &&
+            entry.fingerprint === currentFp &&
+            (entry.exhausted || entry.attempts > 0));
+        if (
+          alreadyAttemptedOrBackedOff ||
+          (isBackgroundRefresh && preExistingRetryFp.get(runId) === currentFp)
+        ) {
+          excludeRunIds.add(runId);
         }
       }
 
