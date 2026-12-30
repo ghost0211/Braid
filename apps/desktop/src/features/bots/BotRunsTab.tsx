@@ -29,6 +29,7 @@ import {
   isBotRunActiveStatus,
   selectIsRunDetailStale,
   selectIsRunDetailStaleRejected,
+  selectIsRunPlanActionBlocked,
   useBotsStore,
 } from "../../stores/bots";
 import { BotRunStatusBadge, BotVerificationBadge } from "./BotAvatarIcon";
@@ -140,6 +141,11 @@ export function BotRunsTab({
   const selectedRunStaleRejected = useBotsStore((state) =>
     effectiveRunId
       ? selectIsRunDetailStaleRejected(state, effectiveRunId)
+      : false,
+  );
+  const isSelectedPlanActionBlocked = useBotsStore((state) =>
+    effectiveRunId
+      ? selectIsRunPlanActionBlocked(state, effectiveRunId)
       : false,
   );
   const showStaleDetailBanner =
@@ -537,7 +543,9 @@ export function BotRunsTab({
               </div>
 
               {/* Plan confirmation or snapshot */}
-              {selectedRun.status === "awaitingPlan" && selectedRun.plan ? (
+              {selectedRun.status === "awaitingPlan" &&
+              selectedRun.plan &&
+              !isSelectedPlanActionBlocked ? (
                 <BotPlanConfirmCard
                   profile={profile}
                   summary={summary}
