@@ -2051,4 +2051,473 @@ describe("BotShellSyncController anti-leak, coalescing, sleep/wake & error backo
       await vi.advanceTimersByTimeAsync(0);
     }
   });
+
+  test("WP-176 P2-13: stopAll scopes lock strictly to botStopAll so hanging follow-up botRunGet never blocks subsequent stopAll calls", async () => {
+    const mockApi = createMockApi({
+      bots: {
+        seedDefault: false,
+        asyncTransitionDelayMs: null,
+        emitAsyncTaskEvents: false,
+      },
+    });
+    const bot = await mockApi.botSave({
+      id: null,
+      expectedRevision: null,
+      name: "StopAll Isolation Bot",
+      avatar: "bot",
+      purpose: "Verify stopAll lock is scoped strictly to botStopAll",
+      rules: "",
+      workspaceId: "ws-braid",
+      coordinator: { key: "coordinator", provider: "agy" },
+      workers: [{ key: "reviewer", provider: "codex" }],
+      limits: {
+        maxWorkers: 2,
+        maxParallel: 1,
+        timeoutMinutes: 15,
+        dailySteps: 20,
+        dailyTokens: null,
+      },
+      enabled: true,
+      archived: false,
+    });
+
+    useBotsStore.getState().setApi(mockApi);
+    const controller = createBotShellSyncController({
+      client: mockApi,
+      pollIntervalMs: BOT_ACTIVE_POLL_INTERVAL_MS,
+    });
+    controller.start();
+    await vi.advanceTimersByTimeAsync(0);
+
+    const firstRun = await useBotsStore
+      .getState()
+      .startRun(
+        bot.id,
+        "plan",
+        "[mock:async-plan] [mock:silent-async] first active run",
+      );
+    await vi.advanceTimersByTimeAsync(0);
+
+    const origGet = mockApi.botRunGet.bind(mockApi);
+    const origStopAll = mockApi.botStopAll.bind(mockApi);
+    let releaseHungGet!: () => void;
+    const hungGetGate = new Promise<void>((resolve) => {
+      releaseHungGet = resolve;
+    });
+    let firstRunGetCalls = 0;
+
+    vi.spyOn(mockApi, "botRunGet").mockImplementation(async (id) => {
+      if (id === firstRun.id) {
+        firstRunGetCalls += 1;
+        // Hang every detail refresh for firstRun until explicitly released.
+        await hungGetGate;
+      }
+      return origGet(id);
+    });
+
+    let releaseFirstStop!: () => void;
+    const firstStopGate = new Promise<void>((resolve) => {
+      releaseFirstStop = resolve;
+    });
+    const stopSpy = vi
+      .spyOn(mockApi, "botStopAll")
+      .mockImplementationOnce(async () => {
+        await firstStopGate;
+        return origStopAll();
+      });
+
+    try {
+      // Concurrent calls while botStopAll itself is in flight coalesce into 1 IPC call.
+      const concurrentA = useBotsStore.getState().stopAll();
+      const concurrentB = useBotsStore.getState().stopAll();
+      expect(stopSpy).toHaveBeenCalledTimes(1);
+      expect(useBotsStore.getState().stoppingAll).toBe(true);
+
+      releaseFirstStop();
+      const [reportA, reportB] = await Promise.all([concurrentA, concurrentB]);
+      expect(reportA).toBe(reportB);
+      expect(reportA.requestedCount).toBe(1);
+
+      // Lock releases immediately upon botStopAll settlement even though botRunGet(firstRun) hangs!
+      expect(useBotsStore.getState().stoppingAll).toBe(false);
+      expect(useBotsStore.getState().lastStopReport?.requestedCount).toBe(1);
+      expect(firstRunGetCalls).toBeGreaterThanOrEqual(1);
+      expect((await origGet(firstRun.id)).status).toBe("cancelled");
+
+      // Even after 60s with firstRun detail fetch still hung, stoppingAll stays false.
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(useBotsStore.getState().stoppingAll).toBe(false);
+
+      // Start a second active run and invoke stopAll again -> MUST call backend a 2nd time!
+      const secondRun = await useBotsStore
+        .getState()
+        .startRun(
+          bot.id,
+          "plan",
+          "[mock:async-plan] [mock:silent-async] second active run",
+        );
+      await vi.advanceTimersByTimeAsync(0);
+      expect(useBotsStore.getState().stoppingAll).toBe(false);
+
+      const secondReport = await useBotsStore.getState().stopAll();
+      expect(stopSpy).toHaveBeenCalledTimes(2);
+      expect(secondReport.requestedCount).toBe(1);
+      expect(useBotsStore.getState().stoppingAll).toBe(false);
+      expect((await origGet(secondRun.id)).status).toBe("cancelled");
+
+      // Also verify botStopAll rejection releases the lock cleanly for subsequent retries.
+      stopSpy.mockRejectedValueOnce(new Error("stopAll transient ipc error"));
+      await expect(useBotsStore.getState().stopAll()).rejects.toThrow(
+        "stopAll transient ipc error",
+      );
+      expect(useBotsStore.getState().stoppingAll).toBe(false);
+      expect(stopSpy).toHaveBeenCalledTimes(3);
+    } finally {
+      releaseFirstStop();
+      releaseHungGet();
+      controller.dispose();
+      await vi.advanceTimersByTimeAsync(0);
+    }
+  });
+
+  test.each(["refreshSummaries", "saveBot"] as const)(
+    "WP-176 P2-16 (%s): same-version background sync reuses in-flight manual loadRunDetail, while newer fingerprint still supersedes hung load",
+    async (triggerMode) => {
+      const mockApi = createMockApi({
+        bots: {
+          seedDefault: false,
+          asyncTransitionDelayMs: null,
+          emitAsyncTaskEvents: false,
+        },
+      });
+      const botA = await mockApi.botSave({
+        id: null,
+        expectedRevision: null,
+        name: `Manual Dedup Bot (${triggerMode})`,
+        avatar: "bot",
+        purpose: "Verify manual detail load is not superseded for same version",
+        rules: "",
+        workspaceId: "ws-braid",
+        coordinator: { key: "coordinator", provider: "agy" },
+        workers: [{ key: "reviewer", provider: "codex" }],
+        limits: {
+          maxWorkers: 2,
+          maxParallel: 1,
+          timeoutMinutes: 15,
+          dailySteps: 20,
+          dailyTokens: null,
+        },
+        enabled: true,
+        archived: false,
+      });
+
+      useBotsStore.getState().setApi(mockApi);
+      const controller = createBotShellSyncController({
+        client: mockApi,
+        pollIntervalMs: BOT_ACTIVE_POLL_INTERVAL_MS,
+      });
+      controller.start();
+      await vi.advanceTimersByTimeAsync(0);
+
+      const runA = await useBotsStore
+        .getState()
+        .startRun(
+          botA.id,
+          "plan",
+          "[mock:async-plan] [mock:async-exec] [mock:silent-async] P2-16 manual dedup",
+        );
+      await vi.advanceTimersByTimeAsync(0);
+
+      // Advance runA on backend to awaitingPlan (fp1) and sync summary only.
+      expect(mockApi.advanceAsyncTransitions(runA.id)).toBe(1);
+      await useBotsStore
+        .getState()
+        .refreshSummaries(undefined, { skipDetailSync: true });
+      const fp1 = selectRunSummaryFingerprint(useBotsStore.getState(), runA.id);
+
+      const origGet = mockApi.botRunGet.bind(mockApi);
+      const staleFp1Snapshot = await origGet(runA.id);
+
+      let releaseManual1!: () => void;
+      const manual1Gate = new Promise<void>((resolve) => {
+        releaseManual1 = resolve;
+      });
+      let releaseManual2!: () => void;
+      const manual2Gate = new Promise<void>((resolve) => {
+        releaseManual2 = resolve;
+      });
+
+      let getCalls = 0;
+      let phase: "sameVersion" | "newerVersion" = "sameVersion";
+      vi.spyOn(mockApi, "botRunGet").mockImplementation(async (id) => {
+        if (id === runA.id) {
+          getCalls += 1;
+          if (phase === "sameVersion") {
+            if (getCalls === 1) {
+              await manual1Gate;
+              return origGet(id);
+            }
+            throw new Error("duplicate background detail fetch for same fp");
+          }
+          if (getCalls === 2) {
+            await manual2Gate;
+            return staleFp1Snapshot;
+          }
+        }
+        return origGet(id);
+      });
+
+      try {
+        // Phase 1: Manual loadRunDetail(runA) is in flight for fp1.
+        const manualPromise = useBotsStore.getState().loadRunDetail(runA.id);
+        expect(getCalls).toBe(1);
+        expect(useBotsStore.getState().runLoadingById[runA.id]).toBe(true);
+        expect(
+          useBotsStore.getState().runLoadingTargetFingerprintById[runA.id],
+        ).toBe(fp1);
+
+        // Concurrent refreshSummaries() or saveBot(botB) must reuse the in-flight manual load.
+        if (triggerMode === "refreshSummaries") {
+          await useBotsStore.getState().refreshSummaries();
+        } else {
+          await useBotsStore.getState().saveBot({
+            id: null,
+            expectedRevision: null,
+            name: "Independent Bot B",
+            avatar: "bot",
+            purpose: "Unrelated bot save must not supersede runA manual load",
+            rules: "",
+            workspaceId: "ws-braid",
+            coordinator: { key: "coordinator", provider: "agy" },
+            workers: [],
+            limits: botA.limits,
+            enabled: true,
+            archived: false,
+          });
+        }
+        await vi.advanceTimersByTimeAsync(0);
+
+        expect(
+          selectRunSummaryFingerprint(useBotsStore.getState(), runA.id),
+        ).toBe(fp1);
+        expect(getCalls).toBe(1);
+
+        releaseManual1();
+        const loaded = await manualPromise;
+        expect(loaded?.status).toBe("awaitingPlan");
+        expect(useBotsStore.getState().runsById[runA.id]?.status).toBe(
+          "awaitingPlan",
+        );
+        expect(useBotsStore.getState().runLoadingById[runA.id]).toBe(false);
+        expect(useBotsStore.getState().runErrorById[runA.id]).toBeNull();
+
+        await vi.advanceTimersByTimeAsync(60_000);
+        expect(getCalls).toBe(1);
+
+        // Phase 2: Newer fingerprint (fp2 = cancelled) MUST still supersede a hung manual load!
+        phase = "newerVersion";
+        const hungManual = useBotsStore.getState().loadRunDetail(runA.id);
+        expect(getCalls).toBe(2);
+        expect(
+          useBotsStore.getState().runLoadingTargetFingerprintById[runA.id],
+        ).toBe(fp1);
+
+        const cancelled = await mockApi.botRunCancel(runA.id);
+        expect(cancelled.status).toBe("cancelled");
+
+        await useBotsStore.getState().refreshSummaries();
+        await vi.advanceTimersByTimeAsync(0);
+
+        const fp2 = selectRunSummaryFingerprint(
+          useBotsStore.getState(),
+          runA.id,
+        );
+        expect(fp2).not.toBe(fp1);
+        expect(getCalls).toBe(3);
+        expect(useBotsStore.getState().runsById[runA.id]?.status).toBe(
+          "cancelled",
+        );
+        expect(useBotsStore.getState().runLoadingById[runA.id]).toBe(false);
+        expect(useBotsStore.getState().runErrorById[runA.id]).toBeNull();
+
+        // Late unblock of superseded hung manual load returns null and leaves cancelled intact.
+        releaseManual2();
+        expect(await hungManual).toBeNull();
+        expect(useBotsStore.getState().runsById[runA.id]?.status).toBe(
+          "cancelled",
+        );
+        expect(useBotsStore.getState().runErrorById[runA.id]).toBeNull();
+      } finally {
+        releaseManual1();
+        releaseManual2();
+        controller.dispose();
+        await vi.advanceTimersByTimeAsync(0);
+      }
+    },
+  );
+
+  test("WP-176 P3-01: local run actions (cancelRun & confirmPlan) immediately clear detail loading/error and invalidate obsolete hanging botRunGet", async () => {
+    const mockApi = createMockApi({
+      bots: {
+        seedDefault: false,
+        asyncTransitionDelayMs: null,
+        emitAsyncTaskEvents: false,
+      },
+    });
+    const bot = await mockApi.botSave({
+      id: null,
+      expectedRevision: null,
+      name: "Local Snapshot Invalidation Bot",
+      avatar: "bot",
+      purpose: "Verify local run actions invalidate obsolete detail loads",
+      rules: "",
+      workspaceId: "ws-braid",
+      coordinator: { key: "coordinator", provider: "agy" },
+      workers: [{ key: "reviewer", provider: "codex" }],
+      limits: {
+        maxWorkers: 2,
+        maxParallel: 1,
+        timeoutMinutes: 15,
+        dailySteps: 20,
+        dailyTokens: null,
+      },
+      enabled: true,
+      archived: false,
+    });
+
+    useBotsStore.getState().setApi(mockApi);
+    const controller = createBotShellSyncController({
+      client: mockApi,
+      pollIntervalMs: BOT_ACTIVE_POLL_INTERVAL_MS,
+    });
+    controller.start();
+    await vi.advanceTimersByTimeAsync(0);
+
+    const runA = await useBotsStore
+      .getState()
+      .startRun(
+        bot.id,
+        "plan",
+        "[mock:async-plan] [mock:async-exec] [mock:silent-async] P3-01 cancel invalidation",
+      );
+    await vi.advanceTimersByTimeAsync(0);
+
+    const origGet = mockApi.botRunGet.bind(mockApi);
+    let releaseObsoleteCancelGet!: () => void;
+    const obsoleteCancelGetGate = new Promise<void>((resolve) => {
+      releaseObsoleteCancelGet = resolve;
+    });
+    let releaseObsoleteConfirmGet!: () => void;
+    const obsoleteConfirmGetGate = new Promise<void>((resolve) => {
+      releaseObsoleteConfirmGet = resolve;
+    });
+
+    let runAGetCalls = 0;
+    let runBId: string | null = null;
+    let runBGetCalls = 0;
+    vi.spyOn(mockApi, "botRunGet").mockImplementation(async (id) => {
+      if (id === runA.id) {
+        runAGetCalls += 1;
+        if (runAGetCalls === 1) {
+          await obsoleteCancelGetGate;
+          throw new Error("obsolete network error after cancel");
+        }
+      }
+      if (runBId && id === runBId) {
+        runBGetCalls += 1;
+        if (runBGetCalls === 1) {
+          await obsoleteConfirmGetGate;
+          throw new Error("obsolete network error after confirmPlan");
+        }
+      }
+      return origGet(id);
+    });
+
+    try {
+      // Case 1: cancelRun while background botRunGet(runA) is hanging.
+      expect(mockApi.advanceAsyncTransitions(runA.id)).toBe(1);
+      await vi.advanceTimersByTimeAsync(BOT_ACTIVE_POLL_INTERVAL_MS);
+      expect(runAGetCalls).toBe(1);
+      expect(useBotsStore.getState().runLoadingById[runA.id]).toBe(true);
+      expect(
+        useBotsStore.getState().runLoadingTargetFingerprintById[runA.id],
+      ).toBeDefined();
+
+      const cancelled = await useBotsStore.getState().cancelRun(runA.id);
+      expect(cancelled.status).toBe("cancelled");
+
+      // Loading state, target fingerprint, and error must clear immediately upon local cancel.
+      expect(useBotsStore.getState().runsById[runA.id]?.status).toBe(
+        "cancelled",
+      );
+      expect(useBotsStore.getState().runLoadingById[runA.id]).toBe(false);
+      expect(
+        useBotsStore.getState().runLoadingTargetFingerprintById[runA.id],
+      ).toBeUndefined();
+      expect(useBotsStore.getState().runErrorById[runA.id]).toBeNull();
+      expect(controller.getDebugState().hasPollTimer).toBe(false);
+      expect(controller.getDebugState().hasDetailRetryTimer).toBe(false);
+
+      await vi.advanceTimersByTimeAsync(30_000);
+      expect(useBotsStore.getState().runLoadingById[runA.id]).toBe(false);
+      expect(runAGetCalls).toBe(1);
+
+      // Late rejection from obsolete hanging botRunGet MUST NOT attach an error banner!
+      releaseObsoleteCancelGet();
+      await vi.advanceTimersByTimeAsync(30_000);
+      expect(useBotsStore.getState().runsById[runA.id]?.status).toBe(
+        "cancelled",
+      );
+      expect(useBotsStore.getState().runLoadingById[runA.id]).toBe(false);
+      expect(useBotsStore.getState().runErrorById[runA.id]).toBeNull();
+      expect(runAGetCalls).toBe(1);
+      expect(controller.getDebugState().hasPollTimer).toBe(false);
+      expect(controller.getDebugState().hasDetailRetryTimer).toBe(false);
+
+      // Case 2: confirmPlan invalidates an obsolete hanging manual botRunGet as well.
+      const runB = await useBotsStore
+        .getState()
+        .startRun(bot.id, "plan", "[mock:async-exec] [mock:silent-async] RunB");
+      runBId = runB.id;
+      expect(runB.status).toBe("awaitingPlan");
+
+      const hungConfirmDetail = useBotsStore
+        .getState()
+        .loadRunDetail(runB.id)
+        .catch(() => null);
+      expect(runBGetCalls).toBe(1);
+      expect(useBotsStore.getState().runLoadingById[runB.id]).toBe(true);
+
+      const confirmed = await useBotsStore.getState().confirmPlan(
+        runB.id,
+        runB.revision,
+        (runB.plan?.items ?? []).map((item) => ({
+          id: item.id,
+          title: item.title,
+          targetKey: item.targetKey,
+          prompt: item.prompt,
+        })),
+      );
+      expect(confirmed.status).toBe("executing");
+      expect(useBotsStore.getState().runLoadingById[runB.id]).toBe(false);
+      expect(
+        useBotsStore.getState().runLoadingTargetFingerprintById[runB.id],
+      ).toBeUndefined();
+      expect(useBotsStore.getState().runErrorById[runB.id]).toBeNull();
+
+      releaseObsoleteConfirmGet();
+      await hungConfirmDetail;
+      await vi.advanceTimersByTimeAsync(0);
+      expect(useBotsStore.getState().runsById[runB.id]?.status).toBe(
+        "executing",
+      );
+      expect(useBotsStore.getState().runLoadingById[runB.id]).toBe(false);
+      expect(useBotsStore.getState().runErrorById[runB.id]).toBeNull();
+    } finally {
+      releaseObsoleteCancelGet();
+      releaseObsoleteConfirmGet();
+      controller.dispose();
+      await vi.advanceTimersByTimeAsync(0);
+    }
+  });
 });
