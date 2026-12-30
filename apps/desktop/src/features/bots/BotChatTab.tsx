@@ -35,6 +35,7 @@ import {
   EMPTY_COMPOSER_DRAFT,
   isBotRunActiveStatus,
   selectIsRunDetailStale,
+  selectIsRunDetailStaleRejected,
   useBotsStore,
   utf8ByteLength,
 } from "../../stores/bots";
@@ -494,6 +495,14 @@ function BotDelegationSummaryPlaceholder({
   onRetry: () => void;
 }) {
   const { locale, t } = useI18n();
+  const detailRetryExhausted = useBotsStore((state) =>
+    Boolean(state.runDetailRetryExhaustedById[runSummary.id]),
+  );
+  const detailStaleRejected = useBotsStore((state) =>
+    selectIsRunDetailStaleRejected(state, runSummary.id),
+  );
+  const showStaleFallback =
+    !loading && (detailRetryExhausted || detailStaleRejected);
   return (
     <article
       className="bots-run-card bots-run-card--placeholder"
@@ -570,6 +579,29 @@ function BotDelegationSummaryPlaceholder({
             </div>
           </div>
         </div>
+      ) : showStaleFallback ? (
+        <div
+          className="bots-banner"
+          data-tone="warning"
+          data-testid="bot-run-stale-detail-banner"
+          role="alert"
+        >
+          <AlertTriangle size={14} aria-hidden="true" />
+          <div className="bots-banner-body">
+            <span>{t("bots.chat.staleDetailExhaustedBanner")}</span>
+            <div>
+              <Button
+                type="button"
+                variant="default"
+                disabled={loading}
+                onClick={onRetry}
+              >
+                <RefreshCw size={12} aria-hidden="true" />
+                <span>{t("bots.chat.retryLoadDetail")}</span>
+              </Button>
+            </div>
+          </div>
+        </div>
       ) : (
         <div className="bots-run-placeholder-status" role="status">
           <RefreshCw
@@ -599,6 +631,9 @@ export function BotChatTab({
   const runsById = useBotsStore((state) => state.runsById);
   const runLoadingById = useBotsStore((state) => state.runLoadingById);
   const runErrorById = useBotsStore((state) => state.runErrorById);
+  const runDetailRetryExhaustedById = useBotsStore(
+    (state) => state.runDetailRetryExhaustedById,
+  );
   const draft = useBotsStore(
     (state) => state.draftsByBot[profile.id] ?? EMPTY_COMPOSER_DRAFT,
   );
@@ -648,14 +683,13 @@ export function BotChatTab({
   }, [runSummaries, selectedRunId, runsById, profile.id]);
 
   useEffect(() => {
+    const storeState = useBotsStore.getState();
     let activeCount = 0;
     for (const id of targetDetailIds) {
-      if (runLoadingById[id]) activeCount += 1;
+      if (runLoadingById[id] || storeState.runLoadingById[id]) activeCount += 1;
     }
     if (activeCount >= MAX_CONCURRENT_RUN_DETAIL_LOADS) return;
 
-    const retryExhaustedById =
-      useBotsStore.getState().runDetailRetryExhaustedById;
     let remainingSlots = MAX_CONCURRENT_RUN_DETAIL_LOADS - activeCount;
     for (const id of targetDetailIds) {
       if (remainingSlots <= 0) break;
@@ -663,13 +697,25 @@ export function BotChatTab({
         !runsById[id] &&
         !runLoadingById[id] &&
         !runErrorById[id] &&
-        !retryExhaustedById[id]
+        !runDetailRetryExhaustedById[id] &&
+        !storeState.runsById[id] &&
+        !storeState.runLoadingById[id] &&
+        !storeState.runErrorById[id] &&
+        !storeState.runDetailRetryExhaustedById[id] &&
+        !selectIsRunDetailStaleRejected(storeState, id)
       ) {
         remainingSlots -= 1;
         void loadRunDetail(id, { background: true }).catch(() => undefined);
       }
     }
-  }, [targetDetailIds, runsById, runLoadingById, runErrorById, loadRunDetail]);
+  }, [
+    targetDetailIds,
+    runsById,
+    runLoadingById,
+    runErrorById,
+    runDetailRetryExhaustedById,
+    loadRunDetail,
+  ]);
 
   // Display runs in chronological order (oldest -> newest) so the newest delegation sits above the composer.
   // Runs whose full detail has not loaded yet render a lightweight summary/loading placeholder card.
