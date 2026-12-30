@@ -563,4 +563,168 @@ describe("WP-188 Bots detail hydration, live broker enrichment (P2-29), and stal
       controller.dispose();
     }
   });
+
+  test.each(["late", "lateBeforePostStop", "success", "noPrior"] as const)(
+    "WP-190 P2-31 UI (%s): stopAll button never re-displays plan confirmation or enables confirm button when pre-stop background detail resolves late",
+    async (mode) => {
+      const mock = createMockApi({
+        bots: {
+          seedDefault: false,
+          asyncTransitionDelayMs: null,
+          emitAsyncTaskEvents: false,
+        },
+      });
+      const workspaces = await mock.workspaceList();
+      const providers = await mock.providerList();
+      const bot = await mock.botSave({
+        id: null,
+        expectedRevision: null,
+        name: "WP-190 StopAll UI Bot",
+        avatar: "bot",
+        purpose: "Verify stopAll button suppresses late pre-stop awaitingPlan",
+        rules: "",
+        workspaceId: "ws-braid",
+        coordinator: { key: "coordinator", provider: "agy" },
+        workers: [{ key: "reviewer", provider: "codex" }],
+        limits: {
+          maxWorkers: 2,
+          maxParallel: 1,
+          timeoutMinutes: 15,
+          dailySteps: 20,
+          dailyTokens: null,
+        },
+        enabled: true,
+        archived: false,
+      });
+
+      useWorkspacesStore.setState({ workspaces });
+      useProvidersStore.setState({ providers });
+      const store = useBotsStore.getState;
+      store().setApi(mock);
+
+      const run = await store().startRun(
+        bot.id,
+        "plan",
+        "[mock:async-plan] [mock:silent-async] delayed approval",
+      );
+      const id = run.id;
+
+      const controller = createBotShellSyncController({
+        client: mock,
+        pollIntervalMs: 30_000,
+      });
+      controller.start();
+
+      let releasePreStop!: () => void;
+      const preStopGate = new Promise<void>((resolve) => {
+        releasePreStop = resolve;
+      });
+      let releasePostStop!: () => void;
+      const postStopGate = new Promise<void>((resolve) => {
+        releasePostStop = resolve;
+      });
+      let stopping = false;
+      let captured = "";
+      let after = 0;
+
+      try {
+        render(
+          <MountedBotsWorkspace
+            initialBotId={bot.id}
+            initialRunId={id}
+            workspaces={workspaces}
+            providers={providers}
+          />,
+        );
+        const stopButton = (
+          await screen.findAllByRole("button", { name: "停止全部 Bot" })
+        )[0];
+        await waitFor(() =>
+          expect(store().runsPagesByBot[bot.id]?.loading).toBe(false),
+        );
+
+        const origGet = mock.botRunGet.bind(mock);
+        const origList = mock.botList.bind(mock);
+        vi.spyOn(mock, "botRunGet").mockImplementation(async (key) => {
+          if (key !== id) return origGet(key);
+          const isPreStop = !stopping;
+          const snapshot = await origGet(key);
+          if (isPreStop) {
+            captured = snapshot.status;
+            await preStopGate;
+          } else {
+            after += 1;
+            if (mode === "lateBeforePostStop") {
+              await postStopGate;
+            }
+          }
+          return snapshot;
+        });
+        vi.spyOn(mock, "botList").mockImplementation(async (include) => {
+          if (stopping && mode !== "success") {
+            throw new Error("post-stop list unavailable");
+          }
+          return origList(include);
+        });
+
+        if (mode !== "noPrior") {
+          expect(mock.advanceAsyncTransitions(id)).toBe(1);
+          await act(async () => {
+            controller.triggerRefresh();
+          });
+          await waitFor(() => expect(captured).toBe("awaitingPlan"));
+        }
+
+        stopping = true;
+        await act(async () => {
+          fireEvent.click(stopButton);
+        });
+        await waitFor(() =>
+          expect(store().lastStopReport?.requestedCount).toBe(1),
+        );
+        expect((await origGet(id)).status).toBe("cancelled");
+
+        if (mode === "lateBeforePostStop") {
+          await waitFor(() => expect(after).toBe(1));
+          // Release stale pre-stop awaitingPlan while post-stop botRunGet is still pending.
+          await act(async () => {
+            releasePreStop();
+          });
+          const planDuringPending = screen.queryByRole("region", {
+            name: "待确认执行计划",
+          });
+          expect(planDuringPending).toBeNull();
+          expect(store().runsById[id]?.status).toBe("planning");
+
+          await act(async () => {
+            releasePostStop();
+          });
+        } else {
+          await act(async () => {
+            releasePreStop();
+          });
+        }
+
+        await waitFor(() =>
+          expect(store().runsById[id]?.status).toBe("cancelled"),
+        );
+        const plan = screen.queryByRole("region", { name: "待确认执行计划" });
+        const confirmButton = plan
+          ? within(plan).queryByRole("button", { name: /确认并派发/ })
+          : null;
+        expect(plan).toBeNull();
+        expect(
+          Boolean(confirmButton) && !confirmButton?.hasAttribute("disabled"),
+        ).toBe(false);
+        expect(after).toBe(1);
+        expect(store().runLoadingById[id]).toBe(false);
+      } finally {
+        controller.dispose();
+        await act(async () => {
+          releasePreStop();
+          releasePostStop();
+        });
+      }
+    },
+  );
 });
