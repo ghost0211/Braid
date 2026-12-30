@@ -3556,4 +3556,479 @@ describe("BotShellSyncController anti-leak, coalescing, sleep/wake & error backo
       getSpy2.mockRestore();
     }
   });
+
+  test.each([
+    "pendingList",
+    "laterPoll",
+    "settledList",
+    "noFailure",
+    "normal",
+  ] as const)(
+    "WP-184 P2-25 (%s): stale run detail backoff retry recovers cleanly even while a concurrent botList refresh hangs",
+    async (mode) => {
+      const mockApi = createMockApi({
+        bots: {
+          seedDefault: false,
+          asyncTransitionDelayMs: null,
+          emitAsyncTaskEvents: false,
+        },
+      });
+      const bot = await mockApi.botSave({
+        id: null,
+        expectedRevision: null,
+        name: `Summary Retry Isolation Bot (${mode})`,
+        avatar: "bot",
+        purpose:
+          "Verify per-run detail retries are decoupled from hanging botList polls",
+        rules: "",
+        workspaceId: "ws-braid",
+        coordinator: { key: "coordinator", provider: "agy" },
+        workers: [{ key: "reviewer", provider: "codex" }],
+        limits: {
+          maxWorkers: 2,
+          maxParallel: 1,
+          timeoutMinutes: 15,
+          dailySteps: 20,
+          dailyTokens: null,
+        },
+        enabled: true,
+        archived: false,
+      });
+
+      useBotsStore.getState().setApi(mockApi);
+      const controller = createBotShellSyncController({
+        client: mockApi,
+        pollIntervalMs: BOT_ACTIVE_POLL_INTERVAL_MS,
+      });
+      controller.start();
+      await vi.advanceTimersByTimeAsync(0);
+
+      const origGet = mockApi.botRunGet.bind(mockApi);
+      const origList = mockApi.botList.bind(mockApi);
+      const store = useBotsStore.getState;
+
+      const run = await store().startRun(
+        bot.id,
+        "plan",
+        "[mock:async-plan] [mock:silent-async] P2-25 active run",
+      );
+      const id = run.id;
+      await vi.advanceTimersByTimeAsync(0);
+
+      let releaseList!: () => void;
+      const listGate = new Promise<void>((resolve) => {
+        releaseList = resolve;
+      });
+      let releaseSecond!: () => void;
+      const secondGate = new Promise<void>((resolve) => {
+        releaseSecond = resolve;
+      });
+
+      let detailCalls = 0;
+      let listCalls = 0;
+      vi.spyOn(mockApi, "botList").mockImplementation(async (include) => {
+        const index = ++listCalls;
+        if (index === 1) {
+          const snapshot = await origList(include);
+          await listGate;
+          return snapshot;
+        }
+        if (mode !== "settledList" && mode !== "normal") {
+          await secondGate;
+        }
+        return origList(include);
+      });
+      vi.spyOn(mockApi, "botRunGet").mockImplementation(async (key) => {
+        if (key !== id) return origGet(key);
+        const index = ++detailCalls;
+        const snapshot = await origGet(key);
+        if (index === 1 && mode !== "noFailure") {
+          throw new Error("temporary detail error");
+        }
+        return snapshot;
+      });
+
+      try {
+        const pendingStop = store().stopAll();
+        await vi.advanceTimersByTimeAsync(0);
+        expect(store().lastStopReport?.requestedCount).toBe(1);
+        expect((await origGet(id)).status).toBe("cancelled");
+
+        if (mode !== "normal" && mode !== "laterPoll") {
+          await vi.advanceTimersByTimeAsync(3_100);
+        }
+        releaseList();
+        await vi.advanceTimersByTimeAsync(0);
+        await vi.advanceTimersByTimeAsync(120_000);
+
+        // Snapshot BEFORE releasing the hanging botList #2: detail MUST already
+        // have recovered via bounded per-run retry without waiting for botList #2.
+        const stateBeforeRelease = store();
+        expect(
+          stateBeforeRelease.summaries.find((b) => b.id === bot.id)?.currentRun
+            ?.status,
+        ).toBe("cancelled");
+        expect(stateBeforeRelease.runsById[id]?.status).toBe("cancelled");
+        expect(stateBeforeRelease.runLoadingById[id]).toBe(false);
+        expect(stateBeforeRelease.runErrorById[id] ?? null).toBeNull();
+        expect(detailCalls).toBe(mode === "noFailure" ? 1 : 2);
+        expect(listCalls).toBe(2);
+        expect(controller.getDebugState().hasDetailRetryTimer).toBe(false);
+        expect(controller.getDebugState().hasPollTimer).toBe(false);
+        expect(controller.getDebugState().pollPausedOnErrors).toBe(false);
+
+        // Releasing the hanging botList #2 afterwards must trigger 0 extra fetches.
+        releaseSecond();
+        await vi.advanceTimersByTimeAsync(5_000);
+        await pendingStop;
+        expect(detailCalls).toBe(mode === "noFailure" ? 1 : 2);
+        expect(store().runsById[id]?.status).toBe("cancelled");
+        expect(controller.getDebugState().hasDetailRetryTimer).toBe(false);
+      } finally {
+        releaseList();
+        releaseSecond();
+        controller.dispose();
+        await vi.advanceTimersByTimeAsync(0);
+      }
+    },
+  );
+
+  test("WP-184 P2-25 (guards during hung botList): hidden document pauses retries, persistent detail failures exhaust after maxDetailRetries with zero extra botList calls, and dispose leaks zero timers", async () => {
+    const mockApi = createMockApi({
+      bots: {
+        seedDefault: false,
+        asyncTransitionDelayMs: null,
+        emitAsyncTaskEvents: false,
+      },
+    });
+    const bot = await mockApi.botSave({
+      id: null,
+      expectedRevision: null,
+      name: "Hung Poll Guards Bot",
+      avatar: "bot",
+      purpose:
+        "Verify hidden-tab pause, bounded exhaustion, zero extra botList calls, and dispose safety during hung botList",
+      rules: "",
+      workspaceId: "ws-braid",
+      coordinator: { key: "coordinator", provider: "agy" },
+      workers: [{ key: "reviewer", provider: "codex" }],
+      limits: {
+        maxWorkers: 2,
+        maxParallel: 1,
+        timeoutMinutes: 15,
+        dailySteps: 20,
+        dailyTokens: null,
+      },
+      enabled: true,
+      archived: false,
+    });
+
+    useBotsStore.getState().setApi(mockApi);
+    const controller = createBotShellSyncController({
+      client: mockApi,
+      pollIntervalMs: BOT_ACTIVE_POLL_INTERVAL_MS,
+    });
+    controller.start();
+    await vi.advanceTimersByTimeAsync(0);
+
+    const origGet = mockApi.botRunGet.bind(mockApi);
+    const origList = mockApi.botList.bind(mockApi);
+    const store = useBotsStore.getState;
+
+    // Part A: Hidden document pauses detail retries during a hung botList, and
+    // returning visible re-arms and recovers even while that botList still hangs.
+    const run1 = await store().startRun(
+      bot.id,
+      "plan",
+      "[mock:async-plan] [mock:silent-async] P2-25 hidden guard",
+    );
+    await vi.advanceTimersByTimeAsync(0);
+
+    let releaseHungList1!: () => void;
+    const hungListGate1 = new Promise<void>((resolve) => {
+      releaseHungList1 = resolve;
+    });
+    let listCalls1 = 0;
+    let detailCalls1 = 0;
+    const listSpy1 = vi
+      .spyOn(mockApi, "botList")
+      .mockImplementation(async (include) => {
+        const index = ++listCalls1;
+        if (index === 2) {
+          await hungListGate1;
+        }
+        return origList(include);
+      });
+    const getSpy1 = vi
+      .spyOn(mockApi, "botRunGet")
+      .mockImplementation(async (key) => {
+        if (key !== run1.id) return origGet(key);
+        const index = ++detailCalls1;
+        if (index === 1) {
+          throw new Error("transient detail error before hide");
+        }
+        return origGet(key);
+      });
+
+    try {
+      await store().stopAll();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(detailCalls1).toBe(1);
+      expect(controller.getDebugState().hasDetailRetryTimer).toBe(true);
+
+      // Advance 200ms so the 80ms coalesced botList #2 starts and hangs, while
+      // the 1000ms detail retry has not fired yet.
+      await vi.advanceTimersByTimeAsync(200);
+      expect(listCalls1).toBe(2);
+      expect(detailCalls1).toBe(1);
+      expect(controller.getDebugState().hasDetailRetryTimer).toBe(true);
+
+      // Hide document -> clears retry timer and performs 0 retries over 30s.
+      Object.defineProperty(document, "visibilityState", {
+        configurable: true,
+        value: "hidden",
+      });
+      document.dispatchEvent(new Event("visibilitychange"));
+      expect(controller.getDebugState().hasDetailRetryTimer).toBe(false);
+      await vi.advanceTimersByTimeAsync(30_000);
+      expect(detailCalls1).toBe(1);
+      expect(listCalls1).toBe(2);
+
+      // Become visible while botList #2 is STILL hanging (deduplicating resume
+      // refreshSummaries): retry timer must re-arm and recover within 1s!
+      Object.defineProperty(document, "visibilityState", {
+        configurable: true,
+        value: "visible",
+      });
+      document.dispatchEvent(new Event("visibilitychange"));
+      expect(controller.getDebugState().hasDetailRetryTimer).toBe(true);
+
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(detailCalls1).toBe(2);
+      expect(listCalls1).toBe(2);
+      expect(store().runsById[run1.id]?.status).toBe("cancelled");
+      expect(controller.getDebugState().hasDetailRetryTimer).toBe(false);
+    } finally {
+      releaseHungList1();
+      await vi.advanceTimersByTimeAsync(0);
+      listSpy1.mockRestore();
+      getSpy1.mockRestore();
+    }
+
+    // Part B: Persistent detail failure during a hung botList exhausts strictly
+    // after maxDetailRetries (1 initial + 5 retries = 6 calls) with 0 extra
+    // botList calls, and dispose() leaks 0 timers even when hung botList settles.
+    const run2 = await store().startRun(
+      bot.id,
+      "plan",
+      "[mock:async-plan] [mock:silent-async] P2-25 exhaustion & dispose guard",
+    );
+    await vi.advanceTimersByTimeAsync(0);
+
+    let releaseHungList2!: () => void;
+    const hungListGate2 = new Promise<void>((resolve) => {
+      releaseHungList2 = resolve;
+    });
+    let listCalls2 = 0;
+    let detailCalls2 = 0;
+    const listSpy2 = vi
+      .spyOn(mockApi, "botList")
+      .mockImplementation(async (include) => {
+        const index = ++listCalls2;
+        if (index === 2) {
+          await hungListGate2;
+        }
+        return origList(include);
+      });
+    const getSpy2 = vi
+      .spyOn(mockApi, "botRunGet")
+      .mockImplementation(async (key) => {
+        if (key !== run2.id) return origGet(key);
+        detailCalls2 += 1;
+        throw new Error("persistent detail failure during hung list");
+      });
+
+    try {
+      await store().stopAll();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(detailCalls2).toBe(1);
+
+      // Step through 1s -> 2s -> 4s -> 8s -> 16s while botList #2 hangs.
+      const expectedDelays = [1_000, 2_000, 4_000, 8_000, 16_000];
+      for (let i = 0; i < expectedDelays.length; i += 1) {
+        await vi.advanceTimersByTimeAsync(expectedDelays[i]);
+        expect(detailCalls2).toBe(2 + i);
+        expect(controller.getDebugState().detailRetryAttempts).toBe(i + 1);
+        expect(listCalls2).toBe(2);
+      }
+
+      // Strictly exhausted: 6 total calls, no retry timer, no extra botList polls.
+      expect(detailCalls2).toBe(6);
+      expect(controller.getDebugState().detailRetryExhausted).toBe(true);
+      expect(controller.getDebugState().hasDetailRetryTimer).toBe(false);
+      expect(store().runDetailRetryExhaustedById[run2.id]).toBe(true);
+
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(detailCalls2).toBe(6);
+      expect(listCalls2).toBe(2);
+
+      // Re-arm a retry timer while botList #2 is still hanging, then dispose().
+      controller.resetDetailRetry();
+      expect(controller.getDebugState().hasDetailRetryTimer).toBe(true);
+      controller.dispose();
+      expect(controller.getDebugState().disposed).toBe(true);
+      expect(controller.getDebugState().hasDetailRetryTimer).toBe(false);
+      expect(controller.getDebugState().hasPollTimer).toBe(false);
+      expect(controller.getDebugState().hasCoalesceTimer).toBe(false);
+
+      // Late resolution of hung botList #2 after dispose must leak 0 timers/calls.
+      releaseHungList2();
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect(detailCalls2).toBe(6);
+      expect(controller.getDebugState().hasDetailRetryTimer).toBe(false);
+      expect(controller.getDebugState().hasPollTimer).toBe(false);
+      expect(controller.getDebugState().hasCoalesceTimer).toBe(false);
+    } finally {
+      releaseHungList2();
+      controller.dispose();
+      await vi.advanceTimersByTimeAsync(0);
+      listSpy2.mockRestore();
+      getSpy2.mockRestore();
+    }
+  });
+
+  test("WP-184 P2-25 (handoff & non-regression): newly discovered poll fingerprint fetches immediately (0ms) even with prior runErrorById, while backing-off run stays excluded", async () => {
+    const mockApi = createMockApi({
+      bots: {
+        seedDefault: false,
+        asyncTransitionDelayMs: null,
+        emitAsyncTaskEvents: false,
+      },
+    });
+    const botA = await mockApi.botSave({
+      id: null,
+      expectedRevision: null,
+      name: "Handoff Bot A",
+      avatar: "bot",
+      purpose: "Verify backing-off run exclusion and new-fingerprint 0ms fetch",
+      rules: "",
+      workspaceId: "ws-braid",
+      coordinator: { key: "coordinator", provider: "agy" },
+      workers: [{ key: "reviewer", provider: "codex" }],
+      limits: {
+        maxWorkers: 2,
+        maxParallel: 1,
+        timeoutMinutes: 15,
+        dailySteps: 20,
+        dailyTokens: null,
+      },
+      enabled: true,
+      archived: false,
+    });
+    const botB = await mockApi.botSave({
+      id: null,
+      expectedRevision: null,
+      name: "Handoff Bot B",
+      avatar: "bot",
+      purpose: "Keep active polling running and discover a brand-new revision",
+      rules: "",
+      workspaceId: "ws-braid",
+      coordinator: { key: "coordinator", provider: "agy" },
+      workers: [{ key: "reviewer", provider: "codex" }],
+      limits: botA.limits,
+      enabled: true,
+      archived: false,
+    });
+
+    useBotsStore.getState().setApi(mockApi);
+    const controller = createBotShellSyncController({
+      client: mockApi,
+      pollIntervalMs: BOT_ACTIVE_POLL_INTERVAL_MS,
+    });
+    controller.start();
+    await vi.advanceTimersByTimeAsync(0);
+
+    const store = useBotsStore.getState;
+    const origGet = mockApi.botRunGet.bind(mockApi);
+
+    const runA = await store().startRun(
+      botA.id,
+      "plan",
+      "[mock:async-plan] [mock:silent-async] Handoff A",
+    );
+    const runB = await store().startRun(
+      botB.id,
+      "plan",
+      "[mock:async-plan] [mock:silent-async] Handoff B",
+    );
+    await vi.advanceTimersByTimeAsync(0);
+
+    let failRunA = true;
+    let runACalls = 0;
+    let runBCalls = 0;
+    vi.spyOn(mockApi, "botRunGet").mockImplementation(async (key) => {
+      if (key === runA.id) {
+        runACalls += 1;
+        if (failRunA) {
+          throw new Error("runA fp1 failure");
+        }
+      }
+      if (key === runB.id) {
+        runBCalls += 1;
+      }
+      return origGet(key);
+    });
+
+    try {
+      // Advance runA to awaitingPlan (fp1) while failing: poll at +3000ms
+      // immediately fetches runA (0ms delay), fails, and arms 1s retry.
+      expect(mockApi.advanceAsyncTransitions(runA.id)).toBe(1);
+      await vi.advanceTimersByTimeAsync(BOT_ACTIVE_POLL_INTERVAL_MS);
+      expect(runACalls).toBe(1);
+      expect(store().runErrorById[runA.id]).toBeTruthy();
+      expect(controller.getDebugState().hasDetailRetryTimer).toBe(true);
+
+      // At t=4000ms (+1s) retry #1 fails (next retry scheduled for t=6000ms).
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(runACalls).toBe(2);
+
+      // Advance runB to awaitingPlan on backend right before the t=6000ms poll:
+      // at t=6000ms, the controller's poll discovers runB's brand-new fingerprint
+      // and MUST fetch runB immediately (0ms delay, NOT delayed by 1s backoff).
+      expect(mockApi.advanceAsyncTransitions(runB.id)).toBe(1);
+      await vi.advanceTimersByTimeAsync(2_000);
+      // At t=6000ms: runA retry #2 fired (calls=3, next retry at t=10000ms) and
+      // the 3s poll discovered runB's awaitingPlan and synced it immediately (0ms)!
+      expect(runACalls).toBe(3);
+      expect(runBCalls).toBe(1);
+      expect(store().runsById[runB.id]?.status).toBe("awaitingPlan");
+
+      // Advance 3s to t=9000ms (still before runA's t=10000ms retry #3):
+      // runA's fp1 is unchanged so the t=9000ms poll MUST exclude runA (still 3 calls).
+      await vi.advanceTimersByTimeAsync(BOT_ACTIVE_POLL_INTERVAL_MS);
+      expect(runACalls).toBe(3);
+      expect(store().runErrorById[runA.id]).toBeTruthy();
+
+      // Advance 1s to t=10000ms: retry #3 fails -> next retry scheduled at t=18000ms.
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(runACalls).toBe(4);
+      expect(store().runErrorById[runA.id]).toBeTruthy();
+
+      // Now backend cancels runA to brand-new fp2 while runErrorById[runA] is
+      // STILL non-null from fp1, and botRunGet recovers.
+      failRunA = false;
+      await mockApi.botRunCancel(runA.id);
+      // Advance 2_000ms to t=12000ms (exact 3s poll tick, 6s before retry #4):
+      // runA's new fingerprint fp2 MUST fetch immediately (0ms) despite leftover
+      // runErrorById[runA] from fp1!
+      await vi.advanceTimersByTimeAsync(2_000);
+      expect(runACalls).toBe(5);
+      expect(store().runsById[runA.id]?.status).toBe("cancelled");
+      expect(store().runErrorById[runA.id]).toBeNull();
+      expect(controller.getDebugState().hasDetailRetryTimer).toBe(false);
+    } finally {
+      controller.dispose();
+      await vi.advanceTimersByTimeAsync(0);
+    }
+  });
 });
