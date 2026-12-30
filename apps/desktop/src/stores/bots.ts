@@ -316,6 +316,124 @@ function isRunSummaryFresher(
   );
 }
 
+/**
+ * Compares persisted fields derived from a `BotRun` detail against an authoritative
+ * `BotRunSummary`. For active runs (`isBotRunActiveStatus(summaryRun.status)`),
+ * live `ApprovalBroker` / `QuestionBroker` enrichment from `bot_list` can raise
+ * `pendingCount` / `pendingKind` before SQLite step persistence catches up, so
+ * differences ONLY in `pendingCount` / `pendingKind` on an active run do not mark
+ * a same-version persisted detail stale. All persisted fields — and non-active
+ * pending drift — remain strictly verified.
+ */
+function isPersistedRunSummaryBehind(
+  detailSummary: BotRunSummary,
+  summaryRun: BotRunSummary,
+): boolean {
+  if (detailSummary.revision !== summaryRun.revision) {
+    return summaryRun.revision > detailSummary.revision;
+  }
+  if (
+    summaryRun.status !== detailSummary.status ||
+    summaryRun.updatedAt > detailSummary.updatedAt ||
+    summaryRun.stepCount !== detailSummary.stepCount ||
+    summaryRun.completedStepCount !== detailSummary.completedStepCount ||
+    summaryRun.acceptedAt !== detailSummary.acceptedAt ||
+    !sameStringList(detailSummary.activeTaskIds, summaryRun.activeTaskIds) ||
+    !sameStringList(detailSummary.taskIds, summaryRun.taskIds)
+  ) {
+    return true;
+  }
+  if (!isBotRunActiveStatus(summaryRun.status)) {
+    return (
+      summaryRun.pendingCount !== detailSummary.pendingCount ||
+      summaryRun.pendingKind !== detailSummary.pendingKind
+    );
+  }
+  return false;
+}
+
+/**
+ * Preserves live-broker `pendingCount` / `pendingKind` overlay when hydrating a
+ * same-run, same-revision active snapshot whose persisted step status has not yet
+ * recorded the live approval/question request.
+ */
+function preserveLiveBrokerPending(
+  base: BotRunSummary,
+  existing: BotRunSummary | null | undefined,
+): BotRunSummary {
+  if (
+    !existing ||
+    existing.id !== base.id ||
+    existing.revision !== base.revision ||
+    !isBotRunActiveStatus(base.status) ||
+    !isBotRunActiveStatus(existing.status)
+  ) {
+    return base;
+  }
+  if (existing.pendingCount > base.pendingCount) {
+    const preservedKind = existing.pendingKind ?? base.pendingKind;
+    return {
+      ...base,
+      pendingCount: existing.pendingCount,
+      ...(preservedKind ? { pendingKind: preservedKind } : {}),
+    };
+  }
+  if (
+    existing.pendingCount === base.pendingCount &&
+    existing.pendingKind &&
+    !base.pendingKind
+  ) {
+    return {
+      ...base,
+      pendingKind: existing.pendingKind,
+    };
+  }
+  return base;
+}
+
+function pickFresherRunSummary(
+  base: BotRunSummary,
+  candidate: BotRunSummary | undefined,
+): BotRunSummary {
+  if (!candidate || candidate.id !== base.id) return base;
+  if (candidate.revision !== base.revision) {
+    return candidate.revision > base.revision ? candidate : base;
+  }
+  if (candidate.updatedAt !== base.updatedAt) {
+    return candidate.updatedAt > base.updatedAt ? candidate : base;
+  }
+  if (
+    isBotRunActiveStatus(base.status) &&
+    !isBotRunActiveStatus(candidate.status)
+  ) {
+    return candidate;
+  }
+  if (
+    !isBotRunActiveStatus(base.status) &&
+    isBotRunActiveStatus(candidate.status)
+  ) {
+    return base;
+  }
+  if (base.acceptedAt == null && candidate.acceptedAt != null) {
+    return candidate;
+  }
+  if (base.acceptedAt != null && candidate.acceptedAt == null) {
+    return base;
+  }
+  if (candidate.completedStepCount !== base.completedStepCount) {
+    return candidate.completedStepCount > base.completedStepCount
+      ? candidate
+      : base;
+  }
+  if (candidate.stepCount !== base.stepCount) {
+    return candidate.stepCount > base.stepCount ? candidate : base;
+  }
+  return base;
+}
+
+/** Tracks in-flight background `loadRunDetail` promises for same-fingerprint deduplication without interfering with manual-then-background superseding races. */
+const backgroundRunDetailPromises = new WeakSet<Promise<BotRun | null>>();
+
 /** Fingerprint marker used when a cached Run has exited `summary.currentRun`. */
 export const EXITED_RUN_SUMMARY_FINGERPRINT = "exited";
 
@@ -366,12 +484,7 @@ export function isCachedRunStale(
   if (cached.status !== summaryRun.status) return true;
   if (cached.updatedAt < summaryRun.updatedAt) return true;
   const cachedSummary = buildRunSummaryFromRun(cached);
-  return (
-    cachedSummary.stepCount !== summaryRun.stepCount ||
-    cachedSummary.completedStepCount !== summaryRun.completedStepCount ||
-    cachedSummary.pendingCount !== summaryRun.pendingCount ||
-    isRunSummaryFresher(cachedSummary, summaryRun)
-  );
+  return isPersistedRunSummaryBehind(cachedSummary, summaryRun);
 }
 
 function collectStaleRunDetailTargets(
@@ -506,6 +619,8 @@ export interface BotsState {
   runDetailRetryExhaustedById: Record<BotRunId, boolean>;
   /** Summary fingerprint recorded when each Run exhausted automatic detail retries. */
   runDetailExhaustedFingerprintById: Record<BotRunId, string | undefined>;
+  /** Authoritative summary fingerprint recorded when detail hydration was rejected as stale. */
+  runDetailStaleRejectedFingerprintById: Record<BotRunId, string | undefined>;
   manualDetailRefreshSeq: number;
   manualDetailRefreshRunId: BotRunId | null;
 
@@ -639,6 +754,10 @@ const initialStateData = () => ({
   runErrorById: {} as Record<BotRunId, BotActionError | null>,
   runDetailRetryExhaustedById: {} as Record<BotRunId, boolean>,
   runDetailExhaustedFingerprintById: {} as Record<BotRunId, string | undefined>,
+  runDetailStaleRejectedFingerprintById: {} as Record<
+    BotRunId,
+    string | undefined
+  >,
   manualDetailRefreshSeq: 0,
   manualDetailRefreshRunId: null as BotRunId | null,
   memoryByBot: {} as Record<BotId, BotMemory | undefined>,
@@ -776,14 +895,30 @@ export const useBotsStore = create<BotsState>((set, get) => {
         return {};
       }
       const nextSummary = buildRunSummaryFromRun(run);
+      const summaryIdx = state.summaries.findIndex(
+        (item) => item.id === run.botId,
+      );
+      const currentSummary =
+        summaryIdx >= 0 ? state.summaries[summaryIdx] : undefined;
+      const summaryRunWithLivePending = preserveLiveBrokerPending(
+        nextSummary,
+        currentSummary?.currentRun,
+      );
       const existingPage = state.runsPagesByBot[run.botId];
+      const existingPageItem = existingPage?.items.find(
+        (item) => item.id === run.id,
+      );
+      const pageSummary = preserveLiveBrokerPending(
+        summaryRunWithLivePending,
+        existingPageItem,
+      );
       const nextPage: BotRunPageState = existingPage
         ? {
             ...existingPage,
-            items: mergeRunSummaryList(existingPage.items, [nextSummary]),
+            items: mergeRunSummaryList(existingPage.items, [pageSummary]),
           }
         : {
-            items: [nextSummary],
+            items: [pageSummary],
             nextCursor: null,
             hasMore: false,
             loading: false,
@@ -791,19 +926,20 @@ export const useBotsStore = create<BotsState>((set, get) => {
           };
 
       let nextSummaries = state.summaries;
-      const summaryIdx = state.summaries.findIndex(
-        (item) => item.id === run.botId,
-      );
-      if (summaryIdx >= 0) {
-        const currentSummary = state.summaries[summaryIdx];
+      if (currentSummary) {
         if (
-          shouldReplaceSummaryCurrentRun(currentSummary.currentRun, nextSummary)
+          shouldReplaceSummaryCurrentRun(
+            currentSummary.currentRun,
+            summaryRunWithLivePending,
+          )
         ) {
           const activeNow = isBotRunActiveStatus(run.status);
           const updatedSummary: BotSummary = {
             ...currentSummary,
-            currentRun: nextSummary,
-            activeTaskIds: activeNow ? nextSummary.activeTaskIds : [],
+            currentRun: summaryRunWithLivePending,
+            activeTaskIds: activeNow
+              ? summaryRunWithLivePending.activeTaskIds
+              : [],
             updatedAt: Math.max(currentSummary.updatedAt, run.updatedAt),
           };
           nextSummaries = state.summaries.slice();
@@ -821,6 +957,13 @@ export const useBotsStore = create<BotsState>((set, get) => {
         const { [run.id]: _clearedFp, ...restFp } = nextExhaustedFp;
         nextExhausted = restExhausted;
         nextExhaustedFp = restFp;
+      }
+
+      let nextStaleRejectedFp = state.runDetailStaleRejectedFingerprintById;
+      if (nextStaleRejectedFp[run.id] !== undefined) {
+        const { [run.id]: _clearedStaleRejected, ...restStaleRejected } =
+          nextStaleRejectedFp;
+        nextStaleRejectedFp = restStaleRejected;
       }
 
       let detailInvalidationPatch:
@@ -855,6 +998,7 @@ export const useBotsStore = create<BotsState>((set, get) => {
         },
         runDetailRetryExhaustedById: nextExhausted,
         runDetailExhaustedFingerprintById: nextExhaustedFp,
+        runDetailStaleRejectedFingerprintById: nextStaleRejectedFp,
         ...(shouldSelect ? { selectedRunId: run.id } : {}),
         ...(detailInvalidationPatch ?? {}),
       };
@@ -1687,46 +1831,6 @@ export const useBotsStore = create<BotsState>((set, get) => {
           return null;
         }
 
-        const pickFresherSummary = (
-          base: BotRunSummary,
-          candidate: BotRunSummary | undefined,
-        ): BotRunSummary => {
-          if (!candidate || candidate.id !== base.id) return base;
-          if (candidate.revision !== base.revision) {
-            return candidate.revision > base.revision ? candidate : base;
-          }
-          if (candidate.updatedAt !== base.updatedAt) {
-            return candidate.updatedAt > base.updatedAt ? candidate : base;
-          }
-          if (
-            isBotRunActiveStatus(base.status) &&
-            !isBotRunActiveStatus(candidate.status)
-          ) {
-            return candidate;
-          }
-          if (
-            !isBotRunActiveStatus(base.status) &&
-            isBotRunActiveStatus(candidate.status)
-          ) {
-            return base;
-          }
-          if (base.acceptedAt == null && candidate.acceptedAt != null) {
-            return candidate;
-          }
-          if (base.acceptedAt != null && candidate.acceptedAt == null) {
-            return base;
-          }
-          if (candidate.completedStepCount !== base.completedStepCount) {
-            return candidate.completedStepCount > base.completedStepCount
-              ? candidate
-              : base;
-          }
-          if (candidate.stepCount !== base.stepCount) {
-            return candidate.stepCount > base.stepCount ? candidate : base;
-          }
-          return base;
-        };
-
         let reconciledPageItems = page.items;
         set((state) => {
           const current = state.runsPagesByBot[botId];
@@ -1739,22 +1843,22 @@ export const useBotsStore = create<BotsState>((set, get) => {
           )?.currentRun;
 
           reconciledPageItems = page.items.map((incoming) => {
+            const existingPageItem = currentById.get(incoming.id);
             let freshest = incoming;
-            freshest = pickFresherSummary(
-              freshest,
-              currentById.get(incoming.id),
-            );
-            freshest = pickFresherSummary(
+            freshest = pickFresherRunSummary(freshest, existingPageItem);
+            freshest = pickFresherRunSummary(
               freshest,
               summaryCurrentRun ?? undefined,
             );
             const cachedRun = state.runsById[incoming.id];
             if (cachedRun) {
-              freshest = pickFresherSummary(
+              freshest = pickFresherRunSummary(
                 freshest,
                 buildRunSummaryFromRun(cachedRun),
               );
             }
+            freshest = preserveLiveBrokerPending(freshest, summaryCurrentRun);
+            freshest = preserveLiveBrokerPending(freshest, existingPageItem);
             return freshest;
           });
 
@@ -1878,7 +1982,7 @@ export const useBotsStore = create<BotsState>((set, get) => {
             (summary) =>
               run.revision > summary.revision ||
               (run.revision === summary.revision &&
-                !isRunSummaryFresher(incomingSummary, summary)),
+                !isPersistedRunSummaryBehind(incomingSummary, summary)),
           );
         return {
           authoritativeSummaries,
@@ -1898,12 +2002,25 @@ export const useBotsStore = create<BotsState>((set, get) => {
           | undefined,
       ): Promise<BotRun | null> => {
         const epoch = storeEpoch;
-        const seq = (runDetailReqSeq.get(fetchRunId) ?? 0) + 1;
-        runDetailReqSeq.set(fetchRunId, seq);
         const isBackground = Boolean(fetchOptions?.background);
+        const reprobeDepth = fetchOptions?.staleReprobeDepth ?? 0;
         const targetFingerprint =
           fetchOptions?.targetFingerprint ??
           selectRunSummaryFingerprint(get(), fetchRunId);
+
+        if (isBackground && reprobeDepth === 0) {
+          const existingInflight = inflightRunDetails.get(fetchRunId);
+          if (
+            existingInflight &&
+            existingInflight.targetFingerprint === targetFingerprint &&
+            backgroundRunDetailPromises.has(existingInflight.promise)
+          ) {
+            return existingInflight.promise;
+          }
+        }
+
+        const seq = (runDetailReqSeq.get(fetchRunId) ?? 0) + 1;
+        runDetailReqSeq.set(fetchRunId, seq);
         if (!isBackground) {
           inflightSyncDetails.delete(fetchRunId);
         }
@@ -1929,6 +2046,14 @@ export const useBotsStore = create<BotsState>((set, get) => {
             nextExhausted = rest;
             nextExhaustedFp = restFp;
           }
+          let nextStaleRejectedFp = state.runDetailStaleRejectedFingerprintById;
+          if (nextStaleRejectedFp[fetchRunId] !== undefined) {
+            const {
+              [fetchRunId]: _clearedStaleRejected,
+              ...restStaleRejected
+            } = nextStaleRejectedFp;
+            nextStaleRejectedFp = restStaleRejected;
+          }
           return {
             runLoadingById: { ...state.runLoadingById, [fetchRunId]: true },
             runLoadingTargetFingerprintById: {
@@ -1938,6 +2063,7 @@ export const useBotsStore = create<BotsState>((set, get) => {
             runErrorById: { ...state.runErrorById, [fetchRunId]: null },
             runDetailRetryExhaustedById: nextExhausted,
             runDetailExhaustedFingerprintById: nextExhaustedFp,
+            runDetailStaleRejectedFingerprintById: nextStaleRejectedFp,
             manualDetailRefreshSeq: state.manualDetailRefreshSeq + 1,
             manualDetailRefreshRunId: fetchRunId,
           };
@@ -1950,11 +2076,8 @@ export const useBotsStore = create<BotsState>((set, get) => {
             if (epoch !== storeEpoch) {
               return null;
             }
-            const {
-              authoritativeSummaries,
-              fresherThanCache,
-              satisfiesSummary,
-            } = evaluateIncomingRunDetail(get(), fetchRunId, run);
+            const { fresherThanCache, satisfiesSummary } =
+              evaluateIncomingRunDetail(get(), fetchRunId, run);
 
             if (runDetailReqSeq.get(fetchRunId) !== seq) {
               // Monotonic snapshot convergence: if a superseded fetch already
@@ -1976,13 +2099,42 @@ export const useBotsStore = create<BotsState>((set, get) => {
             if (!satisfiesSummary) {
               // Active (un-superseded) response lags behind a fresher known
               // summary across `summaries[].currentRun` or `runsPagesByBot`.
-              // Never regress `runsById` / `summaries`; clean up this request's
-              // loading/in-flight state and trigger at most one bounded
-              // background backfill to converge onto the latest version.
+              // Never regress `runsById` / `summaries`. Trigger at most one
+              // immediate inline backfill when not already rejected for this
+              // authoritative fingerprint (without flashing loading=false); once
+              // exhausted, record the stale-rejected fingerprint so mounted UI
+              // effects hand off cleanly to bounded backoff or manual retry.
+              const stateAtReject = get();
+              const rejectedFp = selectAuthoritativeRunFingerprint(
+                stateAtReject,
+                fetchRunId,
+              );
+              const shouldReprobe =
+                reprobeDepth < 1 &&
+                epoch === storeEpoch &&
+                runDetailReqSeq.get(fetchRunId) === seq &&
+                stateAtReject.runDetailStaleRejectedFingerprintById[
+                  fetchRunId
+                ] !== rejectedFp;
+
               if (inflightRunDetails.get(fetchRunId)?.seq === seq) {
                 inflightRunDetails.delete(fetchRunId);
               }
               inflightSyncDetails.delete(fetchRunId);
+
+              if (shouldReprobe) {
+                const reprobeTargetFp = selectRunSummaryFingerprint(
+                  stateAtReject,
+                  fetchRunId,
+                );
+                void runFetch(fetchRunId, {
+                  background: true,
+                  targetFingerprint: reprobeTargetFp,
+                  staleReprobeDepth: reprobeDepth + 1,
+                }).catch(() => undefined);
+                return null;
+              }
+
               set((state) => {
                 const { [fetchRunId]: _clearedLoadingFp, ...restLoadingFp } =
                   state.runLoadingTargetFingerprintById;
@@ -1992,23 +2144,12 @@ export const useBotsStore = create<BotsState>((set, get) => {
                     [fetchRunId]: false,
                   },
                   runLoadingTargetFingerprintById: restLoadingFp,
+                  runDetailStaleRejectedFingerprintById: {
+                    ...state.runDetailStaleRejectedFingerprintById,
+                    [fetchRunId]: rejectedFp,
+                  },
                 };
               });
-              const reprobeDepth = fetchOptions?.staleReprobeDepth ?? 0;
-              if (
-                reprobeDepth < 1 &&
-                epoch === storeEpoch &&
-                runDetailReqSeq.get(fetchRunId) === seq
-              ) {
-                const reprobeFp = authoritativeSummaries[0]
-                  ? computeRunSummaryFingerprint(authoritativeSummaries[0])
-                  : selectRunSummaryFingerprint(get(), fetchRunId);
-                void runFetch(fetchRunId, {
-                  background: true,
-                  targetFingerprint: reprobeFp,
-                  staleReprobeDepth: reprobeDepth + 1,
-                }).catch(() => undefined);
-              }
               return null;
             }
 
@@ -2030,6 +2171,15 @@ export const useBotsStore = create<BotsState>((set, get) => {
                   nextExhausted = rest;
                   nextExhaustedFp = restFp;
                 }
+                let nextStaleRejectedFp =
+                  state.runDetailStaleRejectedFingerprintById;
+                if (nextStaleRejectedFp[fetchRunId] !== undefined) {
+                  const {
+                    [fetchRunId]: _clearedStaleRejected,
+                    ...restStaleRejected
+                  } = nextStaleRejectedFp;
+                  nextStaleRejectedFp = restStaleRejected;
+                }
                 const { [fetchRunId]: _clearedLoadingFp, ...restLoadingFp } =
                   state.runLoadingTargetFingerprintById;
                 return {
@@ -2041,6 +2191,7 @@ export const useBotsStore = create<BotsState>((set, get) => {
                   runErrorById: { ...state.runErrorById, [fetchRunId]: null },
                   runDetailRetryExhaustedById: nextExhausted,
                   runDetailExhaustedFingerprintById: nextExhaustedFp,
+                  runDetailStaleRejectedFingerprintById: nextStaleRejectedFp,
                 };
               });
             }
@@ -2075,6 +2226,9 @@ export const useBotsStore = create<BotsState>((set, get) => {
           }
         })();
 
+        if (isBackground) {
+          backgroundRunDetailPromises.add(promise);
+        }
         if (
           !settled &&
           epoch === storeEpoch &&
@@ -3343,6 +3497,46 @@ export function selectRunSummaryFingerprint(
     }
   }
   return EXITED_RUN_SUMMARY_FINGERPRINT;
+}
+
+/**
+ * Returns the freshest known summary fingerprint for a Run ID across BOTH
+ * `summaries[].currentRun` and `runsPagesByBot[*].items`, or `"exited"` if
+ * neither source contains the Run.
+ */
+export function selectAuthoritativeRunFingerprint(
+  state: BotsState,
+  runId: BotRunId,
+): string {
+  let freshest: BotRunSummary | undefined;
+  for (const summary of state.summaries) {
+    const cur = summary.currentRun;
+    if (cur && cur.id === runId) {
+      freshest = freshest ? pickFresherRunSummary(freshest, cur) : cur;
+    }
+  }
+  for (const page of Object.values(state.runsPagesByBot)) {
+    if (!page) continue;
+    for (const item of page.items) {
+      if (item.id === runId) {
+        freshest = freshest ? pickFresherRunSummary(freshest, item) : item;
+      }
+    }
+  }
+  return computeRunSummaryFingerprint(freshest);
+}
+
+/**
+ * Pure boolean selector returning whether automatic detail hydration for a Run
+ * was already rejected as stale under its current authoritative summary fingerprint.
+ */
+export function selectIsRunDetailStaleRejected(
+  state: BotsState,
+  runId: BotRunId,
+): boolean {
+  const rejectedFp = state.runDetailStaleRejectedFingerprintById[runId];
+  if (!rejectedFp) return false;
+  return rejectedFp === selectAuthoritativeRunFingerprint(state, runId);
 }
 
 function isRunDetailExhaustedForCurrentSummary(

@@ -28,6 +28,7 @@ import { formatDateTime, formatNumber, useI18n } from "../../i18n";
 import {
   isBotRunActiveStatus,
   selectIsRunDetailStale,
+  selectIsRunDetailStaleRejected,
   useBotsStore,
 } from "../../stores/bots";
 import { BotRunStatusBadge, BotVerificationBadge } from "./BotAvatarIcon";
@@ -136,17 +137,33 @@ export function BotRunsTab({
   const selectedRunRetryExhausted = effectiveRunId
     ? Boolean(runDetailRetryExhaustedById[effectiveRunId])
     : false;
+  const selectedRunStaleRejected = useBotsStore((state) =>
+    effectiveRunId
+      ? selectIsRunDetailStaleRejected(state, effectiveRunId)
+      : false,
+  );
   const showStaleDetailBanner =
     selectedRunError !== null ||
     (selectedRunIsStale && selectedRunRetryExhausted);
 
   useEffect(() => {
     if (
-      effectiveRunId &&
-      !selectedRun &&
-      !loadingDetail &&
-      !selectedRunError &&
-      !useBotsStore.getState().runDetailRetryExhaustedById[effectiveRunId]
+      !effectiveRunId ||
+      selectedRun ||
+      loadingDetail ||
+      selectedRunError ||
+      selectedRunRetryExhausted ||
+      selectedRunStaleRejected
+    ) {
+      return;
+    }
+    const storeState = useBotsStore.getState();
+    if (
+      !storeState.runsById[effectiveRunId] &&
+      !storeState.runLoadingById[effectiveRunId] &&
+      !storeState.runErrorById[effectiveRunId] &&
+      !storeState.runDetailRetryExhaustedById[effectiveRunId] &&
+      !selectIsRunDetailStaleRejected(storeState, effectiveRunId)
     ) {
       void loadRunDetail(effectiveRunId, { background: true }).catch(
         () => undefined,
@@ -157,6 +174,8 @@ export function BotRunsTab({
     selectedRun,
     loadingDetail,
     selectedRunError,
+    selectedRunRetryExhausted,
+    selectedRunStaleRejected,
     loadRunDetail,
   ]);
 
@@ -327,25 +346,32 @@ export function BotRunsTab({
                   ? t("bots.chat.detailLoadErrorBanner", {
                       error: formatBotActionError(selectedRunError, t),
                     })
-                  : t("bots.runs.empty")
+                  : selectedRunStaleRejected || selectedRunRetryExhausted
+                    ? t("bots.chat.staleDetailExhaustedBanner")
+                    : t("bots.runs.empty")
             }
           >
-            {selectedRunError && effectiveRunId ? (
-              <Button
-                type="button"
-                variant="default"
-                disabled={loadingDetail}
-                onClick={() =>
-                  void loadRunDetail(effectiveRunId).catch(() => undefined)
-                }
-              >
-                <RefreshCw
-                  size={12}
-                  className={loadingDetail ? "bots-spin-icon" : undefined}
-                  aria-hidden="true"
-                />
-                <span>{t("bots.chat.retryLoadDetail")}</span>
-              </Button>
+            {effectiveRunId &&
+            (selectedRunError ||
+              (!loadingDetail &&
+                (selectedRunStaleRejected || selectedRunRetryExhausted))) ? (
+              <div data-testid="bot-run-stale-detail-banner" role="alert">
+                <Button
+                  type="button"
+                  variant="default"
+                  disabled={loadingDetail}
+                  onClick={() =>
+                    void loadRunDetail(effectiveRunId).catch(() => undefined)
+                  }
+                >
+                  <RefreshCw
+                    size={12}
+                    className={loadingDetail ? "bots-spin-icon" : undefined}
+                    aria-hidden="true"
+                  />
+                  <span>{t("bots.chat.retryLoadDetail")}</span>
+                </Button>
+              </div>
             ) : (
               <p className="bots-empty-desc">{t("bots.runs.selectPrompt")}</p>
             )}

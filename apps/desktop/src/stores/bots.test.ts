@@ -15,11 +15,13 @@ import {
   parseBotError,
   selectActiveBotCount,
   selectActiveBotTaskIds,
+  selectAuthoritativeRunFingerprint,
   selectBotOnlyPendingActions,
   selectBotRuntimeSummary,
   selectEnabledBotCount,
   selectHasActiveBotRuns,
   selectIsRunDetailStale,
+  selectIsRunDetailStaleRejected,
   selectPendingActions,
   selectRetryableStaleRunDetailIds,
   selectRunSummaryFingerprint,
@@ -2184,6 +2186,396 @@ describe("useBotsStore", () => {
     } finally {
       gate.resolve();
       await new Promise((resolve) => setTimeout(resolve, 0));
+    }
+  });
+
+  test.each(["approval", "question"] as const)(
+    "WP-188 P2-29 (%s): active run with live broker enrichment hydrates in 1 call, preserves live pending metadata across summaries and runsPagesByBot, and keeps isCachedRunStale false",
+    async (kind) => {
+      const mock = createMockApi({
+        bots: {
+          seedDefault: false,
+          asyncTransitionDelayMs: null,
+          emitAsyncTaskEvents: false,
+        },
+      });
+      const bot = await mock.botSave(
+        makeBotInput({ name: `Live Broker ${kind} Bot` }),
+      );
+      useBotsStore.getState().setApi(mock);
+
+      const run = await mock.botRunStart({
+        botId: bot.id,
+        requestId: `req-wp188-${kind}`,
+        mode: "plan",
+        goal: `[mock:async-plan] [mock:silent-async] live ${kind}`,
+        expectedProfileRevision: bot.revision,
+        expectedMemoryRevision: bot.memoryRevision,
+      });
+      const step = run.steps[0];
+      expect(step?.status).toBe("running");
+      expect(step?.taskId).toBeTruthy();
+
+      const origList = mock.botList.bind(mock);
+      const origGet = mock.botRunGet.bind(mock);
+      vi.spyOn(mock, "botList").mockImplementation(async (include) => {
+        const summaries = await origList(include);
+        const target = summaries.find((s) => s.id === bot.id);
+        if (
+          target?.currentRun?.id === run.id &&
+          target.currentRun.revision === run.revision
+        ) {
+          target.pendingActions.push({
+            kind,
+            botId: bot.id,
+            runId: run.id,
+            stepId: step.id,
+            taskId: step.taskId,
+            turnId: step.turnId,
+            requestId: `req-live-${kind}`,
+            createdAt: run.updatedAt,
+          });
+          target.pendingCount += 1;
+          target.pendingKind = kind;
+          target.currentRun.pendingCount += 1;
+          target.currentRun.pendingKind = kind;
+        }
+        return summaries;
+      });
+
+      let getCalls = 0;
+      vi.spyOn(mock, "botRunGet").mockImplementation(async (key) => {
+        if (key === run.id) getCalls += 1;
+        return origGet(key);
+      });
+
+      await useBotsStore
+        .getState()
+        .refreshSummaries(undefined, { skipDetailSync: true });
+      await useBotsStore.getState().loadRuns(bot.id, true);
+
+      // loadRuns must preserve same-revision live broker overlay from summaries[].currentRun.
+      const pageBefore =
+        useBotsStore.getState().runsPagesByBot[bot.id]?.items[0];
+      expect(pageBefore?.pendingCount).toBe(1);
+      expect(pageBefore?.pendingKind).toBe(kind);
+
+      const loaded = await useBotsStore.getState().loadRunDetail(run.id);
+      await new Promise((resolve) => setTimeout(resolve, 0));
+
+      expect(getCalls).toBe(1);
+      expect(loaded?.status).toBe("planning");
+
+      const state = useBotsStore.getState();
+      const cached = state.runsById[run.id];
+      const summary = state.summaries.find((s) => s.id === bot.id);
+      const pageItem = state.runsPagesByBot[bot.id]?.items.find(
+        (item) => item.id === run.id,
+      );
+      expect(cached?.status).toBe("planning");
+      expect(summary?.pendingCount).toBe(1);
+      expect(summary?.pendingKind).toBe(kind);
+      expect(summary?.pendingActions).toHaveLength(1);
+      expect(summary?.currentRun?.pendingCount).toBe(1);
+      expect(summary?.currentRun?.pendingKind).toBe(kind);
+      expect(pageItem?.pendingCount).toBe(1);
+      expect(pageItem?.pendingKind).toBe(kind);
+      expect(
+        cached && summary?.currentRun
+          ? isCachedRunStale(cached, summary.currentRun)
+          : true,
+      ).toBe(false);
+      expect(selectIsRunDetailStale(state, run.id)).toBe(false);
+      expect(selectStaleRunDetailIds(state)).toEqual([]);
+
+      // Moving to a strictly newer revision / terminal status uses persisted counts normally.
+      await useBotsStore.getState().cancelRun(run.id);
+      const afterCancel = useBotsStore.getState();
+      const cancelledSummary = afterCancel.summaries.find(
+        (s) => s.id === bot.id,
+      )?.currentRun;
+      const cancelledPageItem = afterCancel.runsPagesByBot[bot.id]?.items.find(
+        (item) => item.id === run.id,
+      );
+      expect(cancelledSummary?.status).toBe("cancelled");
+      expect(cancelledSummary?.pendingCount).toBe(0);
+      expect(cancelledSummary?.pendingKind).toBeUndefined();
+      expect(cancelledPageItem?.status).toBe("cancelled");
+      expect(cancelledPageItem?.pendingCount).toBe(0);
+      expect(cancelledPageItem?.pendingKind).toBeUndefined();
+    },
+  );
+
+  test("WP-188 P2-29 guardrails: persisted version/updatedAt/status/exited drift and non-active pending drift remain strictly stale and rejected", async () => {
+    const mock = createMockApi({
+      bots: {
+        seedDefault: false,
+        asyncTransitionDelayMs: null,
+        emitAsyncTaskEvents: false,
+      },
+    });
+    const bot = await mock.botSave(makeBotInput({ name: "Guardrail Bot" }));
+    useBotsStore.getState().setApi(mock);
+
+    const activeRun = await useBotsStore
+      .getState()
+      .startRun(
+        bot.id,
+        "plan",
+        "[mock:async-plan] [mock:silent-async] active guardrail",
+      );
+    await new Promise((resolve) => setTimeout(resolve, 0));
+
+    const activeSummary = useBotsStore
+      .getState()
+      .summaries.find((s) => s.id === bot.id)?.currentRun;
+    expect(activeSummary).toBeDefined();
+    if (!activeSummary) throw new Error("expected activeSummary");
+
+    // Live-broker pending overlay alone on active run -> NOT stale.
+    expect(
+      isCachedRunStale(activeRun, {
+        ...activeSummary,
+        pendingCount: activeSummary.pendingCount + 1,
+        pendingKind: "approval",
+      }),
+    ).toBe(false);
+
+    // Persisted fields on active run -> STILL strictly stale.
+    expect(
+      isCachedRunStale(activeRun, {
+        ...activeSummary,
+        revision: activeSummary.revision + 1,
+      }),
+    ).toBe(true);
+    expect(
+      isCachedRunStale(activeRun, {
+        ...activeSummary,
+        updatedAt: activeSummary.updatedAt + 10,
+      }),
+    ).toBe(true);
+    expect(
+      isCachedRunStale(activeRun, {
+        ...activeSummary,
+        status: "awaitingPlan",
+      }),
+    ).toBe(true);
+    expect(
+      isCachedRunStale(activeRun, {
+        ...activeSummary,
+        stepCount: activeSummary.stepCount + 1,
+      }),
+    ).toBe(true);
+    expect(
+      isCachedRunStale(activeRun, {
+        ...activeSummary,
+        completedStepCount: activeSummary.completedStepCount + 1,
+      }),
+    ).toBe(true);
+    expect(
+      isCachedRunStale(activeRun, {
+        ...activeSummary,
+        taskIds: [...activeSummary.taskIds, "task-extra"],
+      }),
+    ).toBe(true);
+    expect(
+      isCachedRunStale(activeRun, {
+        ...activeSummary,
+        activeTaskIds: [...activeSummary.activeTaskIds, "task-extra"],
+      }),
+    ).toBe(true);
+
+    // Non-active (review) run -> pendingCount & pendingKind drift STILL strictly stale.
+    const botReview = await mock.botSave(
+      makeBotInput({ name: "Review Pending Drift Bot" }),
+    );
+    const reviewRun = await useBotsStore
+      .getState()
+      .startRun(botReview.id, "answer", "Sync review run");
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(reviewRun.status).toBe("review");
+    const reviewSummary = useBotsStore
+      .getState()
+      .summaries.find((s) => s.id === botReview.id)?.currentRun;
+    expect(reviewSummary).toBeDefined();
+    if (!reviewSummary) throw new Error("expected reviewSummary");
+    expect(
+      isCachedRunStale(reviewRun, {
+        ...reviewSummary,
+        pendingCount: reviewSummary.pendingCount + 1,
+      }),
+    ).toBe(true);
+    expect(
+      isCachedRunStale(reviewRun, {
+        ...reviewSummary,
+        pendingKind: "approval",
+      }),
+    ).toBe(true);
+  });
+
+  test("WP-188 P1-05 store guards: deduplicates concurrent same-fingerprint background fetches, tracks authoritative stale-rejected fingerprint across sources, avoids reprobe loops on backoff ticks, and unblocks on version advance or manual retry", async () => {
+    const mock = createMockApi({
+      bots: {
+        seedDefault: false,
+        asyncTransitionDelayMs: null,
+        emitAsyncTaskEvents: false,
+      },
+    });
+    const bot = await mock.botSave(
+      makeBotInput({ name: "Stale Rejected Guard Bot" }),
+    );
+    useBotsStore.getState().setApi(mock);
+
+    const run = await mock.botRunStart({
+      botId: bot.id,
+      requestId: "req-wp188-stale",
+      mode: "plan",
+      goal: "[mock:async-plan] [mock:silent-async] stale guard",
+      expectedProfileRevision: bot.revision,
+      expectedMemoryRevision: bot.memoryRevision,
+    });
+    const runId = run.id;
+    const staleSnapshot = structuredClone(run);
+
+    // Cancel on backend so authoritative summary is cancelled rev 2 while runsById is empty.
+    await mock.botRunCancel(runId);
+    await useBotsStore
+      .getState()
+      .refreshSummaries(undefined, { skipDetailSync: true });
+    expect(useBotsStore.getState().runsById[runId]).toBeUndefined();
+    const cancelledSummary = useBotsStore
+      .getState()
+      .summaries.find((s) => s.id === bot.id)?.currentRun;
+    expect(cancelledSummary?.status).toBe("cancelled");
+    expect(cancelledSummary).toBeDefined();
+    if (!cancelledSummary) throw new Error("expected cancelledSummary");
+    const cancelledFp = computeRunSummaryFingerprint(cancelledSummary);
+
+    // Part 1: Concurrent same-fingerprint background calls deduplicate to 1 fetch.
+    const gate = createDeferred<void>();
+    const origGet = mock.botRunGet.bind(mock);
+    let getCalls = 0;
+    let serveStale = true;
+    vi.spyOn(mock, "botRunGet").mockImplementation(async (key) => {
+      if (key !== runId) return origGet(key);
+      getCalls += 1;
+      if (getCalls === 1) {
+        await gate.promise;
+      }
+      return serveStale ? structuredClone(staleSnapshot) : origGet(key);
+    });
+
+    const loadingTransitions: boolean[] = [];
+    const unsubscribe = useBotsStore.subscribe((state, prev) => {
+      if (state.runLoadingById[runId] !== prev.runLoadingById[runId]) {
+        loadingTransitions.push(Boolean(state.runLoadingById[runId]));
+      }
+    });
+
+    try {
+      const bg1 = useBotsStore
+        .getState()
+        .loadRunDetail(runId, { background: true });
+      const bg2 = useBotsStore
+        .getState()
+        .loadRunDetail(runId, { background: true });
+      expect(bg2).toBe(bg1);
+      expect(getCalls).toBe(1);
+
+      // Release Call 1 -> stale -> triggers 1 inline reprobe without flashing loading=false ->
+      // Call 2 also stale -> clears loading and sets runDetailStaleRejectedFingerprintById.
+      gate.resolve();
+      expect(await bg1).toBeNull();
+      await new Promise((resolve) => setTimeout(resolve, 0));
+
+      expect(getCalls).toBe(2);
+      expect(loadingTransitions).toEqual([true, false]);
+      const stateAfterReject = useBotsStore.getState();
+      expect(stateAfterReject.runsById[runId]).toBeUndefined();
+      expect(stateAfterReject.runLoadingById[runId]).toBe(false);
+      expect(stateAfterReject.runErrorById[runId] ?? null).toBeNull();
+      expect(
+        stateAfterReject.runDetailStaleRejectedFingerprintById[runId],
+      ).toBe(cancelledFp);
+      expect(selectAuthoritativeRunFingerprint(stateAfterReject, runId)).toBe(
+        cancelledFp,
+      );
+      expect(selectIsRunDetailStaleRejected(stateAfterReject, runId)).toBe(
+        true,
+      );
+
+      // Part 2: Subsequent background backoff tick makes ONLY 1 fetch (no extra inline reprobe).
+      await useBotsStore.getState().loadRunDetail(runId, { background: true });
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      expect(getCalls).toBe(3);
+      expect(
+        selectIsRunDetailStaleRejected(useBotsStore.getState(), runId),
+      ).toBe(true);
+
+      // Part 3: Advancing runsPagesByBot to a fresher version unblocks selectIsRunDetailStaleRejected
+      // even if summaries[].currentRun has not changed yet.
+      const fresherPageItem = {
+        ...cancelledSummary,
+        revision: cancelledSummary.revision + 1,
+        updatedAt: cancelledSummary.updatedAt + 500,
+      };
+      useBotsStore.setState((state) => ({
+        runsPagesByBot: {
+          ...state.runsPagesByBot,
+          [bot.id]: {
+            items: [fresherPageItem],
+            nextCursor: null,
+            hasMore: false,
+            loading: false,
+            error: null,
+          },
+        },
+      }));
+      expect(
+        selectAuthoritativeRunFingerprint(useBotsStore.getState(), runId),
+      ).toBe(computeRunSummaryFingerprint(fresherPageItem));
+      expect(
+        selectIsRunDetailStaleRejected(useBotsStore.getState(), runId),
+      ).toBe(false);
+
+      // Restore page back to cancelled rev 2 so stale-rejected applies again,
+      // then verify manual retry clears stale-rejected state and recovers cleanly.
+      useBotsStore.setState((state) => ({
+        runsPagesByBot: {
+          ...state.runsPagesByBot,
+          [bot.id]: undefined,
+        },
+      }));
+      expect(
+        selectIsRunDetailStaleRejected(useBotsStore.getState(), runId),
+      ).toBe(true);
+
+      serveStale = false;
+      const recovered = await useBotsStore.getState().loadRunDetail(runId);
+      expect(recovered?.status).toBe("cancelled");
+      const finalState = useBotsStore.getState();
+      expect(finalState.runsById[runId]?.status).toBe("cancelled");
+      expect(
+        finalState.runDetailStaleRejectedFingerprintById[runId],
+      ).toBeUndefined();
+      expect(selectIsRunDetailStaleRejected(finalState, runId)).toBe(false);
+
+      // Unknown run returns EXITED_RUN_SUMMARY_FINGERPRINT.
+      expect(
+        selectAuthoritativeRunFingerprint(finalState, "run-nonexistent"),
+      ).toBe(EXITED_RUN_SUMMARY_FINGERPRINT);
+
+      // reset() clears runDetailStaleRejectedFingerprintById.
+      useBotsStore.setState({
+        runDetailStaleRejectedFingerprintById: { [runId]: cancelledFp },
+      });
+      useBotsStore.getState().reset();
+      expect(
+        useBotsStore.getState().runDetailStaleRejectedFingerprintById,
+      ).toEqual({});
+    } finally {
+      unsubscribe();
+      gate.resolve();
     }
   });
 });

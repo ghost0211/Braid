@@ -37,6 +37,7 @@ import {
   isBotRunActiveStatus,
   parseBotError,
   selectHasActiveBotRuns,
+  selectIsRunDetailStaleRejected,
   useBotsStore,
 } from "../../stores/bots";
 import { BotAvatarIcon, BotRunStatusBadge } from "./BotAvatarIcon";
@@ -183,7 +184,9 @@ export function BotsView({
     if (
       state.runsById[effectiveRunId] ||
       state.runLoadingById[effectiveRunId] ||
-      state.runDetailRetryExhaustedById[effectiveRunId]
+      state.runErrorById[effectiveRunId] ||
+      state.runDetailRetryExhaustedById[effectiveRunId] ||
+      selectIsRunDetailStaleRejected(state, effectiveRunId)
     ) {
       return;
     }
