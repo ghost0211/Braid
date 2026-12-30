@@ -2765,16 +2765,49 @@ export const useBotsStore = create<BotsState>((set, get) => {
         return memory;
       } catch (error) {
         if (epoch === storeEpoch && memoryReqSeq.get(botId) === seq) {
-          set((state) => ({
-            memoryLoadingByBot: {
-              ...state.memoryLoadingByBot,
-              [botId]: false,
-            },
-            memoryErrorByBot: {
-              ...state.memoryErrorByBot,
-              [botId]: parseBotError(error),
-            },
-          }));
+          set((state) => {
+            const shouldInvalidateConflictPreview = Boolean(
+              state.memoryConflictByBot[botId] ||
+                state.memoryConflictServerLoadedByBot[botId] ||
+                inflightMemoryReverifications.has(botId),
+            );
+            if (shouldInvalidateConflictPreview) {
+              // Advance the unified memory clock past any earlier in-flight
+              // re-verification or follow-up confirmation so stale metadata
+              // cannot re-unlock an outdated conflict preview after reload fails.
+              recordMemoryRevApplied(botId, ++memoryRevClock);
+              const activeReverify = inflightMemoryReverifications.get(botId);
+              if (activeReverify) {
+                activeReverify.taintedByNewDisagreement = true;
+              }
+            }
+            return {
+              memoryLoadingByBot: {
+                ...state.memoryLoadingByBot,
+                [botId]: false,
+              },
+              memoryErrorByBot: {
+                ...state.memoryErrorByBot,
+                [botId]: parseBotError(error),
+              },
+              ...(shouldInvalidateConflictPreview
+                ? {
+                    memoryConflictServerLoadedByBot: {
+                      ...state.memoryConflictServerLoadedByBot,
+                      [botId]: false,
+                    },
+                    ...(state.memoryByBot[botId]
+                      ? {
+                          memoryStaleByBot: {
+                            ...state.memoryStaleByBot,
+                            [botId]: true,
+                          },
+                        }
+                      : {}),
+                  }
+                : {}),
+            };
+          });
         }
         throw error;
       }
