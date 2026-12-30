@@ -5171,4 +5171,356 @@ describe("WP-157 BotsView workspace, workflows, edge states, i18n, and accessibi
       screen.getByRole("button", { name: "采用最新版本替换草稿" }),
     ).toBeTruthy();
   });
+
+  test.each(["list", "profile", "listFresh", "profileFresh"] as const)(
+    "WP-182 P2-23: overlapping metadata landing V2 blocks stale V1 loadMemory and allows fresh V2 recovery (%s)",
+    async (mode) => {
+      let clock = 1_800_000_000_000;
+      const mock = createMockApi({
+        bots: { now: () => (clock += 1_000), seedDefault: false },
+      });
+      const workspaces = await mock.workspaceList();
+      const providers = await mock.providerList();
+      const bot = await mock.botSave({
+        id: null,
+        expectedRevision: null,
+        name: `Concurrent Read Guard Bot (${mode})`,
+        avatar: "bot",
+        purpose:
+          "Prevent overlapping earlier metadata landing V2 from being rolled back by stale V1 loadMemory",
+        rules: "",
+        workspaceId: "ws-braid",
+        coordinator: { key: "coordinator", provider: "agy" },
+        workers: [],
+        limits: {
+          maxWorkers: 2,
+          maxParallel: 1,
+          timeoutMinutes: 15,
+          dailySteps: 50,
+          dailyTokens: null,
+        },
+        enabled: true,
+        archived: false,
+      });
+
+      const v1 = await mock.botMemorySave({
+        botId: bot.id,
+        expectedRevision: bot.memoryRevision,
+        markdown: "initial memory v1",
+      });
+
+      useBotsStore.getState().setApi(mock);
+
+      render(
+        <MountedBotsWorkspace
+          initialBotId={bot.id}
+          workspaces={workspaces}
+          providers={providers}
+          onOpenTask={() => undefined}
+        />,
+      );
+
+      await screen.findByRole("heading", {
+        level: 1,
+        name: `Concurrent Read Guard Bot (${mode})`,
+      });
+
+      const memoryTab = screen.getByRole("tab", { name: "记忆" });
+      fireEvent.mouseDown(memoryTab);
+      fireEvent.click(memoryTab);
+      const memEditor = (await screen.findByLabelText(
+        "Markdown 记忆正文",
+      )) as HTMLTextAreaElement;
+      await waitFor(() => {
+        expect(memEditor.value).toBe("initial memory v1");
+      });
+
+      const store = useBotsStore.getState;
+      const id = bot.id;
+      fireEvent.change(memEditor, { target: { value: "my unsaved draft" } });
+
+      const origMemGet = mock.botMemoryGet.bind(mock);
+      const origProfileGet = mock.botGet.bind(mock);
+      const origList = mock.botList.bind(mock);
+      let releaseMeta!: () => void;
+      let releaseRead!: () => void;
+      const metaGate = new Promise<void>((resolve) => {
+        releaseMeta = resolve;
+      });
+      const readGate = new Promise<void>((resolve) => {
+        releaseRead = resolve;
+      });
+
+      let delayedMeta!: Promise<unknown>;
+      if (mode.startsWith("list")) {
+        vi.spyOn(mock, "botList").mockImplementationOnce(async (include) => {
+          await metaGate;
+          return origList(include);
+        });
+        act(() => {
+          delayedMeta = store().refreshSummaries();
+        });
+      } else {
+        vi.spyOn(mock, "botGet").mockImplementationOnce(async (key) => {
+          await metaGate;
+          return origProfileGet(key);
+        });
+        act(() => {
+          delayedMeta = store().loadBotDetail(id);
+        });
+      }
+
+      const isFreshRead = mode.endsWith("Fresh");
+      let capturedMarkdown = "";
+      vi.spyOn(mock, "botMemoryGet").mockImplementationOnce(async (key) => {
+        if (isFreshRead) {
+          await readGate;
+        }
+        const snapshot = await origMemGet(key);
+        capturedMarkdown = snapshot.markdown;
+        if (!isFreshRead) {
+          await readGate;
+        }
+        return snapshot;
+      });
+
+      await act(async () => {
+        fireEvent.click(screen.getByRole("button", { name: "重新加载" }));
+      });
+      if (!isFreshRead) {
+        expect(capturedMarkdown).toBe(v1.markdown);
+      }
+
+      const v2 = await mock.botMemorySave({
+        botId: id,
+        expectedRevision: v1.revision,
+        markdown: "external V2",
+      });
+
+      await act(async () => {
+        releaseMeta();
+        await delayedMeta;
+      });
+      expect(
+        store().summaries.find((item) => item.id === id)?.memoryRevision,
+      ).toBe(v2.revision);
+      expect(store().profilesById[id]?.memoryRevision).toBe(v2.revision);
+      expect(store().memoryStaleByBot[id]).toBe(true);
+      expect(store().memoryConflictByBot[id]).toBe(true);
+      expect(store().memoryConflictServerLoadedByBot[id]).toBe(false);
+
+      await act(async () => {
+        releaseRead();
+      });
+      await waitFor(() => {
+        expect(store().memoryLoadingByBot[id]).toBe(false);
+      });
+
+      expect(memEditor.value).toBe("my unsaved draft");
+      expect(
+        store().summaries.find((item) => item.id === id)?.memoryRevision,
+      ).toBe(v2.revision);
+      expect(store().profilesById[id]?.memoryRevision).toBe(v2.revision);
+
+      if (isFreshRead) {
+        expect(capturedMarkdown).toBe(v2.markdown);
+        expect(store().memoryByBot[id]?.revision).toBe(v2.revision);
+        expect(store().memoryStaleByBot[id]).toBe(false);
+        expect(store().memoryConflictByBot[id]).toBe(true);
+        expect(store().memoryConflictServerLoadedByBot[id]).toBe(true);
+        const adoptBtn = screen.getByRole("button", {
+          name: "采用最新版本替换草稿",
+        });
+        fireEvent.click(adoptBtn);
+        expect(memEditor.value).toBe(v2.markdown);
+        expect(store().memoryConflictByBot[id]).toBe(false);
+      } else {
+        expect(store().memoryByBot[id]?.revision).toBe(v1.revision);
+        expect(store().memoryStaleByBot[id]).toBe(true);
+        expect(store().memoryConflictByBot[id]).toBe(true);
+        expect(store().memoryConflictServerLoadedByBot[id]).toBe(false);
+        expect(
+          screen.queryByRole("button", { name: "采用最新版本替换草稿" }),
+        ).toBeNull();
+        expect(
+          screen.queryByRole("button", { name: "保留当前草稿并覆盖保存" }),
+        ).toBeNull();
+
+        // Subsequent fresh Reload confirms V2 from disk and unlocks Adopt/Overwrite.
+        fireEvent.click(
+          screen.getByRole("button", { name: "加载最新版本（保留当前草稿）" }),
+        );
+        await waitFor(() => {
+          expect(store().memoryLoadingByBot[id]).toBe(false);
+          expect(store().memoryByBot[id]?.revision).toBe(v2.revision);
+        });
+        expect(memEditor.value).toBe("my unsaved draft");
+        expect(store().memoryStaleByBot[id]).toBe(false);
+        expect(store().memoryConflictByBot[id]).toBe(true);
+        expect(store().memoryConflictServerLoadedByBot[id]).toBe(true);
+        expect(
+          store().summaries.find((item) => item.id === id)?.memoryRevision,
+        ).toBe(v2.revision);
+        fireEvent.click(
+          screen.getByRole("button", { name: "采用最新版本替换草稿" }),
+        );
+        expect(memEditor.value).toBe(v2.markdown);
+        expect(store().memoryConflictByBot[id]).toBe(false);
+      }
+    },
+  );
+
+  test("WP-182 P2-23 control: concurrent unchanged V1 botList does not block V2 Reload and subsequent external undo V2 -> V1 still succeeds", async () => {
+    let clock = 1_800_000_000_000;
+    const mock = createMockApi({
+      bots: { now: () => (clock += 1_000), seedDefault: false },
+    });
+    const workspaces = await mock.workspaceList();
+    const providers = await mock.providerList();
+    const bot = await mock.botSave({
+      id: null,
+      expectedRevision: null,
+      name: "Unchanged Metadata Control Bot",
+      avatar: "bot",
+      purpose:
+        "Ensure unchanged concurrent V1 botList does not discard fresh V2 loadMemory",
+      rules: "",
+      workspaceId: "ws-braid",
+      coordinator: { key: "coordinator", provider: "agy" },
+      workers: [],
+      limits: {
+        maxWorkers: 2,
+        maxParallel: 1,
+        timeoutMinutes: 15,
+        dailySteps: 50,
+        dailyTokens: null,
+      },
+      enabled: true,
+      archived: false,
+    });
+
+    const v1 = await mock.botMemorySave({
+      botId: bot.id,
+      expectedRevision: bot.memoryRevision,
+      markdown: "initial memory v1",
+    });
+
+    useBotsStore.getState().setApi(mock);
+
+    render(
+      <MountedBotsWorkspace
+        initialBotId={bot.id}
+        workspaces={workspaces}
+        providers={providers}
+        onOpenTask={() => undefined}
+      />,
+    );
+
+    await screen.findByRole("heading", {
+      level: 1,
+      name: "Unchanged Metadata Control Bot",
+    });
+
+    const memoryTab = screen.getByRole("tab", { name: "记忆" });
+    fireEvent.mouseDown(memoryTab);
+    fireEvent.click(memoryTab);
+    const memEditor = (await screen.findByLabelText(
+      "Markdown 记忆正文",
+    )) as HTMLTextAreaElement;
+    await waitFor(() => {
+      expect(memEditor.value).toBe("initial memory v1");
+    });
+
+    const store = useBotsStore.getState;
+    const id = bot.id;
+    fireEvent.change(memEditor, { target: { value: "my unsaved draft" } });
+
+    const origList = mock.botList.bind(mock);
+    const origMemGet = mock.botMemoryGet.bind(mock);
+    let releaseUnchangedList!: () => void;
+    let releaseV2Read!: () => void;
+    const listGate = new Promise<void>((resolve) => {
+      releaseUnchangedList = resolve;
+    });
+    const v2ReadGate = new Promise<void>((resolve) => {
+      releaseV2Read = resolve;
+    });
+
+    vi.spyOn(mock, "botList").mockImplementationOnce(async (include) => {
+      const snapshot = await origList(include);
+      await listGate;
+      return snapshot;
+    });
+    let delayedList!: Promise<unknown>;
+    act(() => {
+      delayedList = store().refreshSummaries();
+    });
+    await act(async () => {
+      await Promise.resolve();
+    });
+
+    const v2 = await mock.botMemorySave({
+      botId: id,
+      expectedRevision: v1.revision,
+      markdown: "external V2",
+    });
+
+    vi.spyOn(mock, "botMemoryGet").mockImplementationOnce(async (key) => {
+      const snapshot = await origMemGet(key);
+      await v2ReadGate;
+      return snapshot;
+    });
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "重新加载" }));
+    });
+
+    // Unchanged V1 botList finishes first while V2 loadMemory is in flight.
+    await act(async () => {
+      releaseUnchangedList();
+      await delayedList;
+    });
+    expect(
+      store().summaries.find((item) => item.id === id)?.memoryRevision,
+    ).toBe(v1.revision);
+
+    // V2 loadMemory resolves: summary did not change (still V1) and memStartedAt >= lastApplied -> V2 accepted.
+    await act(async () => {
+      releaseV2Read();
+    });
+    await waitFor(() => {
+      expect(store().memoryLoadingByBot[id]).toBe(false);
+    });
+
+    expect(memEditor.value).toBe("my unsaved draft");
+    expect(store().memoryByBot[id]?.revision).toBe(v2.revision);
+    expect(
+      store().summaries.find((item) => item.id === id)?.memoryRevision,
+    ).toBe(v2.revision);
+    expect(store().profilesById[id]?.memoryRevision).toBe(v2.revision);
+    expect(store().memoryStaleByBot[id]).toBe(false);
+    expect(store().memoryConflictByBot[id]).toBe(true);
+    expect(store().memoryConflictServerLoadedByBot[id]).toBe(true);
+    expect(
+      screen.getByRole("button", { name: "采用最新版本替换草稿" }),
+    ).toBeTruthy();
+
+    // Subsequent external undo V2 -> V1 without concurrent metadata change is still accepted cleanly.
+    const revertedV1 = await mock.botMemorySave({
+      botId: id,
+      expectedRevision: v2.revision,
+      markdown: "initial memory v1",
+    });
+    expect(revertedV1.revision).toBe(v1.revision);
+    fireEvent.click(screen.getByRole("button", { name: "重新加载" }));
+    await waitFor(() => {
+      expect(store().memoryLoadingByBot[id]).toBe(false);
+      expect(store().memoryByBot[id]?.revision).toBe(v1.revision);
+    });
+    expect(
+      store().summaries.find((item) => item.id === id)?.memoryRevision,
+    ).toBe(v1.revision);
+    expect(store().memoryStaleByBot[id]).toBe(false);
+    expect(store().memoryConflictServerLoadedByBot[id]).toBe(true);
+    expect(memEditor.value).toBe("my unsaved draft");
+  });
 });

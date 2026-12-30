@@ -1728,6 +1728,12 @@ export const useBotsStore = create<BotsState>((set, get) => {
       const seq = (memoryReqSeq.get(botId) ?? 0) + 1;
       memoryReqSeq.set(botId, seq);
       const memStartedAt = ++memoryRevClock;
+      const stateAtStart = get();
+      const revAtStart =
+        stateAtStart.summaries.find((item) => item.id === botId)
+          ?.memoryRevision ??
+        stateAtStart.profilesById[botId]?.memoryRevision ??
+        stateAtStart.memoryByBot[botId]?.revision;
 
       set((state) => ({
         memoryLoadingByBot: { ...state.memoryLoadingByBot, [botId]: true },
@@ -1748,16 +1754,19 @@ export const useBotsStore = create<BotsState>((set, get) => {
           const currentSummaryRev =
             state.summaries.find((item) => item.id === botId)?.memoryRevision ??
             state.profilesById[botId]?.memoryRevision;
+          const summaryChangedDuringLoad =
+            currentSummaryRev !== undefined && currentSummaryRev !== revAtStart;
           const isStaleBehindSummary =
-            memStartedAt < lastApplied &&
             currentSummaryRev !== undefined &&
-            memory.revision !== currentSummaryRev;
+            memory.revision !== currentSummaryRev &&
+            (memStartedAt < lastApplied || summaryChangedDuringLoad);
 
           if (isStaleBehindSummary) {
-            // A causally newer metadata observation (botList/botGet) landed a
-            // different revision while this read was in flight. Do not roll
-            // summaries/profile backward, do not consume pending excerpts, and
-            // keep Adopt/Overwrite locked until a fresh load confirms disk.
+            // A causally newer or overlapping metadata observation
+            // (botList/botGet) landed a different revision while this read was
+            // in flight. Do not roll summaries/profile backward, do not consume
+            // pending excerpts, and keep Adopt/Overwrite locked until a fresh
+            // load confirms disk.
             discardedStale = true;
             const existingDraft = state.memoryDraftByBot[botId];
             const hasUnsavedDraft =
