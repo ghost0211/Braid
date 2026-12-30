@@ -2475,21 +2475,69 @@ export const useBotsStore = create<BotsState>((set, get) => {
             inflightStopAll = null;
           }
           set({ lastStopReport: report, stoppingAll: false });
-          bumpMutationAndRefreshSummaries();
-          // Dispatch affected detail refreshes independently so a hung botRunGet
-          // never keeps stoppingAll locked or blocks subsequent stopAll() calls.
-          const affectedIds = new Set<BotRunId>(
-            report.items.map((item) => item.runId),
+          // Unify post-stop summary & detail synchronization so affected runs
+          // are fetched once under their authoritative post-stop fingerprints,
+          // unrelated selected runs are never force-refreshed, and hung detail
+          // requests never hold stoppingAll or block subsequent stopAll() calls.
+          const affectedIds = [
+            ...new Set<BotRunId>(report.items.map((item) => item.runId)),
+          ];
+          const reqSeqAtStop = new Map<BotRunId, number>(
+            affectedIds.map((id) => [id, runDetailReqSeq.get(id) ?? 0]),
           );
-          const selected = get().selectedRunId;
-          if (selected && get().runsById[selected]) {
-            affectedIds.add(selected);
-          }
-          for (const id of affectedIds) {
-            void get()
-              .loadRunDetail(id, { background: true })
-              .catch(() => undefined);
-          }
+          mutationGeneration += 1;
+          const summariesPromise = fetchSummariesInternal(
+            get().includeArchived,
+            false,
+            false,
+          );
+          const expectedSummariesSeq = summariesReqSeq;
+          void summariesPromise
+            .then(() => {
+              if (epoch !== storeEpoch) return;
+              if (latestAppliedSummariesSeq < expectedSummariesSeq) return;
+              if (affectedIds.length === 0) return;
+              const stateAfter = get();
+              const summaryBotIds = new Set(
+                stateAfter.summaries.map((summary) => summary.id),
+              );
+              for (const id of affectedIds) {
+                const cached = stateAfter.runsById[id];
+                if (!cached || !isBotRunActiveStatus(cached.status)) continue;
+                if (summaryBotIds.has(cached.botId)) continue;
+                const currentSeq = runDetailReqSeq.get(id) ?? 0;
+                if (
+                  currentSeq > (reqSeqAtStop.get(id) ?? 0) &&
+                  (inflightSyncDetails.has(id) ||
+                    inflightRunDetails.has(id) ||
+                    stateAfter.runLoadingById[id])
+                ) {
+                  continue;
+                }
+                void stateAfter
+                  .loadRunDetail(id, { background: true })
+                  .catch(() => undefined);
+              }
+            })
+            .catch(() => {
+              if (epoch !== storeEpoch) return;
+              if (latestAppliedSummariesSeq >= expectedSummariesSeq) return;
+              const stateAfter = get();
+              for (const id of affectedIds) {
+                const cached = stateAfter.runsById[id];
+                if (cached && !isBotRunActiveStatus(cached.status)) continue;
+                const currentSeq = runDetailReqSeq.get(id) ?? 0;
+                if (
+                  currentSeq > (reqSeqAtStop.get(id) ?? 0) &&
+                  (inflightSyncDetails.has(id) || inflightRunDetails.has(id))
+                ) {
+                  continue;
+                }
+                void stateAfter
+                  .loadRunDetail(id, { background: true })
+                  .catch(() => undefined);
+              }
+            });
           return report;
         })
         .finally(() => {

@@ -2520,4 +2520,420 @@ describe("BotShellSyncController anti-leak, coalescing, sleep/wake & error backo
       await vi.advanceTimersByTimeAsync(0);
     }
   });
+
+  test("WP-178 P2-18: stopAll unifies post-stop detail refresh into a single post-stop fetch, supersedes obsolete pre-stop hung loads, and falls back only for affected runs when botList fails", async () => {
+    const mockApi = createMockApi({
+      bots: {
+        seedDefault: false,
+        asyncTransitionDelayMs: null,
+        emitAsyncTaskEvents: false,
+      },
+    });
+    const bot = await mockApi.botSave({
+      id: null,
+      expectedRevision: null,
+      name: "StopAll Unified Sync Bot",
+      avatar: "bot",
+      purpose: "Verify single post-stop detail dispatch and botList fallback",
+      rules: "",
+      workspaceId: "ws-braid",
+      coordinator: { key: "coordinator", provider: "agy" },
+      workers: [{ key: "reviewer", provider: "codex" }],
+      limits: {
+        maxWorkers: 2,
+        maxParallel: 1,
+        timeoutMinutes: 15,
+        dailySteps: 20,
+        dailyTokens: null,
+      },
+      enabled: true,
+      archived: false,
+    });
+
+    useBotsStore.getState().setApi(mockApi);
+    const controller = createBotShellSyncController({
+      client: mockApi,
+      pollIntervalMs: BOT_ACTIVE_POLL_INTERVAL_MS,
+    });
+    controller.start();
+    await vi.advanceTimersByTimeAsync(0);
+
+    const origGet = mockApi.botRunGet.bind(mockApi);
+    const origList = mockApi.botList.bind(mockApi);
+    let releaseDuplicateTrap!: () => void;
+    const duplicateTrapGate = new Promise<void>((resolve) => {
+      releaseDuplicateTrap = resolve;
+    });
+    let releasePreStopHung!: () => void;
+    const preStopHungGate = new Promise<void>((resolve) => {
+      releasePreStopHung = resolve;
+    });
+
+    try {
+      // Part 1: Normal stopAll dispatches strictly 1 botRunGet under the post-stop
+      // fingerprint; a competing 2nd request (which would hang here) must never fire.
+      const run1 = await useBotsStore
+        .getState()
+        .startRun(
+          bot.id,
+          "plan",
+          "[mock:async-plan] [mock:silent-async] single post-stop fetch",
+        );
+      await vi.advanceTimersByTimeAsync(0);
+
+      let run1Calls = 0;
+      const getSpy = vi
+        .spyOn(mockApi, "botRunGet")
+        .mockImplementation(async (id) => {
+          if (id === run1.id) {
+            run1Calls += 1;
+            const snapshot = await origGet(id);
+            if (run1Calls >= 2) {
+              await duplicateTrapGate;
+            }
+            return snapshot;
+          }
+          return origGet(id);
+        });
+
+      const report1 = await useBotsStore.getState().stopAll();
+      expect(report1.requestedCount).toBe(1);
+      expect(report1.items.map((item) => item.runId)).toEqual([run1.id]);
+      expect(useBotsStore.getState().stoppingAll).toBe(false);
+
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(run1Calls).toBe(1);
+      expect(useBotsStore.getState().runsById[run1.id]?.status).toBe(
+        "cancelled",
+      );
+      expect(useBotsStore.getState().runLoadingById[run1.id]).toBe(false);
+      expect(useBotsStore.getState().runErrorById[run1.id] ?? null).toBeNull();
+      expect(controller.getDebugState().hasPollTimer).toBe(false);
+      expect(controller.getDebugState().hasDetailRetryTimer).toBe(false);
+      getSpy.mockRestore();
+
+      // Part 2: An obsolete pre-stop hanging loadRunDetail is still superseded by
+      // stopAll's authoritative post-stop fingerprint (higher-version supersede intact).
+      const run2 = await useBotsStore
+        .getState()
+        .startRun(
+          bot.id,
+          "plan",
+          "[mock:async-plan] [mock:silent-async] supersede pre-stop hung load",
+        );
+      await vi.advanceTimersByTimeAsync(0);
+
+      const staleRun2Snapshot = await origGet(run2.id);
+      let run2Calls = 0;
+      const getSpy2 = vi
+        .spyOn(mockApi, "botRunGet")
+        .mockImplementation(async (id) => {
+          if (id === run2.id) {
+            run2Calls += 1;
+            if (run2Calls === 1) {
+              await preStopHungGate;
+              return staleRun2Snapshot;
+            }
+          }
+          return origGet(id);
+        });
+
+      const hungPreStop = useBotsStore.getState().loadRunDetail(run2.id);
+      expect(run2Calls).toBe(1);
+
+      const report2 = await useBotsStore.getState().stopAll();
+      expect(report2.requestedCount).toBe(1);
+      expect(useBotsStore.getState().stoppingAll).toBe(false);
+      await vi.advanceTimersByTimeAsync(0);
+
+      expect(run2Calls).toBe(2);
+      expect(useBotsStore.getState().runsById[run2.id]?.status).toBe(
+        "cancelled",
+      );
+      expect(useBotsStore.getState().runLoadingById[run2.id]).toBe(false);
+
+      // Late resolution of the superseded pre-stop fetch is a harmless no-op.
+      releasePreStopHung();
+      expect(await hungPreStop).toBeNull();
+      expect(useBotsStore.getState().runsById[run2.id]?.status).toBe(
+        "cancelled",
+      );
+      getSpy2.mockRestore();
+
+      // Part 3: If botList fails right after botStopAll(), fallback refreshes ONLY
+      // affected runs from report.items to cancelled, leaving unrelated selected
+      // historical runs untouched and keeping stoppingAll false.
+      const run3 = await useBotsStore
+        .getState()
+        .startRun(
+          bot.id,
+          "plan",
+          "[mock:async-plan] [mock:silent-async] botList failure fallback",
+        );
+      await vi.advanceTimersByTimeAsync(0);
+      // Select already-cancelled run1 (unrelated to stopAll's report.items = [run3]).
+      useBotsStore.getState().selectBot(bot.id);
+      useBotsStore.getState().selectRun(run1.id);
+
+      let run1FallbackCalls = 0;
+      let run3FallbackCalls = 0;
+      const getSpy3 = vi
+        .spyOn(mockApi, "botRunGet")
+        .mockImplementation(async (id) => {
+          if (id === run1.id) {
+            run1FallbackCalls += 1;
+            throw new Error("must not refresh unrelated selected history run");
+          }
+          if (id === run3.id) {
+            run3FallbackCalls += 1;
+          }
+          return origGet(id);
+        });
+      const listSpy = vi
+        .spyOn(mockApi, "botList")
+        .mockRejectedValueOnce(new Error("transient botList outage"));
+
+      const report3 = await useBotsStore.getState().stopAll();
+      expect(report3.requestedCount).toBe(1);
+      expect(report3.items.map((item) => item.runId)).toEqual([run3.id]);
+      expect(useBotsStore.getState().stoppingAll).toBe(false);
+
+      await vi.advanceTimersByTimeAsync(0);
+      expect(run3FallbackCalls).toBe(1);
+      expect(run1FallbackCalls).toBe(0);
+      expect(useBotsStore.getState().runsById[run3.id]?.status).toBe(
+        "cancelled",
+      );
+      expect(
+        useBotsStore.getState().summaries.find((b) => b.id === bot.id)
+          ?.currentRun?.status,
+      ).toBe("cancelled");
+      expect(useBotsStore.getState().runErrorById[run1.id] ?? null).toBeNull();
+      expect(useBotsStore.getState().stoppingAll).toBe(false);
+
+      listSpy.mockImplementation(origList);
+      getSpy3.mockRestore();
+      listSpy.mockRestore();
+    } finally {
+      releaseDuplicateTrap();
+      releasePreStopHung();
+      controller.dispose();
+      await vi.advanceTimersByTimeAsync(0);
+    }
+  });
+
+  test.each(["selectedReview", "selectedHistory"] as const)(
+    "WP-178 P2-19 (%s): stopAll never force-refreshes unrelated selected runs or supersedes their in-flight manual loadRunDetail",
+    async (mode) => {
+      const mockApi = createMockApi({
+        bots: {
+          seedDefault: false,
+          asyncTransitionDelayMs: null,
+          emitAsyncTaskEvents: false,
+        },
+      });
+      const botA = await mockApi.botSave({
+        id: null,
+        expectedRevision: null,
+        name: `StopAll Selected Isolation Bot A (${mode})`,
+        avatar: "bot",
+        purpose: "Verify stopAll isolates unrelated selected runs",
+        rules: "",
+        workspaceId: "ws-braid",
+        coordinator: { key: "coordinator", provider: "agy" },
+        workers: [{ key: "reviewer", provider: "codex" }],
+        limits: {
+          maxWorkers: 2,
+          maxParallel: 1,
+          timeoutMinutes: 15,
+          dailySteps: 20,
+          dailyTokens: null,
+        },
+        enabled: true,
+        archived: false,
+      });
+
+      useBotsStore.getState().setApi(mockApi);
+      const controller = createBotShellSyncController({
+        client: mockApi,
+        pollIntervalMs: BOT_ACTIVE_POLL_INTERVAL_MS,
+      });
+      controller.start();
+      await vi.advanceTimersByTimeAsync(0);
+
+      const origGet = mockApi.botRunGet.bind(mockApi);
+      const selectedRun = await useBotsStore
+        .getState()
+        .startRun(
+          botA.id,
+          "plan",
+          "[mock:async-plan] [mock:async-exec] [mock:silent-async] unrelated selected run",
+        );
+      await vi.advanceTimersByTimeAsync(0);
+
+      let activeRunIdToStop: string;
+      if (mode === "selectedReview") {
+        // Advance Bot A's run to executing -> backend review while local detail stays executing.
+        expect(mockApi.advanceAsyncTransitions(selectedRun.id)).toBe(1);
+        const plan = await useBotsStore
+          .getState()
+          .loadRunDetail(selectedRun.id);
+        if (!plan?.plan) throw new Error("missing plan");
+        await useBotsStore.getState().confirmPlan(
+          selectedRun.id,
+          plan.revision,
+          plan.plan.items.map(({ id, title, targetKey, prompt }) => ({
+            id,
+            title,
+            targetKey,
+            prompt,
+          })),
+        );
+
+        const botB = await useBotsStore.getState().saveBot({
+          id: null,
+          expectedRevision: null,
+          name: "StopAll Active Bot B",
+          avatar: "bot",
+          purpose: "Active delegation on another Bot",
+          rules: "",
+          workspaceId: "ws-braid",
+          coordinator: { key: "coordinator", provider: "agy" },
+          workers: [],
+          limits: botA.limits,
+          enabled: true,
+          archived: false,
+        });
+        const runB = await useBotsStore
+          .getState()
+          .startRun(
+            botB.id,
+            "plan",
+            "[mock:async-plan] [mock:silent-async] active Bot B run",
+          );
+        activeRunIdToStop = runB.id;
+        await vi.advanceTimersByTimeAsync(0);
+
+        useBotsStore.getState().selectBot(botA.id);
+        useBotsStore.getState().selectRun(selectedRun.id);
+        expect(mockApi.advanceAsyncTransitions(selectedRun.id)).toBe(1);
+        await useBotsStore
+          .getState()
+          .refreshSummaries(undefined, { skipDetailSync: true });
+        expect((await origGet(selectedRun.id)).status).toBe("review");
+        expect(useBotsStore.getState().runsById[selectedRun.id]?.status).toBe(
+          "executing",
+        );
+      } else {
+        // Cancel first run so it becomes an already-cancelled history record, then start a newer active run.
+        await useBotsStore.getState().cancelRun(selectedRun.id);
+        const newerRun = await useBotsStore
+          .getState()
+          .startRun(
+            botA.id,
+            "plan",
+            "[mock:async-plan] [mock:silent-async] newer active run",
+          );
+        activeRunIdToStop = newerRun.id;
+        await vi.advanceTimersByTimeAsync(0);
+
+        useBotsStore.getState().selectBot(botA.id);
+        useBotsStore.getState().selectRun(selectedRun.id);
+      }
+
+      let releaseManual!: () => void;
+      const manualGate = new Promise<void>((resolve) => {
+        releaseManual = resolve;
+      });
+      let releaseDuplicate!: () => void;
+      const duplicateGate = new Promise<void>((resolve) => {
+        releaseDuplicate = resolve;
+      });
+
+      let selectedCalls = 0;
+      vi.spyOn(mockApi, "botRunGet").mockImplementation(async (id) => {
+        if (id !== selectedRun.id) return origGet(id);
+        selectedCalls += 1;
+        const snapshot = await origGet(id);
+        if (selectedCalls === 1) {
+          await manualGate;
+          return snapshot;
+        }
+        if (mode === "selectedReview") {
+          await duplicateGate;
+          return snapshot;
+        }
+        throw new Error("spurious history detail refresh failed");
+      });
+
+      try {
+        const manualPromise = useBotsStore
+          .getState()
+          .loadRunDetail(selectedRun.id);
+        const stopPromise = useBotsStore.getState().stopAll();
+        await vi.advanceTimersByTimeAsync(60_000);
+
+        const report = await stopPromise;
+        expect(report.requestedCount).toBe(1);
+        expect(report.items.map((item) => item.runId)).toEqual([
+          activeRunIdToStop,
+        ]);
+        expect(
+          useBotsStore.getState().runsById[activeRunIdToStop]?.status,
+        ).toBe("cancelled");
+
+        releaseManual();
+        const manualReply = await manualPromise;
+        await vi.advanceTimersByTimeAsync(0);
+
+        const expectedStatus =
+          mode === "selectedReview" ? "review" : "cancelled";
+        expect(selectedCalls).toBe(1);
+        expect(manualReply?.status).toBe(expectedStatus);
+        expect(useBotsStore.getState().runsById[selectedRun.id]?.status).toBe(
+          expectedStatus,
+        );
+        expect(useBotsStore.getState().runLoadingById[selectedRun.id]).toBe(
+          false,
+        );
+        expect(
+          useBotsStore.getState().runErrorById[selectedRun.id] ?? null,
+        ).toBeNull();
+        expect(controller.getDebugState().hasPollTimer).toBe(false);
+        expect(controller.getDebugState().hasDetailRetryTimer).toBe(false);
+
+        if (mode === "selectedHistory") {
+          // Without an in-flight manual load, stopping another newer run must make
+          // strictly 0 additional botRunGet calls for the selected historical run.
+          const thirdRun = await useBotsStore
+            .getState()
+            .startRun(
+              botA.id,
+              "plan",
+              "[mock:async-plan] [mock:silent-async] third active run",
+            );
+          await vi.advanceTimersByTimeAsync(0);
+          useBotsStore.getState().selectRun(selectedRun.id);
+
+          const secondReport = await useBotsStore.getState().stopAll();
+          expect(secondReport.items.map((item) => item.runId)).toEqual([
+            thirdRun.id,
+          ]);
+          await vi.advanceTimersByTimeAsync(60_000);
+          expect(selectedCalls).toBe(1);
+          expect(useBotsStore.getState().runsById[thirdRun.id]?.status).toBe(
+            "cancelled",
+          );
+          expect(
+            useBotsStore.getState().runErrorById[selectedRun.id] ?? null,
+          ).toBeNull();
+        }
+      } finally {
+        releaseManual();
+        releaseDuplicate();
+        controller.dispose();
+        await vi.advanceTimersByTimeAsync(0);
+      }
+    },
+  );
 });
