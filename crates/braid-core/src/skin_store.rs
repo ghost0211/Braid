@@ -2140,6 +2140,26 @@ mod tests {
                         "coral-aquarium v3.0.0 must bundle canvas sceneHtml"
                     );
                 }
+                if id == "rain-city" {
+                    assert_eq!(summary.version, "2.2.1");
+                    assert!(background.motion.is_none());
+                    assert!(summary.has_scene_sandbox);
+                    let sandbox = background
+                        .scene_sandbox
+                        .as_ref()
+                        .expect("rain-city must declare sceneSandbox for falling rain");
+                    assert_eq!(sandbox.entry, "scene/index.html");
+                    assert_eq!(
+                        sandbox.reduced_motion,
+                        braid_protocol::SkinSceneLayerReducedMotion::Freeze
+                    );
+                    assert!(
+                        detail.scene_html.as_deref().is_some_and(
+                            |html| html.contains("<canvas") && html.contains("nearDrops")
+                        ),
+                        "rain-city must bundle the animated rain canvas sceneHtml"
+                    );
+                }
                 if id == "windmill-coast" {
                     assert_eq!(summary.version, "3.0.0");
                     assert!(!is_app_version_compatible(

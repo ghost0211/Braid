@@ -558,8 +558,8 @@
       "id": "rain-city",
       "name": "Rain City",
       "author": "Midnight Block",
-      "version": "2.2.0",
-      "description": "Rain-slicked metropolis at night with delicate falling rain streaks, wet terrace splashes, glowing streetlamps, and neon reflections.",
+      "version": "2.2.1",
+      "description": "Rain-slicked metropolis at night with visible falling rain streaks, wet terrace splashes, glowing streetlamps, and neon reflections.",
       "tags": [
         "dark",
         "background",
@@ -580,9 +580,9 @@
         "#fcd34d"
       ],
       "previewImageUrl": "https://raw.githubusercontent.com/ghost0211/Braid/main/marketplace/previews/rain-city.png",
-      "downloadUrl": "https://raw.githubusercontent.com/ghost0211/Braid/main/marketplace/packages/rain-city-2.2.0.braid-skin",
-      "sha256": "a16d4ed66075ea20b737d5d9108a9f735a278f9ccd8a9e7035e21aaafa704a9a",
-      "sizeBytes": 225260,
+      "downloadUrl": "https://raw.githubusercontent.com/ghost0211/Braid/main/marketplace/packages/rain-city-2.2.1.braid-skin",
+      "sha256": "bbe86a11b996501f7f21acb9d23e9f521a2b619394bde79df3435061150e06a4",
+      "sizeBytes": 225309,
       "minAppVersion": "0.8.8"
     },
     {

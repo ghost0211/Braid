@@ -23,32 +23,33 @@ html,body{margin:0;padding:0;width:100%;height:100%;overflow:hidden;background:t
   const H = 900;
   let sceneWidth = 1600;
 
-  // Two parallax layers of fine slanted night rain streaks.
-  const farDrops = Array.from({ length: 72 }, () => ({
+  // Two parallax layers of slanted night rain streaks. The alpha is kept high enough
+  // to stay visible after the host's wallpaper opacity / scrim / panel glass attenuation.
+  const farDrops = Array.from({ length: 96 }, () => ({
     x: Math.random() * 1800,
     y: Math.random() * H,
-    len: rand(16, 28),
-    vy: rand(420, 560),
-    alpha: rand(0.08, 0.17),
-    width: rand(0.7, 1.0),
+    len: rand(20, 34),
+    vy: rand(430, 580),
+    alpha: rand(0.26, 0.46),
+    width: rand(0.9, 1.25),
   }));
 
-  const nearDrops = Array.from({ length: 42 }, () => ({
+  const nearDrops = Array.from({ length: 58 }, () => ({
     x: Math.random() * 1800,
     y: Math.random() * H,
-    len: rand(30, 48),
-    vy: rand(680, 900),
-    alpha: rand(0.14, 0.28),
-    width: rand(1.0, 1.45),
+    len: rand(36, 58),
+    vy: rand(700, 940),
+    alpha: rand(0.5, 0.85),
+    width: rand(1.35, 2.0),
   }));
 
-  // Subtle foreshortened perspective raindrop splashes strictly on the wet stone terrace floor (y > 0.78*H).
-  const splashes = Array.from({ length: 14 }, () => ({
+  // Foreshortened perspective raindrop splashes strictly on the wet stone terrace floor (y > 0.78*H).
+  const splashes = Array.from({ length: 20 }, () => ({
     x: rand(0.12, 0.92),
     y: rand(0.79, 0.97),
     age: Math.random(),
-    life: rand(0.55, 1.05),
-    maxRx: rand(11, 22),
+    life: rand(0.5, 0.95),
+    maxRx: rand(14, 28),
     warm: Math.random() > 0.55,
   }));
 
@@ -65,7 +66,7 @@ html,body{margin:0;padding:0;width:100%;height:100%;overflow:hidden;background:t
     ctx.lineCap = "round";
 
     // Far fine rain mist
-    ctx.strokeStyle = `rgba(186, 224, 255, ${(0.85 * k).toFixed(3)})`;
+    ctx.strokeStyle = "rgba(186, 224, 255, 1)";
     for (let i = 0; i < farDrops.length; i += 1) {
       const d = farDrops[i];
       if (dt > 0) {
@@ -73,7 +74,7 @@ html,body{margin:0;padding:0;width:100%;height:100%;overflow:hidden;background:t
         d.x += d.vy * windRatio * dt;
         if (d.y - d.len > H || d.x < -140) resetDrop(d, width, true);
       }
-      ctx.globalAlpha = d.alpha * k;
+      ctx.globalAlpha = clamp(d.alpha * k, 0, 1);
       ctx.lineWidth = d.width;
       ctx.beginPath();
       ctx.moveTo(d.x, d.y);
@@ -82,7 +83,7 @@ html,body{margin:0;padding:0;width:100%;height:100%;overflow:hidden;background:t
     }
 
     // Near sharper streaks
-    ctx.strokeStyle = `rgba(216, 238, 255, ${(0.95 * k).toFixed(3)})`;
+    ctx.strokeStyle = "rgba(216, 238, 255, 1)";
     for (let i = 0; i < nearDrops.length; i += 1) {
       const d = nearDrops[i];
       if (dt > 0) {
@@ -90,7 +91,7 @@ html,body{margin:0;padding:0;width:100%;height:100%;overflow:hidden;background:t
         d.x += d.vy * windRatio * dt;
         if (d.y - d.len > H || d.x < -160) resetDrop(d, width, true);
       }
-      ctx.globalAlpha = d.alpha * k;
+      ctx.globalAlpha = clamp(d.alpha * k, 0, 1);
       ctx.lineWidth = d.width;
       ctx.beginPath();
       ctx.moveTo(d.x, d.y);
@@ -107,8 +108,8 @@ html,body{margin:0;padding:0;width:100%;height:100%;overflow:hidden;background:t
           s.age = 0;
           s.x = rand(0.14, 0.9);
           s.y = rand(0.79, 0.97);
-          s.life = rand(0.55, 1.05);
-          s.maxRx = rand(11, 22);
+          s.life = rand(0.5, 0.95);
+          s.maxRx = rand(14, 28);
           s.warm = s.x > 0.7 || Math.random() > 0.62;
         }
       }
@@ -116,10 +117,10 @@ html,body{margin:0;padding:0;width:100%;height:100%;overflow:hidden;background:t
       const ease = 1 - (1 - p) * (1 - p);
       const rx = 2.5 + s.maxRx * ease;
       const ry = rx * 0.26;
-      const alpha = (1 - p) * (1 - p) * 0.28 * k;
+      const alpha = clamp((1 - p) * (1 - p) * 0.62 * k, 0, 1);
       if (alpha < 0.01) continue;
       ctx.globalAlpha = alpha;
-      ctx.lineWidth = 1.0;
+      ctx.lineWidth = 1.35;
       ctx.strokeStyle = s.warm ? "rgba(255, 214, 140, 1)" : "rgba(148, 228, 255, 1)";
       ctx.beginPath();
       ctx.ellipse(s.x * width, s.y * H, rx, ry, 0, 0, TAU);

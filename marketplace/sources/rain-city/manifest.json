@@ -3,8 +3,8 @@
   "id": "rain-city",
   "name": "Rain City",
   "author": "Midnight Block",
-  "version": "2.2.0",
-  "description": "Rain-slicked metropolis at night with delicate falling rain streaks, wet terrace splashes, glowing streetlamps, and neon reflections.",
+  "version": "2.2.1",
+  "description": "Rain-slicked metropolis at night with visible falling rain streaks, wet terrace splashes, glowing streetlamps, and neon reflections.",
   "tags": [
     "dark",
     "background",
@@ -167,7 +167,7 @@
       "speed": 1,
       "intensity": 0.75,
       "pointer": false,
-      "reducedMotion": "hide"
+      "reducedMotion": "freeze"
     }
   },
   "fonts": [],
